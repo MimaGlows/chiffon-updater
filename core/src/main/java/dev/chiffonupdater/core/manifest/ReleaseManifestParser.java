@@ -1,0 +1,602 @@
+package dev.chiffonupdater.core.manifest;
+
+import dev.chiffonupdater.core.crypto.HashUtil;
+import dev.chiffonupdater.core.download.UrlValidator;
+import dev.chiffonupdater.core.env.EnvironmentSpec;
+import dev.chiffonupdater.core.env.EnvironmentVersion;
+import dev.chiffonupdater.core.json.JsonValue;
+import dev.chiffonupdater.core.security.HostPolicy;
+import dev.chiffonupdater.core.security.PackVersion;
+import dev.chiffonupdater.core.security.SecurityPolicyException;
+
+import java.net.URI;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.OptionalInt;
+import java.util.OptionalLong;
+
+/**
+ * Strict parser and validator for {@code release.json} (§12.2 &amp; §12.4).
+ * Should only be invoked on bytes whose Ed25519 signature has already been verified.
+ */
+public final class ReleaseManifestParser {
+    private ReleaseManifestParser() {
+    }
+
+    public static ReleaseManifest parse(JsonValue.JsonObject root, HostPolicy hostPolicy) {
+        Objects.requireNonNull(hostPolicy, "hostPolicy");
+        return parse(root, UrlValidator.fromHostPolicy(hostPolicy));
+    }
+
+    public static ReleaseManifest parse(JsonValue.JsonObject root, UrlValidator urlValidator) {
+        Objects.requireNonNull(root, "root");
+        Objects.requireNonNull(urlValidator, "urlValidator");
+
+        int schemaVersion = requireInt(root, "schema_version");
+        if (schemaVersion != ReleaseManifest.CURRENT_SCHEMA_VERSION) {
+            throw manifestError("Unsupported schema_version " + schemaVersion
+                    + " (expected " + ReleaseManifest.CURRENT_SCHEMA_VERSION + ")");
+        }
+
+        String version = requireNonBlankString(root, "version");
+        try {
+            PackVersion.parse(version);
+        } catch (SecurityPolicyException e) {
+            throw manifestError("Invalid 'version': " + e.getMessage(), e);
+        }
+
+        String channel = requireNonBlankString(root, "channel");
+        String publishedRaw = requireNonBlankString(root, "published");
+        OffsetDateTime published;
+        try {
+            published = OffsetDateTime.parse(publishedRaw);
+        } catch (DateTimeParseException e) {
+            throw manifestError("Invalid ISO-8601 timestamp in 'published': " + publishedRaw, e);
+        }
+
+        String keyId = requireNonBlankString(root, "key_id");
+        PackReference pack = parsePackReference(root, urlValidator);
+        Optional<AnnouncementContent> announcement = parseAnnouncement(root);
+        Map<String, FfmpegArtifact> ffmpeg = parseFfmpegMap(root, urlValidator);
+        OptionalLong maxFileBytes = parseMaxFileBytes(root);
+        List<OptionalGroupSpec> optionalGroups = parseOptionalGroups(root);
+        Optional<ServerIndexReference> serverIndex = parseServerIndexReference(root, urlValidator);
+        Optional<AgreementManifest> agreement = parseAgreement(root);
+        Optional<EnvironmentSpec> environment = parseEnvironment(root);
+        Optional<String> packId = parseOptionalPackId(root);
+
+        return new ReleaseManifest(
+                schemaVersion,
+                version,
+                channel,
+                published,
+                publishedRaw,
+                keyId,
+                pack,
+                announcement,
+                ffmpeg,
+                maxFileBytes,
+                optionalGroups,
+                serverIndex,
+                agreement,
+                environment,
+                packId
+        );
+    }
+
+    private static final java.util.regex.Pattern PACK_ID_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+
+    private static Optional<String> parseOptionalPackId(JsonValue.JsonObject root) {
+        JsonValue val = root.get("pack_id");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonString str)) {
+            throw manifestError("'pack_id' must be a string");
+        }
+        if (str.value().isBlank()) {
+            return Optional.empty();
+        }
+        String trimmed = str.value().trim();
+        if (!PACK_ID_PATTERN.matcher(trimmed).matches()) {
+            throw manifestError("'pack_id' must match [A-Za-z0-9._-]{1,64}, got '" + trimmed + "'");
+        }
+        return Optional.of(trimmed);
+    }
+
+    private static Optional<EnvironmentSpec> parseEnvironment(JsonValue.JsonObject root) {
+        JsonValue val = root.get("environment");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'environment' must be an object");
+        }
+
+        Optional<String> minecraft = Optional.empty();
+        JsonValue mcVal = obj.get("minecraft");
+        if (mcVal != null && !(mcVal instanceof JsonValue.JsonNull)) {
+            if (!(mcVal instanceof JsonValue.JsonString mcStr)) {
+                throw manifestError("'environment.minecraft' must be a string");
+            }
+            if (!mcStr.value().isBlank()) {
+                try {
+                    minecraft = Optional.of(EnvironmentVersion.validateMinecraftVersion(mcStr.value().trim()));
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Invalid 'environment.minecraft': " + e.getMessage(), e);
+                }
+            }
+        }
+
+        Optional<String> neoforgeMin = Optional.empty();
+        EnvironmentVersion parsedMin = null;
+        JsonValue nfMinVal = obj.get("neoforge_min");
+        if (nfMinVal != null && !(nfMinVal instanceof JsonValue.JsonNull)) {
+            if (!(nfMinVal instanceof JsonValue.JsonString nfStr)) {
+                throw manifestError("'environment.neoforge_min' must be a string");
+            }
+            if (!nfStr.value().isBlank()) {
+                try {
+                    parsedMin = EnvironmentVersion.parse(nfStr.value().trim());
+                    neoforgeMin = Optional.of(parsedMin.raw());
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Invalid 'environment.neoforge_min': " + e.getMessage(), e);
+                }
+            }
+        }
+
+        Optional<String> neoforgeMax = Optional.empty();
+        EnvironmentVersion parsedMax = null;
+        JsonValue nfMaxVal = obj.get("neoforge_max");
+        if (nfMaxVal != null && !(nfMaxVal instanceof JsonValue.JsonNull)) {
+            if (!(nfMaxVal instanceof JsonValue.JsonString nfStr)) {
+                throw manifestError("'environment.neoforge_max' must be a string");
+            }
+            if (!nfStr.value().isBlank()) {
+                try {
+                    parsedMax = EnvironmentVersion.parse(nfStr.value().trim());
+                    neoforgeMax = Optional.of(parsedMax.raw());
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Invalid 'environment.neoforge_max': " + e.getMessage(), e);
+                }
+            }
+        }
+
+        if (parsedMin != null && parsedMax != null && parsedMin.compareTo(parsedMax) > 0) {
+            throw manifestError("'environment.neoforge_min' (" + parsedMin.raw()
+                    + ") must not exceed 'environment.neoforge_max' (" + parsedMax.raw() + ")");
+        }
+
+        OptionalInt javaMin = OptionalInt.empty();
+        JsonValue javaVal = obj.get("java_min");
+        if (javaVal != null && !(javaVal instanceof JsonValue.JsonNull)) {
+            if (!(javaVal instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+                throw manifestError("'environment.java_min' must be a positive integer");
+            }
+            int parsed;
+            try {
+                parsed = num.asIntExact();
+            } catch (NumberFormatException e) {
+                throw manifestError("'environment.java_min' out of integer range", e);
+            }
+            if (parsed <= 0 || parsed > 999) {
+                throw manifestError("'environment.java_min' must be between 1 and 999, got " + parsed);
+            }
+            javaMin = OptionalInt.of(parsed);
+        }
+
+        Optional<URI> upgradeGuideUrl = Optional.empty();
+        JsonValue guideVal = obj.get("upgrade_guide_url");
+        if (guideVal != null && !(guideVal instanceof JsonValue.JsonNull)) {
+            if (!(guideVal instanceof JsonValue.JsonString guideStr)) {
+                throw manifestError("'environment.upgrade_guide_url' must be an HTTPS URL string");
+            }
+            if (!guideStr.value().isBlank()) {
+                try {
+                    upgradeGuideUrl = Optional.of(HostPolicy.validateHttpsUrl(guideStr.value().trim()));
+                } catch (SecurityPolicyException e) {
+                    throw manifestError("Invalid HTTPS URL in 'environment.upgrade_guide_url': " + e.getMessage(), e);
+                }
+            }
+        }
+
+        EnvironmentSpec spec = new EnvironmentSpec(minecraft, neoforgeMin, neoforgeMax, javaMin, upgradeGuideUrl);
+        return spec.isEmpty() ? Optional.empty() : Optional.of(spec);
+    }
+
+    private static Optional<AgreementManifest> parseAgreement(JsonValue.JsonObject root) {
+        JsonValue val = root.get("agreement");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'agreement' must be an object");
+        }
+        String version = requireNonBlankString(obj, "version", "agreement.version");
+        Map<String, String> title = parseLocalizedMap(obj.get("title"), "agreement.title");
+        String contentFile = requireNonBlankString(obj, "content_file", "agreement.content_file");
+        if (contentFile.contains("..") || contentFile.startsWith("/") || contentFile.contains("\\") || contentFile.contains(":")) {
+            throw manifestError("'agreement.content_file' must be a safe relative path, got: " + contentFile);
+        }
+        String sha256 = requireSha256(obj, "sha256", "agreement.sha256");
+
+        List<AgreementManifest.ExternalLink> links = new ArrayList<>();
+        JsonValue linksVal = obj.get("external_links");
+        if (linksVal != null && !(linksVal instanceof JsonValue.JsonNull)) {
+            if (!(linksVal instanceof JsonValue.JsonArray arr)) {
+                throw manifestError("'agreement.external_links' must be an array");
+            }
+            for (int i = 0; i < arr.size(); i++) {
+                String path = "agreement.external_links[" + i + "]";
+                if (!(arr.get(i) instanceof JsonValue.JsonObject lo)) {
+                    throw manifestError("'" + path + "' must be an object");
+                }
+                Map<String, String> label;
+                JsonValue labelVal = lo.get("label");
+                if (labelVal instanceof JsonValue.JsonString ls) {
+                    label = Map.of("zh_cn", ls.value(), "en_us", ls.value());
+                } else {
+                    label = parseLocalizedMap(labelVal, path + ".label");
+                }
+                String rawUrl = requireNonBlankString(lo, "url", path + ".url");
+                URI parsedUrl;
+                try {
+                    parsedUrl = HostPolicy.validateHttpsUrl(rawUrl);
+                } catch (SecurityPolicyException e) {
+                    throw manifestError("Invalid HTTPS URL in '" + path + ".url': " + e.getMessage(), e);
+                }
+                links.add(new AgreementManifest.ExternalLink(label, parsedUrl));
+            }
+        }
+        return Optional.of(new AgreementManifest(version, title, contentFile, sha256, links));
+    }
+
+    private static Optional<ServerIndexReference> parseServerIndexReference(JsonValue.JsonObject root, UrlValidator urlValidator) {
+        JsonValue val = root.get("server_index");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'server_index' must be an object");
+        }
+        String rawUrl = requireNonBlankString(obj, "url", "server_index.url");
+        URI url = validateHostUrl(rawUrl, "server_index.url", urlValidator);
+        String sha256 = requireSha256(obj, "sha256", "server_index.sha256");
+        int fileCount = requireNonNegativeInt(obj, "file_count", "server_index.file_count");
+        return Optional.of(new ServerIndexReference(url, sha256, fileCount));
+    }
+
+    private static int requireNonNegativeInt(JsonValue.JsonObject obj, String key, String fieldPath) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            throw manifestError("Required integer field '" + fieldPath + "' is missing");
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("Field '" + fieldPath + "' must be a non-negative integer");
+        }
+        int parsed;
+        try {
+            parsed = num.asIntExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("Field '" + fieldPath + "' is out of integer range", e);
+        }
+        if (parsed < 0) {
+            throw manifestError("Field '" + fieldPath + "' must not be negative, got " + parsed);
+        }
+        return parsed;
+    }
+
+    private static PackReference parsePackReference(JsonValue.JsonObject root, UrlValidator urlValidator) {
+        JsonValue packVal = root.get("pack");
+        if (!(packVal instanceof JsonValue.JsonObject packObj)) {
+            throw manifestError("Required object field 'pack' is missing or invalid");
+        }
+        String rawUrl = requireNonBlankString(packObj, "url", "pack.url");
+        URI url = validateHostUrl(rawUrl, "pack.url", urlValidator);
+        String sha256 = requireSha256(packObj, "sha256", "pack.sha256");
+        return new PackReference(url, sha256);
+    }
+
+    private static Optional<AnnouncementContent> parseAnnouncement(JsonValue.JsonObject root) {
+        JsonValue val = root.get("announcement");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'announcement' must be an object");
+        }
+        Map<String, String> title = parseLocalizedMap(obj.get("title"), "announcement.title");
+        Map<String, String> body = parseLocalizedMap(obj.get("body"), "announcement.body");
+        return Optional.of(new AnnouncementContent(title, body));
+    }
+
+    private static Map<String, String> parseLocalizedMap(JsonValue val, String fieldPath) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Map.of();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'" + fieldPath + "' must be an object mapping locale to text");
+        }
+        Map<String, String> map = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonValue> entry : obj.members().entrySet()) {
+            if (!(entry.getValue() instanceof JsonValue.JsonString str)) {
+                throw manifestError("'" + fieldPath + "." + entry.getKey() + "' must be a string");
+            }
+            map.put(entry.getKey(), str.value());
+        }
+        return map;
+    }
+
+    private static Map<String, FfmpegArtifact> parseFfmpegMap(JsonValue.JsonObject root, UrlValidator urlValidator) {
+        JsonValue val = root.get("ffmpeg");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Map.of();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'ffmpeg' must be an object");
+        }
+        Map<String, FfmpegArtifact> map = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonValue> entry : obj.members().entrySet()) {
+            String platform = entry.getKey();
+            String prefix = "ffmpeg." + platform;
+            if (!(entry.getValue() instanceof JsonValue.JsonObject spec)) {
+                throw manifestError("'" + prefix + "' must be an object");
+            }
+            String version = requireNonBlankString(spec, "version", prefix + ".version");
+            String rawUrl = requireNonBlankString(spec, "url", prefix + ".url");
+            URI url = validateHostUrl(rawUrl, prefix + ".url", urlValidator);
+            String archiveSha = requireSha256(spec, "archive_sha256", prefix + ".archive_sha256");
+            String binaryPath = requireNonBlankString(spec, "binary_path_in_archive", prefix + ".binary_path_in_archive");
+            validateArchiveEntryPath(binaryPath, prefix + ".binary_path_in_archive");
+            String binarySha = requireSha256(spec, "binary_sha256", prefix + ".binary_sha256");
+            map.put(platform, new FfmpegArtifact(version, url, archiveSha, binaryPath, binarySha));
+        }
+        return map;
+    }
+
+    private static OptionalLong parseMaxFileBytes(JsonValue.JsonObject root) {
+        JsonValue val = root.get("max_file_bytes");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return OptionalLong.empty();
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("'max_file_bytes' must be a positive integer");
+        }
+        long bytes;
+        try {
+            bytes = num.asLongExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("'max_file_bytes' is out of long range", e);
+        }
+        if (bytes <= 0) {
+            throw manifestError("'max_file_bytes' must be positive, got " + bytes);
+        }
+        return OptionalLong.of(bytes);
+    }
+
+    private static List<OptionalGroupSpec> parseOptionalGroups(JsonValue.JsonObject root) {
+        JsonValue val = root.get("optional_groups");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return List.of();
+        }
+        if (!(val instanceof JsonValue.JsonArray arr)) {
+            throw manifestError("'optional_groups' must be an array");
+        }
+        List<OptionalGroupSpec> list = new ArrayList<>(arr.size());
+        java.util.Set<String> seenIds = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < arr.size(); i++) {
+            String prefix = "optional_groups[" + i + "]";
+            if (!(arr.get(i) instanceof JsonValue.JsonObject obj)) {
+                throw manifestError("'" + prefix + "' must be an object");
+            }
+            String id = requireNonBlankString(obj, "id", prefix + ".id").trim();
+            if (!seenIds.add(id)) {
+                throw manifestError("Duplicate optional group id '" + id + "' in 'optional_groups'");
+            }
+
+            // Stage 11 localized name ({zh_cn, en_us}) OR legacy single-string label
+            Map<String, String> nameMap = Map.of();
+            JsonValue nameVal = obj.get("name");
+            if (nameVal != null && !(nameVal instanceof JsonValue.JsonNull)) {
+                if (nameVal instanceof JsonValue.JsonString ns && !ns.value().isBlank()) {
+                    nameMap = Map.of("en_us", ns.value());
+                } else {
+                    nameMap = parseLocalizedMap(nameVal, prefix + ".name");
+                }
+            }
+            String label = null;
+            JsonValue labelVal = obj.get("label");
+            if (labelVal != null && !(labelVal instanceof JsonValue.JsonNull)) {
+                if (!(labelVal instanceof JsonValue.JsonString ls) || ls.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".label' must be a non-blank string");
+                }
+                label = ls.value();
+            }
+            if (nameMap.isEmpty() && (label == null || label.isBlank())) {
+                throw manifestError("Field '" + prefix + ".name' (or legacy '" + prefix + ".label') is required");
+            }
+
+            Map<String, String> descriptionMap = parseLocalizedMap(obj.get("description"), prefix + ".description");
+
+            boolean defaultEnabled = false;
+            JsonValue defVal = obj.get("default_enabled");
+            if (defVal != null && !(defVal instanceof JsonValue.JsonNull)) {
+                if (!(defVal instanceof JsonValue.JsonBoolean b)) {
+                    throw manifestError("Field '" + prefix + ".default_enabled' must be a boolean");
+                }
+                defaultEnabled = b.value();
+            }
+
+            int fileCount = -1;
+            JsonValue fcVal = obj.get("file_count");
+            if (fcVal != null && !(fcVal instanceof JsonValue.JsonNull)) {
+                fileCount = requireNonNegativeInt(obj, "file_count", prefix + ".file_count");
+            }
+
+            long totalBytes = -1L;
+            JsonValue tbVal = obj.get("total_bytes");
+            if (tbVal != null && !(tbVal instanceof JsonValue.JsonNull)) {
+                totalBytes = requireTotalBytesOrUnknown(obj, "total_bytes", prefix + ".total_bytes");
+            }
+
+            List<String> pathPrefixes = requireStringList(obj, "path_prefixes", prefix + ".path_prefixes", false);
+            List<String> requires = requireStringList(obj, "requires", prefix + ".requires", false);
+            List<String> conflicts = requireStringList(obj, "conflicts", prefix + ".conflicts", false);
+            ApplyMode applyMode = pathPrefixes.isEmpty()
+                    ? ApplyMode.RELOAD_RESOURCES
+                    : ApplyMode.inferFromPrefixes(pathPrefixes);
+            JsonValue modeVal = obj.get("apply_mode");
+            if (modeVal != null && !(modeVal instanceof JsonValue.JsonNull)) {
+                if (!(modeVal instanceof JsonValue.JsonString modeStr) || modeStr.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".apply_mode' must be a string (restart | reload_resources | immediate)");
+                }
+                try {
+                    applyMode = ApplyMode.parse(modeStr.value());
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Field '" + prefix + ".apply_mode': " + e.getMessage(), e);
+                }
+            }
+            list.add(new OptionalGroupSpec(
+                    id,
+                    label,
+                    nameMap,
+                    descriptionMap,
+                    defaultEnabled,
+                    fileCount,
+                    totalBytes,
+                    pathPrefixes,
+                    requires,
+                    conflicts,
+                    applyMode
+            ));
+        }
+        return list;
+    }
+
+    private static long requireTotalBytesOrUnknown(JsonValue.JsonObject obj, String key, String fieldPath) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            throw manifestError("Required integer field '" + fieldPath + "' is missing");
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("Field '" + fieldPath + "' must be an integer >= -1");
+        }
+        long parsed;
+        try {
+            parsed = num.asLongExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("Field '" + fieldPath + "' is out of long range", e);
+        }
+        if (parsed < -1L) {
+            throw manifestError("Field '" + fieldPath + "' must be >= -1 (-1 means unknown size), got " + parsed);
+        }
+        return parsed;
+    }
+
+    private static List<String> requireStringList(JsonValue.JsonObject obj, String key, String fieldPath, boolean required) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            if (required) {
+                throw manifestError("Required array field '" + fieldPath + "' is missing");
+            }
+            return List.of();
+        }
+        if (!(val instanceof JsonValue.JsonArray arr)) {
+            throw manifestError("'" + fieldPath + "' must be an array of strings");
+        }
+        List<String> result = new ArrayList<>(arr.size());
+        for (int i = 0; i < arr.size(); i++) {
+            if (!(arr.get(i) instanceof JsonValue.JsonString str) || str.value().isBlank()) {
+                throw manifestError("'" + fieldPath + "[" + i + "]' must be a non-blank string");
+            }
+            result.add(str.value());
+        }
+        return result;
+    }
+
+    private static URI validateHostUrl(String rawUrl, String fieldPath, UrlValidator urlValidator) {
+        try {
+            return urlValidator.validate(rawUrl);
+        } catch (SecurityPolicyException e) {
+            throw new SignatureChainException(
+                    SignatureChainException.ChainStage.RELEASE_MANIFEST,
+                    SignatureChainException.ErrorCode.URL_POLICY_VIOLATION,
+                    "Field '" + fieldPath + "' rejected by host policy: " + e.getMessage(),
+                    e
+            );
+        }
+    }
+
+    private static void validateArchiveEntryPath(String path, String fieldPath) {
+        if (path.startsWith("/") || path.startsWith("\\") || path.indexOf('\\') >= 0 || path.indexOf('\0') >= 0) {
+            throw manifestError("'" + fieldPath + "' must be a relative forward-slash archive path: " + path);
+        }
+        for (String seg : path.split("/", -1)) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
+                throw manifestError("'" + fieldPath + "' contains forbidden path segment: " + path);
+            }
+        }
+    }
+
+    private static int requireInt(JsonValue.JsonObject obj, String key) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            throw manifestError("Required integer field '" + key + "' is missing");
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("Field '" + key + "' must be an integer");
+        }
+        try {
+            return num.asIntExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("Field '" + key + "' is out of integer range", e);
+        }
+    }
+
+    private static String requireNonBlankString(JsonValue.JsonObject obj, String key) {
+        return requireNonBlankString(obj, key, key);
+    }
+
+    private static String requireNonBlankString(JsonValue.JsonObject obj, String key, String fieldPath) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            throw manifestError("Required string field '" + fieldPath + "' is missing");
+        }
+        if (!(val instanceof JsonValue.JsonString str) || str.value().isBlank()) {
+            throw manifestError("Field '" + fieldPath + "' must be a non-blank string");
+        }
+        return str.value();
+    }
+
+    private static String requireSha256(JsonValue.JsonObject obj, String key, String fieldPath) {
+        String hex = requireNonBlankString(obj, key, fieldPath);
+        if (!HashUtil.isValidSha256Hex(hex)) {
+            throw manifestError("Field '" + fieldPath + "' must be a 64-character SHA-256 hex digest");
+        }
+        return HashUtil.normalizeSha256Hex(hex);
+    }
+
+    private static SignatureChainException manifestError(String message) {
+        return new SignatureChainException(
+                SignatureChainException.ChainStage.RELEASE_MANIFEST,
+                SignatureChainException.ErrorCode.INVALID_RELEASE_MANIFEST,
+                message
+        );
+    }
+
+    private static SignatureChainException manifestError(String message, Throwable cause) {
+        return new SignatureChainException(
+                SignatureChainException.ChainStage.RELEASE_MANIFEST,
+                SignatureChainException.ErrorCode.INVALID_RELEASE_MANIFEST,
+                message,
+                cause
+        );
+    }
+}

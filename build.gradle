@@ -1,0 +1,111 @@
+allprojects {
+    group = property('project_group')
+    version = property('project_version')
+}
+
+subprojects {
+    repositories {
+        mavenCentral()
+    }
+
+    plugins.withType(JavaPlugin).configureEach {
+        java {
+            toolchain {
+                languageVersion = JavaLanguageVersion.of(21)
+            }
+        }
+
+        tasks.withType(JavaCompile).configureEach {
+            options.encoding = 'UTF-8'
+            options.release = 21
+        }
+
+        tasks.withType(Test).configureEach {
+            useJUnitPlatform()
+        }
+    }
+}
+
+tasks.register('dist') {
+    group = 'distribution'
+    description = 'Packages clean player and admin release deliverables with SHA256SUMS.txt into build/dist/chiffon-updater-<version>/.'
+    dependsOn ':neoforge:jar', ':cli:toolsJar', ':server:serverJar'
+
+    def distRoot = layout.buildDirectory.dir("dist/chiffon-updater-${project.version}")
+    inputs.file(project(':neoforge').tasks.named('jar').flatMap { it.archiveFile })
+    inputs.file(project(':cli').tasks.named('toolsJar').flatMap { it.archiveFile })
+    inputs.file(project(':server').tasks.named('serverJar').flatMap { it.archiveFile })
+    inputs.files(
+        file('README.md'),
+        file('docs/player-guide.md'),
+        file('docs/server-admin-guide.md'),
+        file('docs/chiffon-updater.example.json'),
+        file('docs/chiffon-updater-server.example.json')
+    )
+    outputs.dir(distRoot)
+
+    doLast {
+        def outDir = distRoot.get().asFile
+        project.delete(outDir)
+        def playerDir = new File(outDir, 'player')
+        def adminDir = new File(outDir, 'admin')
+        playerDir.mkdirs()
+        adminDir.mkdirs()
+
+        def modJar = project(':neoforge').tasks.named('jar').get().archiveFile.get().asFile
+        def toolsJar = project(':cli').tasks.named('toolsJar').get().archiveFile.get().asFile
+        def serverJar = project(':server').tasks.named('serverJar').get().archiveFile.get().asFile
+
+        project.copy {
+            from modJar
+            from file('docs/player-guide.md')
+            from file('docs/chiffon-updater.example.json')
+            into playerDir
+        }
+        project.copy {
+            from toolsJar
+            from serverJar
+            from file('docs/chiffon-updater-server.example.json')
+            into adminDir
+        }
+        def adminGuideText = file('docs/server-admin-guide.md').getText('UTF-8')
+                .replace('(chiffon-updater.example.json)', '(../player/chiffon-updater.example.json)')
+        new File(adminDir, 'server-admin-guide.md').setText(adminGuideText, 'UTF-8')
+        // Rewrite repo-relative doc links in README.md to match dist/ layout (player/ and admin/)
+        def readmeText = file('README.md').getText('UTF-8')
+                .replace('(docs/server-admin-guide.md)', '(admin/server-admin-guide.md)')
+                .replace('(docs/player-guide.md)', '(player/player-guide.md)')
+                .replace('(docs/chiffon-updater.example.json)', '(player/chiffon-updater.example.json)')
+                .replace('(docs/chiffon-updater-server.example.json)', '(admin/chiffon-updater-server.example.json)')
+                .replace('java -jar cli/build/libs/chiffon-updater-tools.jar --help', 'java -jar admin/chiffon-updater-tools.jar --help')
+        new File(outDir, 'README.md').setText(readmeText, 'UTF-8')
+
+        // Assert all relative markdown links in packaged README.md exist inside distRoot
+        ['admin/server-admin-guide.md', 'player/player-guide.md', 'player/chiffon-updater.example.json', 'admin/chiffon-updater-server.example.json'].each { rel ->
+            if (!new File(outDir, rel).isFile()) {
+                throw new GradleException("dist README link target missing: ${rel}")
+            }
+        }
+
+        def md = java.security.MessageDigest.getInstance('SHA-256')
+        def lines = []
+        outDir.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+            if (f.name == 'SHA256SUMS.txt') {
+                return
+            }
+            md.reset()
+            f.withInputStream { is ->
+                byte[] buf = new byte[8192]
+                int n
+                while ((n = is.read(buf)) != -1) {
+                    md.update(buf, 0, n)
+                }
+            }
+            def hex = md.digest().collect { String.format('%02x', it) }.join('')
+            def rel = outDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+            lines << "${hex}  ${rel}"
+        }
+        lines.sort()
+        new File(outDir, 'SHA256SUMS.txt').setText(lines.join('\n') + '\n', 'UTF-8')
+    }
+}

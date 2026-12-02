@@ -1,0 +1,15 @@
+Chiffon Updater
+Copyright (c) 2026 MimaGlows
+
+This program is free software licensed under the GNU Affero General Public
+License v3.0 (AGPL-3.0). See the LICENSE file in the repository root for the
+full license text.
+
+Additional branding, attribution, and commercial dual-licensing terms apply
+under AGPL-3.0 Section 7 (see NOTICE in the repository root):
+- Closed-source commercial distribution or closed-source commercial network
+  services (SaaS) require separate written authorization from MimaGlows.
+- The names "Chiffon Updater", "Chiffon Launcher", and official visual assets
+  are reserved; publicly distributed modified versions / forks must use a
+  distinct project name and prominently retain:
+  "Based on Chiffon Updater by MimaGlows".

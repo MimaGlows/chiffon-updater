@@ -1,0 +1,27 @@
+{
+  "bind_host": "127.0.0.1",
+  "port": 8765,
+  "data_dir": "./chiffon-server",
+  "channel": "stable",
+  "trusted_keys": [
+    {
+      "key_id": "maintainer-2026-01",
+      "public_key": "<替换为与客户端一致的 Key A Base64 Ed25519 公钥>"
+    }
+  ],
+  "admin_ui_enabled": false,
+  "admin_bind_host": "127.0.0.1",
+  "admin_bind_port": 8766,
+  "trust_proxy_headers": false,
+  "trusted_proxy_cidrs": [
+    "127.0.0.1/32",
+    "::1/128"
+  ],
+  "global_rate_limit_per_minute": 120,
+  "auth_max_failed_attempts": 5,
+  "auth_lockout_seconds": 60,
+  "bootstrap_file_path": "",
+  "cdn_signer": {
+    "type": "none"
+  }
+}

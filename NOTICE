@@ -1,0 +1,57 @@
+Chiffon Updater
+Copyright (c) 2026 MimaGlows
+
+========================================================================
+Licensing & Commercial Dual-Licensing / 开源协议与商业双许可说明
+========================================================================
+
+[EN]
+This project is licensed under the GNU Affero General Public License v3.0
+(AGPL-3.0). See the LICENSE file in the repository root for the full text.
+
+Without explicit prior written authorization from the original author
+(MimaGlows), you may NOT distribute this project (including chiffon-updater,
+chiffon-server, chiffon-updater-tools, and the planned Chiffon Launcher)
+in closed-source commercial form, nor operate it as a closed-source
+commercial network service (SaaS). For commercial closed-source licensing,
+please contact the original author separately.
+
+[中文]
+本项目遵循 GNU Affero General Public License v3.0（AGPL-3.0）开源协议，
+完整协议文本见仓库根目录 LICENSE 文件。
+
+未经原作者（MimaGlows）明确书面授权，禁止将本项目（包含客户端模组、
+服务端 chiffon-server、CLI 工具及未来规划的 Chiffon Launcher）用于闭源
+商业分发或闭源商业网络服务（SaaS）；如需商业闭源授权，请另行联系原作者。
+
+========================================================================
+Additional Terms under AGPL-3.0 Section 7 / AGPL-3.0 第 7 条附加条款
+========================================================================
+
+In accordance with Section 7(b), 7(c), and 7(e) of the GNU Affero General
+Public License v3.0, the following additional terms apply to this work:
+
+1. Trademark & Branding Rights / 品牌与视觉标识保留
+   [EN] The names "Chiffon Updater", "Chiffon Launcher", and all official
+   logos, icons, and visual brand assets remain the exclusive property of
+   MimaGlows. This license does not grant permission to use these trade
+   names, trademarks, service marks, or official visual identities for
+   modified versions or endorsements.
+   [中文] "Chiffon Updater"、"Chiffon Launcher" 名称及官方视觉标识（图标、
+   Logo 与品牌素材）归原作者 MimaGlows 所有，本开源协议不授予针对修改版或
+   商业背书的品牌使用许可。
+
+2. Distinct Naming for Public Forks / 公开修改版本独立命名要求
+   [EN] Any publicly distributed modified version or fork MUST use a
+   distinct project name and branding so that it is not misrepresented as,
+   or confused with, the official release.
+   [中文] 任何公开分发的修改版本或 Fork 必须使用独立的项目名称与标识，
+   以免与官方版本产生混淆或被误认为官方发行版。
+
+3. Attribution Preservation / 显著署名保留
+   [EN] All publicly distributed copies, modified versions, and network
+   deployments MUST retain a prominent attribution notice stating:
+   "Based on Chiffon Updater by MimaGlows"
+   [中文] 所有公开分发版本、衍生修改版本及对外提供的网络部署，均须在显著
+   位置保留如下署名声明：
+   "Based on Chiffon Updater by MimaGlows"

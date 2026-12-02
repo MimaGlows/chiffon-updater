@@ -1,0 +1,83 @@
+plugins {
+    id 'application'
+}
+
+application {
+    applicationName = 'chiffon-updater-tools'
+    mainClass = 'dev.chiffonupdater.cli.Main'
+}
+
+dependencies {
+    implementation project(':core')
+    implementation project(':server')
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.register('toolsJar', Jar) {
+    group = 'build'
+    description = 'Builds the standalone executable chiffon-updater-tools.jar (CLI + HandshakeServer + Core) with zero NeoForge/MC dependencies.'
+    archiveFileName = 'chiffon-updater-tools.jar'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    manifest {
+        attributes(
+            'Main-Class': 'dev.chiffonupdater.cli.Main',
+            'Implementation-Title': 'Chiffon Updater Tools (CLI + Handshake Server)',
+            'Implementation-Version': project.version
+        )
+    }
+
+    from sourceSets.main.output
+    dependsOn configurations.runtimeClasspath
+    from({
+        configurations.runtimeClasspath.collect { file ->
+            file.isDirectory() ? file : zipTree(file)
+        }
+    }) {
+        exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'META-INF/MANIFEST.MF'
+    }
+
+    doLast {
+        def jarFile = archiveFile.get().asFile
+        new java.util.jar.JarFile(jarFile).withCloseable { jf ->
+            def mainClass = jf.manifest?.mainAttributes?.getValue('Main-Class')
+            if (mainClass != 'dev.chiffonupdater.cli.Main') {
+                throw new GradleException("chiffon-updater-tools.jar missing expected Main-Class, got: ${mainClass}")
+            }
+            def entries = jf.entries().toList().collect { it.name }
+            def forbidden = entries.findAll {
+                it.startsWith('net/minecraft/') || it.startsWith('net/neoforged/') || it.startsWith('cpw/mods/')
+            }
+            if (!forbidden.isEmpty()) {
+                throw new GradleException("chiffon-updater-tools.jar must have zero MC/NeoForge classes, found: ${forbidden.take(5)}")
+            }
+            if (!entries.contains('dev/chiffonupdater/cli/Main.class')
+                    || !entries.contains('dev/chiffonupdater/server/HandshakeServer.class')
+                    || !entries.contains('dev/chiffonupdater/core/manifest/SignatureChainVerifier.class')) {
+                throw new GradleException('chiffon-updater-tools.jar missing required cli/server/core classes')
+            }
+        }
+    }
+}
+
+tasks.register('cliJar') {
+    group = 'build'
+    description = 'Compatibility alias building chiffon-updater-tools.jar.'
+    dependsOn tasks.named('toolsJar')
+}
+
+tasks.named('assemble') {
+    dependsOn tasks.named('toolsJar')
+}
+
+tasks.named('test') {
+    dependsOn tasks.named('toolsJar')
+    doFirst {
+        def toolsPath = tasks.named('toolsJar').get().archiveFile.get().asFile.absolutePath
+        systemProperty 'chiffon.cli.jar', toolsPath
+        systemProperty 'chiffon.tools.jar', toolsPath
+    }
+}

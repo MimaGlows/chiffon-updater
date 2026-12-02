@@ -1,0 +1,38 @@
+.gradle/
+/build/
+*/build/
+/run/
+*/run/
+/out/
+.idea/
+*.iml
+.vscode/
+*.log
+.chiffon-*
+
+# Private keys & credentials
+*.priv
+*.pem
+*.key
+*.p12
+*.jks
+.env
+.env.*
+
+# Server runtime configuration & state
+chiffon-updater-server.json
+chiffon-server/
+runtime-state.json
+admin-token.json
+handshake-state.json
+
+# Client local preferences & logs
+chiffon-updater-user.json
+*/logs/
+*.log.gz
+
+# Local environment & OS artifacts
+.gradle-home/
+.DS_Store
+Thumbs.db
+desktop.ini

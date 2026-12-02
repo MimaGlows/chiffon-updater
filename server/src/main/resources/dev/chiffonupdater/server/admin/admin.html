@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chiffon Ops Panel (Key B)</title>
+<style nonce="__CSP_NONCE__">
+  :root {
+    --bg: #111317;
+    --panel: #191d24;
+    --border: #2c3340;
+    --text: #e6ebf2;
+    --muted: #98a2b3;
+    --accent: #4c8bf5;
+    --danger: #e55353;
+    --ok: #3fb950;
+    --warn: #d29922;
+    --input: #0e1116;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 16px 12px 56px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", sans-serif;
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+  .badge { font-size: 11px; color: var(--muted); }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 14px;
+  }
+  .tab-btn {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    color: var(--muted);
+    padding: 8px 14px;
+    font-size: 13px;
+    cursor: pointer;
+    min-height: 36px;
+  }
+  .tab-btn.active {
+    background: #233859;
+    border-color: var(--accent);
+    color: var(--text);
+    font-weight: 600;
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  .card h2 {
+    font-size: 14px;
+    margin: 0 0 10px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid var(--border);
+  }
+  .callout {
+    font-size: 12px;
+    color: #c8d3e6;
+    background: #172336;
+    border: 1px solid #35507c;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+  }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input[type="text"], input[type="password"], input[type="file"], select, textarea {
+    width: 100%;
+    background: var(--input);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 8px 10px;
+    font-size: 14px;
+    font-family: inherit;
+  }
+  textarea { min-height: 76px; resize: vertical; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+  button {
+    background: #252b36;
+    color: var(--text);
+    border: 1px solid #3c4657;
+    padding: 8px 14px;
+    font-size: 13px;
+    cursor: pointer;
+    min-height: 36px;
+  }
+  button:hover { border-color: var(--text); }
+  button.primary { background: #233859; border-color: var(--accent); }
+  button.danger { background: #3b1c1f; border-color: var(--danger); }
+  button.sm { padding: 4px 10px; min-height: 28px; font-size: 12px; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .check-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; cursor: pointer; }
+  .check-row input { width: 17px; height: 17px; }
+  .kv { display: grid; grid-template-columns: 128px 1fr; gap: 4px 8px; font-size: 13px; }
+  .kv .k { color: var(--muted); }
+  .kv .v { word-break: break-all; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+  .msg { padding: 8px 10px; margin-bottom: 12px; border: 1px solid var(--border); font-size: 13px; display: none; }
+  .msg.ok { display: block; border-color: var(--ok); color: #9ae6b4; background: #122419; }
+  .msg.err { display: block; border-color: var(--danger); color: #feb2b2; background: #291517; }
+  .list-item, .ip-item {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0;
+    border-top: 1px solid var(--border);
+    flex-wrap: wrap;
+  }
+  .item-main { min-width: 0; flex: 1 1 260px; }
+  .item-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .ip-meta { font-size: 12px; color: var(--muted); word-break: break-all; }
+  .mt-sm { margin-top: 6px; }
+  .mt-md { margin-top: 12px; }
+  .pill {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    background: #141820;
+    color: #b7c5dd;
+    margin-left: 6px;
+  }
+  .preview-box {
+    white-space: pre-wrap;
+    word-break: break-word;
+    background: var(--input);
+    border: 1px solid var(--border);
+    padding: 12px;
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    max-height: 360px;
+    overflow-y: auto;
+    margin-top: 8px;
+  }
+  .hidden { display: none; }
+  @media (max-width: 480px) {
+    body { padding: 10px 8px 44px; }
+    header { flex-wrap: wrap; align-items: flex-start; }
+    .kv { grid-template-columns: 1fr; gap: 2px 0; }
+    .kv .k { margin-top: 6px; font-size: 11px; }
+    .kv .k:first-child { margin-top: 0; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>Chiffon Ops Panel</h1>
+      <div class="badge">Key B Runtime Control · Offline Key A Isolated</div>
+    </div>
+    <button id="btn-logout" class="hidden" type="button">退出登录</button>
+  </header>
+
+  <div id="flash" class="msg"></div>
+
+  <section id="login-view" class="card">
+    <h2>管理员令牌登录</h2>
+    <label for="token-input">Admin Token</label>
+    <input id="token-input" type="password" autocomplete="current-password" placeholder="输入启动时生成的一次性 admin_token">
+    <div class="row">
+      <button id="btn-login" class="primary" type="button">登录</button>
+    </div>
+  </section>
+
+  <main id="panel-view" class="hidden">
+    <nav class="tabs" aria-label="Ops sections">
+      <button id="tab-ops" class="tab-btn active" type="button" data-tab="ops">运维控制</button>
+      <button id="tab-mods" class="tab-btn" type="button" data-tab="mods">Mod 暂存上传</button>
+      <button id="tab-policy" class="tab-btn" type="button" data-tab="policy">使用政策 &amp; 隐私条款</button>
+    </nav>
+
+    <!-- Tab 1: Ops -->
+    <div id="section-ops">
+      <section class="card">
+        <h2>0. 一键维护模式（Maintenance Mode · Key B 即时签入握手 &amp; 暂停下载授权）</h2>
+        <label class="check-row">
+          <input id="maint-enabled" type="checkbox">
+          <span>开启维护模式（客户端启动即拦截，/pack/auth 返回 503）</span>
+        </label>
+        <div id="maint-state-info" class="ip-meta"></div>
+        <label for="maint-msg-zh">中文维护说明 (message.zh_cn)</label>
+        <textarea id="maint-msg-zh" placeholder="例如：服务器正在升级维护，预计 30 分钟后恢复开放。"></textarea>
+        <label for="maint-msg-en">English Maintenance Message (message.en_us)</label>
+        <textarea id="maint-msg-en" placeholder="e.g. Server maintenance in progress. Expected back in 30 minutes."></textarea>
+        <label for="maint-eta">预计恢复时间 / ETA（可选，例如 2026-12-01 22:00 UTC+8）</label>
+        <input id="maint-eta" type="text" placeholder="可选填写预计恢复时间">
+        <div class="row">
+          <button id="btn-save-maint" class="primary" type="button">保存维护模式设置</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>1. 临时公告（live_notice · Key B 即时重签）</h2>
+        <label for="notice-title-zh">中文标题 (zh_cn)</label>
+        <input id="notice-title-zh" type="text" placeholder="例如：临时维护通知">
+        <label for="notice-body-zh">中文正文 (zh_cn，支持纯文本 Markdown 子集)</label>
+        <textarea id="notice-body-zh" placeholder="输入中文公告正文"></textarea>
+        <label for="notice-title-en">英文标题 (en_us)</label>
+        <input id="notice-title-en" type="text" placeholder="e.g. Maintenance Notice">
+        <label for="notice-body-en">英文正文 (en_us)</label>
+        <textarea id="notice-body-en" placeholder="Enter English notice body"></textarea>
+        <label for="notice-ttl">有效期</label>
+        <select id="notice-ttl">
+          <option value="0">永久有效（直至手动撤回）</option>
+          <option value="3600">1 小时</option>
+          <option value="21600">6 小时</option>
+          <option value="86400">24 小时</option>
+          <option value="259200">72 小时</option>
+        </select>
+        <div id="notice-expiry-info" class="ip-meta mt-sm"></div>
+        <div class="row">
+          <button id="btn-save-notice" class="primary" type="button">保存并重签生效</button>
+          <button id="btn-clear-notice" class="danger" type="button">一键撤回公告</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>2. 下载口令与提示轮换（免重启）</h2>
+        <label class="check-row">
+          <input id="auth-required" type="checkbox">
+          <span>启用下载口令门禁 (download_auth.required)</span>
+        </label>
+        <div id="passcode-state" class="ip-meta"></div>
+        <label for="auth-passcode">新下载口令（留空表示保留当前已配置口令；仅写不回显）</label>
+        <input id="auth-passcode" type="password" autocomplete="new-password" placeholder="输入新口令或留空">
+        <label for="auth-hint-zh">中文提示 (hint.zh_cn)</label>
+        <input id="auth-hint-zh" type="text" placeholder="例如：请在群公告查看今日下载口令">
+        <label for="auth-hint-en">英文提示 (hint.en_us)</label>
+        <input id="auth-hint-en" type="text" placeholder="e.g. Check group announcement for passcode">
+        <div class="row">
+          <button id="btn-save-auth" class="primary" type="button">保存口令设置</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>3. 运行状态、上游同步与 429 限流排障</h2>
+        <div class="kv" id="status-kv"></div>
+        <div class="row">
+          <button id="btn-refresh" type="button">刷新状态</button>
+          <button id="btn-upstream-refresh" class="primary" type="button">立即从上游同步</button>
+        </div>
+        <label class="mt-md">最近触发 429 限流 / 锁定的 IP</label>
+        <div id="rate-list" class="ip-meta">暂无记录</div>
+      </section>
+    </div>
+
+    <!-- Tab 2: Mod Staging Upload -->
+    <div id="section-mods" class="hidden">
+      <section class="card">
+        <h2>Mod 上传与暂存管理（仅允许 .jar / .zip / .pw.toml，单文件 ≤ 64 MB）</h2>
+        <div class="callout">
+          安全架构说明：本运维面板运行在 Key B 服务端，<strong>绝不持有离线发布私钥 Key A</strong>。上传的 Mod 会校验文件头与 SHA-256 后存入暂存区（<code>content/mods/</code>），请下载并放入整合包工作区后使用离线 CLI 执行 <code>build</code> 与 <code>sign</code> 正式发版。
+        </div>
+        <label for="mod-file-input">选择 Mod 文件</label>
+        <input id="mod-file-input" type="file" accept=".jar,.zip,.toml">
+        <div class="grid-2">
+          <div>
+            <label for="mod-target">目标端分类</label>
+            <select id="mod-target">
+              <option value="both">双端共享 (both)</option>
+              <option value="client">仅客户端 (client)</option>
+              <option value="server">仅服务端 (server)</option>
+            </select>
+          </div>
+          <div>
+            <label for="mod-note">版本/用途备注（可选）</label>
+            <input id="mod-note" type="text" placeholder="例如：1.21.1 性能优化">
+          </div>
+        </div>
+        <div class="row">
+          <button id="btn-upload-mod" class="primary" type="button">上传到暂存区</button>
+          <button id="btn-refresh-mods" type="button">刷新列表</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>已暂存 Mod 清单</h2>
+        <div id="mods-list" class="ip-meta">暂无已暂存的 Mod</div>
+      </section>
+    </div>
+
+    <!-- Tab 3: Terms of Use & Privacy Policy Generator -->
+    <div id="section-policy" class="hidden">
+      <section class="card">
+        <h2>使用政策 &amp; 隐私条款草拟与导出</h2>
+        <div class="grid-2">
+          <div>
+            <label for="pol-pack">整合包 / 服务器名称 *</label>
+            <input id="pol-pack" type="text" placeholder="例如：Example 整合包 Ver1.0">
+          </div>
+          <div>
+            <label for="pol-operator">运营方 / 服主名称 *</label>
+            <input id="pol-operator" type="text" placeholder="例如：Example 运营组">
+          </div>
+          <div>
+            <label for="pol-contact">联系方式（邮箱 / QQ群 / 官网）*</label>
+            <input id="pol-contact" type="text" placeholder="例如：admin@example.com">
+          </div>
+          <div>
+            <label for="pol-date">生效日期（留空默认今天 UTC）</label>
+            <input id="pol-date" type="text" placeholder="YYYY-MM-DD">
+          </div>
+        </div>
+        <label class="check-row">
+          <input id="pol-ip" type="checkbox" checked>
+          <span>披露：握手与口令接口按 IP 执行短期内存限流/防爆破</span>
+        </label>
+        <label class="check-row">
+          <input id="pol-cdn" type="checkbox" checked>
+          <span>披露：客户端会直接向白名单 CDN / Modrinth 发起 HTTPS 文件下载</span>
+        </label>
+        <label class="check-row">
+          <input id="pol-diag" type="checkbox">
+          <span>披露：玩家手动点击「复制诊断信息」并提供给服主时自动脱敏处理</span>
+        </label>
+        <label class="check-row">
+          <input id="pol-public" type="checkbox">
+          <span>在玩家端口公开只读接口 <code>GET /pack/policy</code>（默认关闭）</span>
+        </label>
+        <label for="pol-terms-zh">补充使用条款（中文，可选）</label>
+        <textarea id="pol-terms-zh" placeholder="可选补充服规或使用说明"></textarea>
+        <label for="pol-terms-en">Additional Terms of Use (English, optional)</label>
+        <textarea id="pol-terms-en" placeholder="Optional additional terms"></textarea>
+        <label for="pol-priv-zh">补充隐私说明（中文，可选）</label>
+        <textarea id="pol-priv-zh" placeholder="可选补充隐私披露"></textarea>
+        <label for="pol-priv-en">Additional Privacy Notes (English, optional)</label>
+        <textarea id="pol-priv-en" placeholder="Optional additional privacy notes"></textarea>
+        <div class="row">
+          <button id="btn-save-policy" class="primary" type="button">生成并保存双语条款</button>
+          <button id="btn-clear-policy" class="danger" type="button">清除已保存条款</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>生成结果预览（纯文本 Markdown）</h2>
+        <div class="row">
+          <button class="sm pol-view-btn primary" type="button" data-view="terms.zh_cn">使用政策 (中文)</button>
+          <button class="sm pol-view-btn" type="button" data-view="terms.en_us">Terms (EN)</button>
+          <button class="sm pol-view-btn" type="button" data-view="privacy.zh_cn">隐私条款 (中文)</button>
+          <button class="sm pol-view-btn" type="button" data-view="privacy.en_us">Privacy (EN)</button>
+          <button id="btn-copy-policy" class="sm" type="button">复制当前 Markdown</button>
+          <button id="btn-download-policy" class="sm" type="button">下载 .md 文件</button>
+        </div>
+        <pre id="policy-preview" class="preview-box">尚未生成条款，请填写上方表单后点击「生成并保存双语条款」。</pre>
+      </section>
+    </div>
+  </main>
+</div>
+
+<script nonce="__CSP_NONCE__">
+(() => {
+  const $ = id => document.getElementById(id);
+  const flash = (text, ok) => {
+    const el = $('flash');
+    el.textContent = text;
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+  };
+  const clearFlash = () => { $('flash').className = 'msg'; $('flash').textContent = ''; };
+
+  let currentPolicy = null;
+  let activePolicyView = 'terms.zh_cn';
+  let lastAuthRequired = false;
+  let lastMaintEnabled = false;
+  let lastUpstreamConfigured = false;
+  let csrfToken = '';
+
+  async function api(path, method = 'GET', body = null) {
+    const headers = { 'X-Chiffon-Admin': '1' };
+    if (csrfToken) headers['X-Chiffon-Csrf'] = csrfToken;
+    if (body !== null) headers['Content-Type'] = 'application/json';
+    const resp = await fetch(path, {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: body !== null ? JSON.stringify(body) : undefined
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (data && typeof data.csrf_token === 'string' && data.csrf_token) {
+      csrfToken = data.csrf_token;
+    }
+    if (!resp.ok) {
+      const err = new Error(data.message || ('HTTP ' + resp.status));
+      err.status = resp.status;
+      err.code = data.error;
+      throw err;
+    }
+    return data;
+  }
+
+  async function uploadBinary(path, file, extraHeaders) {
+    const headers = Object.assign({
+      'X-Chiffon-Admin': '1',
+      'Content-Type': 'application/octet-stream',
+      'X-Chiffon-Filename': encodeURIComponent(file.name)
+    }, csrfToken ? { 'X-Chiffon-Csrf': csrfToken } : {}, extraHeaders || {});
+    const resp = await fetch(path, {
+      method: 'POST',
+      headers,
+      credentials: 'same-origin',
+      body: file
+    });
+    let data = {};
+    try { data = await resp.json(); } catch (_) {}
+    if (!resp.ok) {
+      const err = new Error(data.message || ('HTTP ' + resp.status));
+      err.status = resp.status;
+      err.code = data.error;
+      throw err;
+    }
+    return data;
+  }
+
+  function setLoggedIn(yes) {
+    $('login-view').classList.toggle('hidden', yes);
+    $('panel-view').classList.toggle('hidden', !yes);
+    $('btn-logout').classList.toggle('hidden', !yes);
+  }
+
+  function switchTab(name) {
+    ['ops', 'mods', 'policy'].forEach(t => {
+      $('section-' + t).classList.toggle('hidden', t !== name);
+      $('tab-' + t).classList.toggle('active', t === name);
+    });
+    if (name === 'mods') loadMods().catch(e => flash(e.message, false));
+    if (name === 'policy') loadPolicy().catch(e => flash(e.message, false));
+  }
+
+  document.querySelectorAll('.tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      clearFlash();
+      switchTab(btn.dataset.tab);
+    });
+  });
+
+  function formatBytes(n) {
+    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + ' MB';
+    if (n >= 1024) return (n / 1024).toFixed(1) + ' KB';
+    return n + ' B';
+  }
+
+  function renderStatus(s) {
+    const kv = $('status-kv');
+    kv.textContent = '';
+    const addRow = (k, v) => {
+      const dk = document.createElement('div'); dk.className = 'k'; dk.textContent = k;
+      const dv = document.createElement('div'); dv.className = 'v'; dv.textContent = v;
+      kv.appendChild(dk); kv.appendChild(dv);
+    };
+    addRow('当前版本', s.version || '(未发布)');
+    addRow('通道', s.channel || '-');
+    addRow('Release SHA16', s.release_sha256_16 || '-');
+    addRow('Key B 指纹', s.key_b_fingerprint_16 + ' (' + s.key_b_fingerprint_64 + ')');
+    addRow('Key A 公钥', (s.key_a_keys || []).map(k => k.key_id + ':' + k.fingerprint_16).join(', ') || '-');
+    addRow('CDN 鉴权策略', s.cdn_signer_type || 'none');
+    const maint = s.maintenance || { enabled: false, message: {} };
+    lastMaintEnabled = !!maint.enabled;
+    addRow('维护模式', maint.enabled ? ('已开启' + (maint.eta ? (' · ETA: ' + maint.eta) : '')) : '未开启');
+    $('maint-enabled').checked = !!maint.enabled;
+    $('maint-msg-zh').value = maint.message && maint.message.zh_cn ? maint.message.zh_cn : '';
+    $('maint-msg-en').value = maint.message && maint.message.en_us ? maint.message.en_us : '';
+    $('maint-eta').value = maint.eta || '';
+    $('maint-state-info').textContent = maint.enabled
+      ? '当前状态：维护模式已开启（客户端进入维护拦截页，/pack/auth 返回 503）'
+      : '当前状态：正常运行中';
+
+    const up = s.upstream || {};
+    lastUpstreamConfigured = !!up.configured;
+    if (up.configured) {
+      addRow('上游同步版本', up.synced_version || '(尚未同步)');
+      addRow('上次同步时间', up.last_sync_at || '-');
+      addRow('上游同步结果', (up.last_result || 'idle') + (up.last_message ? (' · ' + up.last_message) : ''));
+      $('btn-upstream-refresh').disabled = false;
+    } else {
+      addRow('上游自动同步', '未配置 upstream');
+      $('btn-upstream-refresh').disabled = true;
+    }
+    if (s.content_summary) {
+      addRow('运维资产统计', 'Mod 暂存 ' + s.content_summary.staged_mods_count
+        + ' · 条款 ' + (s.content_summary.policy_configured
+            ? (s.content_summary.policy_public ? '已公开(/pack/policy)' : '已生成(仅内部)')
+            : '未生成'));
+    }
+
+    const n = s.live_notice || null;
+    $('notice-title-zh').value = n && n.title && n.title.zh_cn ? n.title.zh_cn : '';
+    $('notice-body-zh').value = n && n.body && n.body.zh_cn ? n.body.zh_cn : '';
+    $('notice-title-en').value = n && n.title && n.title.en_us ? n.title.en_us : '';
+    $('notice-body-en').value = n && n.body && n.body.en_us ? n.body.en_us : '';
+    $('notice-expiry-info').textContent = s.live_notice_expires_at
+      ? ('当前公告过期时间 (UTC): ' + s.live_notice_expires_at)
+      : (n ? '当前公告：长期有效' : '当前无生效临时公告');
+
+    const auth = s.download_auth || {};
+    lastAuthRequired = !!auth.required;
+    $('auth-required').checked = !!auth.required;
+    $('passcode-state').textContent = auth.passcode_configured
+      ? '状态：已配置口令哈希（出于安全策略不回显明文）'
+      : '状态：尚未设置口令（启用门禁前需先填写新口令）';
+    $('auth-hint-zh').value = auth.hint && auth.hint.zh_cn ? auth.hint.zh_cn : '';
+    $('auth-hint-en').value = auth.hint && auth.hint.en_us ? auth.hint.en_us : '';
+
+    const listEl = $('rate-list');
+    listEl.textContent = '';
+    const items = s.rate_limited_ips || [];
+    if (!items.length) {
+      listEl.textContent = '暂无触发 429 限流的 IP';
+      return;
+    }
+    items.forEach(item => {
+      const row = document.createElement('div');
+      row.className = 'ip-item';
+      const info = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = item.ip;
+      const meta = document.createElement('div');
+      meta.className = 'ip-meta';
+      meta.textContent = '类型: ' + item.scope + ' · 剩余锁定: ' + item.remaining_seconds + 's · 最近: ' + item.last_triggered_at;
+      info.appendChild(strong);
+      info.appendChild(meta);
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = '一键解封';
+      btn.addEventListener('click', async () => {
+        clearFlash();
+        try {
+          await api('/api/admin/rate-limit/unblock', 'POST', { ip: item.ip });
+          flash('已解封 IP: ' + item.ip, true);
+          await loadStatus();
+        } catch (e) { flash(e.message, false); }
+      });
+      row.appendChild(info);
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    });
+  }
+
+  async function loadStatus() {
+    const s = await api('/api/admin/status', 'GET');
+    setLoggedIn(true);
+    renderStatus(s);
+  }
+
+  async function loadMods() {
+    const data = await api('/api/admin/mods', 'GET');
+    const listEl = $('mods-list');
+    listEl.textContent = '';
+    const mods = data.mods || [];
+    if (!mods.length) {
+      listEl.textContent = '暂无已暂存的 Mod';
+      return;
+    }
+    mods.forEach(m => {
+      const row = document.createElement('div');
+      row.className = 'list-item';
+      const info = document.createElement('div');
+      info.className = 'item-main';
+      const titleLine = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = m.filename;
+      const pill = document.createElement('span');
+      pill.className = 'pill';
+      pill.textContent = m.target;
+      titleLine.appendChild(strong);
+      titleLine.appendChild(pill);
+      const meta = document.createElement('div');
+      meta.className = 'ip-meta';
+      meta.textContent = formatBytes(m.size_bytes) + ' · SHA256: ' + m.sha256.slice(0, 16) + '… · ' + m.uploaded_at
+        + (m.note ? (' · ' + m.note) : '');
+      info.appendChild(titleLine);
+      info.appendChild(meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'item-actions';
+      const dlBtn = document.createElement('button');
+      dlBtn.type = 'button';
+      dlBtn.className = 'sm';
+      dlBtn.textContent = '下载';
+      dlBtn.addEventListener('click', () => {
+        window.location.href = '/api/admin/mods/download?id=' + encodeURIComponent(m.id);
+      });
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'sm danger';
+      delBtn.textContent = '删除';
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm('确认删除暂存文件「' + m.filename + '」？此操作不可撤销。')) return;
+        clearFlash();
+        try {
+          await api('/api/admin/mods/delete', 'POST', { id: m.id });
+          flash('已删除暂存文件: ' + m.filename, true);
+          await loadMods();
+        } catch (e) { flash(e.message, false); }
+      });
+      actions.appendChild(dlBtn);
+      actions.appendChild(delBtn);
+      row.appendChild(info);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    });
+  }
+
+  $('btn-upload-mod').addEventListener('click', async () => {
+    clearFlash();
+    const input = $('mod-file-input');
+    if (!input.files || !input.files.length) { flash('请先选择要上传的 Mod 文件', false); return; }
+    const file = input.files[0];
+    const target = $('mod-target').value;
+    const note = $('mod-note').value.trim();
+    try {
+      await uploadBinary('/api/admin/mods/upload', file, {
+        'X-Chiffon-Target': target,
+        'X-Chiffon-Note': encodeURIComponent(note)
+      });
+      input.value = '';
+      $('mod-note').value = '';
+      flash('Mod 已校验并上传至暂存区: ' + file.name, true);
+      await loadMods();
+    } catch (e) { flash(e.message, false); }
+  });
+  $('btn-refresh-mods').addEventListener('click', () => loadMods().catch(e => flash(e.message, false)));
+
+  function getActivePolicyText() {
+    if (!currentPolicy || !currentPolicy.configured) return '';
+    const [kind, lang] = activePolicyView.split('.');
+    return (currentPolicy[kind] && currentPolicy[kind][lang]) || '';
+  }
+
+  function renderPolicyPreview() {
+    document.querySelectorAll('.pol-view-btn').forEach(b => {
+      b.classList.toggle('primary', b.dataset.view === activePolicyView);
+    });
+    const text = getActivePolicyText();
+    $('policy-preview').textContent = text || '尚未生成条款，请填写上方表单后点击「生成并保存双语条款」。';
+  }
+
+  async function loadPolicy() {
+    const p = await api('/api/admin/policy', 'GET');
+    currentPolicy = p;
+    if (p.configured) {
+      $('pol-pack').value = p.pack_name || '';
+      $('pol-operator').value = p.operator_name || '';
+      $('pol-contact').value = p.contact || '';
+      $('pol-date').value = p.effective_date || '';
+      $('pol-ip').checked = !!p.collects_ip_rate_limit;
+      $('pol-cdn').checked = !!p.uses_third_party_cdn;
+      $('pol-diag').checked = !!p.collects_crash_diagnostics;
+      $('pol-public').checked = !!p.public_enabled;
+      $('pol-terms-zh').value = p.custom_terms_zh || '';
+      $('pol-terms-en').value = p.custom_terms_en || '';
+      $('pol-priv-zh').value = p.custom_privacy_zh || '';
+      $('pol-priv-en').value = p.custom_privacy_en || '';
+    }
+    renderPolicyPreview();
+  }
+
+  document.querySelectorAll('.pol-view-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      activePolicyView = btn.dataset.view;
+      renderPolicyPreview();
+    });
+  });
+
+  $('btn-save-policy').addEventListener('click', async () => {
+    clearFlash();
+    const payload = {
+      pack_name: $('pol-pack').value.trim(),
+      operator_name: $('pol-operator').value.trim(),
+      contact: $('pol-contact').value.trim(),
+      effective_date: $('pol-date').value.trim(),
+      collects_ip_rate_limit: $('pol-ip').checked,
+      uses_third_party_cdn: $('pol-cdn').checked,
+      collects_crash_diagnostics: $('pol-diag').checked,
+      public_enabled: $('pol-public').checked,
+      custom_terms_zh: $('pol-terms-zh').value,
+      custom_terms_en: $('pol-terms-en').value,
+      custom_privacy_zh: $('pol-priv-zh').value,
+      custom_privacy_en: $('pol-priv-en').value
+    };
+    try {
+      currentPolicy = await api('/api/admin/policy', 'POST', payload);
+      renderPolicyPreview();
+      flash('使用政策与隐私条款已生成并保存' + (payload.public_enabled ? '（已公开至 /pack/policy）' : ''), true);
+    } catch (e) { flash(e.message, false); }
+  });
+
+  $('btn-clear-policy').addEventListener('click', async () => {
+    if (!window.confirm('确认清除已保存的使用政策与隐私条款？若已公开 /pack/policy 将同时失效。')) return;
+    clearFlash();
+    try {
+      await api('/api/admin/policy', 'POST', { action: 'clear' });
+      currentPolicy = { configured: false };
+      renderPolicyPreview();
+      flash('已清除使用政策与隐私条款', true);
+    } catch (e) { flash(e.message, false); }
+  });
+
+  $('btn-copy-policy').addEventListener('click', async () => {
+    const text = getActivePolicyText();
+    if (!text) { flash('当前没有可复制的条款内容', false); return; }
+    try {
+      await navigator.clipboard.writeText(text);
+      flash('已复制 Markdown 到剪贴板', true);
+    } catch (_) { flash('剪贴板复制失败，请手动选中复制', false); }
+  });
+
+  $('btn-download-policy').addEventListener('click', () => {
+    const text = getActivePolicyText();
+    if (!text) { flash('当前没有可下载的条款内容', false); return; }
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = activePolicyView.replace('.', '-') + '.md';
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+
+  $('btn-login').addEventListener('click', async () => {
+    clearFlash();
+    const token = $('token-input').value.trim();
+    if (!token) { flash('请输入 Admin Token', false); return; }
+    try {
+      await api('/api/admin/login', 'POST', { token });
+      $('token-input').value = '';
+      await loadStatus();
+      flash('登录成功', true);
+    } catch (e) {
+      flash(e.message, false);
+    }
+  });
+
+  $('btn-logout').addEventListener('click', async () => {
+    clearFlash();
+    try { await api('/api/admin/logout', 'POST', {}); } catch (_) {}
+    setLoggedIn(false);
+    flash('已退出登录', true);
+  });
+
+  $('btn-save-notice').addEventListener('click', async () => {
+    clearFlash();
+    const title = {}, body = {};
+    if ($('notice-title-zh').value.trim()) title.zh_cn = $('notice-title-zh').value.trim();
+    if ($('notice-title-en').value.trim()) title.en_us = $('notice-title-en').value.trim();
+    if ($('notice-body-zh').value.trim()) body.zh_cn = $('notice-body-zh').value.trim();
+    if ($('notice-body-en').value.trim()) body.en_us = $('notice-body-en').value.trim();
+    const ttlSeconds = parseInt($('notice-ttl').value, 10) || 0;
+    try {
+      await api('/api/admin/notice', 'POST', { title, body, ttl_seconds: ttlSeconds });
+      flash('临时公告已保存并由 Key B 重签生效', true);
+      await loadStatus();
+    } catch (e) { flash(e.message, false); }
+  });
+
+  $('btn-clear-notice').addEventListener('click', async () => {
+    if (!window.confirm('确认清除当前生效的实时公告并由 Key B 重新签名？')) return;
+    clearFlash();
+    try {
+      await api('/api/admin/notice', 'POST', { action: 'clear' });
+      flash('已撤回临时公告并重签', true);
+      await loadStatus();
+    } catch (e) { flash(e.message, false); }
+  });
+
+  $('btn-save-auth').addEventListener('click', async () => {
+    clearFlash();
+    const required = $('auth-required').checked;
+    if (lastAuthRequired && !required) {
+      if (!window.confirm('确认关闭下载口令门禁？关闭后玩家无需口令即可获取下载授权。')) return;
+    }
+    const passcode = $('auth-passcode').value;
+    const hint = {};
+    if ($('auth-hint-zh').value.trim()) hint.zh_cn = $('auth-hint-zh').value.trim();
+    if ($('auth-hint-en').value.trim()) hint.en_us = $('auth-hint-en').value.trim();
+    const payload = { required, hint };
+    if (passcode) payload.passcode = passcode;
+    try {
+      await api('/api/admin/auth-config', 'POST', payload);
+      $('auth-passcode').value = '';
+      flash('下载口令设置已生效（免重启）', true);
+      await loadStatus();
+    } catch (e) { flash(e.message, false); }
+  });
+
+  $('btn-save-maint').addEventListener('click', async () => {
+    clearFlash();
+    const enabled = $('maint-enabled').checked;
+    if (enabled !== lastMaintEnabled) {
+      const promptMsg = enabled
+        ? '确认开启维护模式？开启后客户端启动将被拦截且下载授权接口返回 503。'
+        : '确认关闭维护模式并恢复玩家更新服务？';
+      if (!window.confirm(promptMsg)) return;
+    }
+    const message = {};
+    if ($('maint-msg-zh').value.trim()) message.zh_cn = $('maint-msg-zh').value.trim();
+    if ($('maint-msg-en').value.trim()) message.en_us = $('maint-msg-en').value.trim();
+    const eta = $('maint-eta').value.trim();
+    const payload = { enabled, message };
+    if (eta) payload.eta = eta;
+    try {
+      await api('/api/admin/maintenance', 'POST', payload);
+      flash(enabled ? '维护模式已开启并由 Key B 即时重签' : '已关闭维护模式并恢复服务', true);
+      await loadStatus();
+    } catch (e) { flash(e.message, false); }
+  });
+
+  $('btn-upstream-refresh').addEventListener('click', async () => {
+    const btn = $('btn-upstream-refresh');
+    if (btn.disabled) return;
+    clearFlash();
+    btn.disabled = true;
+    try {
+      const res = await api('/api/admin/refresh', 'POST', {});
+      const up = res.upstream || {};
+      flash('上游同步完成：' + (up.last_result || res.status) + (up.last_message ? (' (' + up.last_message + ')') : ''), true);
+      await loadStatus();
+    } catch (e) {
+      flash('上游同步失败：' + e.message, false);
+      await loadStatus().catch(() => {});
+    } finally {
+      btn.disabled = !lastUpstreamConfigured;
+    }
+  });
+
+  $('btn-refresh').addEventListener('click', async () => {
+    clearFlash();
+    try { await loadStatus(); flash('状态已刷新', true); } catch (e) { flash(e.message, false); }
+  });
+
+  loadStatus().catch(() => setLoggedIn(false));
+})();
+</script>
+</body>
+</html>

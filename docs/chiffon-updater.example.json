@@ -1,0 +1,31 @@
+{
+  "config_version": 1,
+  "pack_name": "Example Modpack",
+  "release_url": "https://cdn.example.com/pack/release.json",
+  "trusted_keys": [
+    {
+      "key_id": "maintainer-2026-01",
+      "public_key": "<替换为 keygen 输出的 Base64 Ed25519 公钥>"
+    }
+  ],
+  "allowed_hosts": [
+    "cdn.example.com",
+    "mirror.example.com",
+    "cdn.modrinth.com",
+    "registry.npmmirror.com"
+  ],
+  "mirrors": [
+    {
+      "id": "mirror-1",
+      "label": "备用镜像节点",
+      "base_url": "https://mirror.example.com/pack"
+    }
+  ],
+  "concurrency": 4,
+  "optional_groups": false,
+  "theme": {
+    "accent": "#2E70D8"
+  },
+  "restart_after_update": true,
+  "channel": "stable"
+}

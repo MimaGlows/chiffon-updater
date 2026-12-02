@@ -1,0 +1,93 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.147'
+}
+
+base {
+    archivesName = "chiffon-updater-${property('minecraft_version')}"
+}
+
+neoForge {
+    version = property('neoforge_version')
+
+    runs {
+        client {
+            client()
+        }
+    }
+
+    mods {
+        "${property('mod_id')}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+configurations {
+    embeddedHelper {
+        canBeConsumed = false
+        canBeResolved = true
+    }
+}
+
+dependencies {
+    implementation project(':core')
+    additionalRuntimeClasspath project(':core')
+    jarJar(project(':core'))
+
+    embeddedHelper project(path: ':helper', configuration: 'helperJarElements')
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def replaceProperties = [
+    minecraft_version_range: property('minecraft_version_range'),
+    neoforge_version_range : property('neoforge_version_range'),
+    loader_version_range   : property('loader_version_range'),
+    mod_id                 : property('mod_id'),
+    mod_name               : property('mod_name'),
+    mod_license            : property('mod_license'),
+    mod_version            : project.version.toString(),
+    mod_authors            : property('mod_authors'),
+    mod_description        : property('mod_description')
+]
+
+tasks.named('processResources', ProcessResources) {
+    dependsOn ':helper:helperJar'
+    inputs.properties(replaceProperties)
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand(replaceProperties)
+    }
+    from(configurations.embeddedHelper) {
+        into 'META-INF/chiffon'
+    }
+}
+
+tasks.named('jar', Jar) {
+    doLast {
+        def jarFile = archiveFile.get().asFile
+        new java.util.jar.JarFile(jarFile).withCloseable { jf ->
+            def entries = jf.entries().toList().collect { it.name }
+            if (!entries.contains('META-INF/chiffon/chiffon-helper.jar')) {
+                throw new GradleException("Player Mod JAR missing embedded META-INF/chiffon/chiffon-helper.jar")
+            }
+            if (!entries.any { it.startsWith('META-INF/jarjar/dev.chiffonupdater.core-') && it.endsWith('.jar') }) {
+                throw new GradleException("Player Mod JAR missing jarJar-embedded core JAR")
+            }
+            def forbidden = entries.findAll {
+                it.startsWith('dev/chiffonupdater/cli/')
+                        || it.startsWith('dev/chiffonupdater/server/')
+                        || it.endsWith('/admin.html')
+                        || it == 'admin.html'
+                        || it.toLowerCase(Locale.ROOT).contains('cinemamod/mcef')
+                        || it.toLowerCase(Locale.ROOT).contains('mcef-libraries')
+                        || it.toLowerCase(Locale.ROOT).contains('jcef')
+            }
+            if (!forbidden.isEmpty()) {
+                throw new GradleException("Player Mod JAR must not bundle cli/server/admin.html/mcef assets, found: ${forbidden.take(5)}")
+            }
+        }
+    }
+}

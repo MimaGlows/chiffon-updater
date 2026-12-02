@@ -1,0 +1,88 @@
+package dev.chiffonupdater.cli;
+
+import dev.chiffonupdater.cli.cmd.BuildCommand;
+import dev.chiffonupdater.cli.cmd.ExportBootstrapCommand;
+import dev.chiffonupdater.cli.cmd.KeygenCommand;
+import dev.chiffonupdater.cli.cmd.PushCommand;
+import dev.chiffonupdater.cli.cmd.ServeCommand;
+import dev.chiffonupdater.cli.cmd.SignCommand;
+import dev.chiffonupdater.cli.cmd.SyncServerCommand;
+import dev.chiffonupdater.cli.cmd.VerifyCommand;
+import dev.chiffonupdater.core.ChiffonCore;
+
+import java.io.PrintStream;
+import java.util.Arrays;
+import java.util.Objects;
+
+/**
+ * Top-level subcommand dispatcher for {@code chiffon-updater-cli}.
+ * Returns numeric exit codes without calling {@link System#exit(int)} so tests can invoke it directly.
+ */
+public final class CliApp {
+    private CliApp() {
+    }
+
+    public static int run(String[] args, PrintStream out, PrintStream err) {
+        Objects.requireNonNull(out, "out");
+        Objects.requireNonNull(err, "err");
+        if (args == null || args.length == 0) {
+            out.println(rootUsage());
+            return 0;
+        }
+
+        String command = args[0];
+        String[] subArgs = Arrays.copyOfRange(args, 1, args.length);
+
+        try {
+            switch (command) {
+                case "-h", "--help", "help" -> {
+                    out.println(rootUsage());
+                    return 0;
+                }
+                case "-v", "--version", "version" -> {
+                    String implVersion = CliApp.class.getPackage().getImplementationVersion();
+                    out.println(ChiffonCore.CLI_NAME + " " + (implVersion != null ? implVersion : "dev"));
+                    return 0;
+                }
+                case "keygen" -> KeygenCommand.execute(subArgs, out);
+                case "build" -> BuildCommand.execute(subArgs, out, err);
+                case "sign" -> SignCommand.execute(subArgs, out);
+                case "export-bootstrap", "export-uri" -> ExportBootstrapCommand.execute(subArgs, out);
+                case "verify" -> VerifyCommand.execute(subArgs, out);
+                case "sync-server" -> SyncServerCommand.execute(subArgs, out);
+                case "push" -> PushCommand.execute(subArgs, out);
+                case "serve" -> ServeCommand.execute(subArgs, out);
+                default -> {
+                    err.println("Unknown command: " + command);
+                    err.println();
+                    err.println(rootUsage());
+                    return CliException.EXIT_USAGE;
+                }
+            }
+            return 0;
+        } catch (CliException e) {
+            err.println("ERROR: " + e.getMessage());
+            return e.exitCode();
+        } catch (Exception e) {
+            err.println("ERROR: " + e.getMessage());
+            return CliException.EXIT_FAILURE;
+        }
+    }
+
+    public static String rootUsage() {
+        return """
+                chiffon-updater-tools - Maintainer CLI & Handshake Server for Chiffon Updater
+
+                Commands:
+                  keygen           Generate an offline Ed25519 signing key pair (Key A)
+                  build            Run pre-flight checks and build content-addressed release + release.json
+                  sign             Sign release.json raw bytes with Key A to produce release.json.sig
+                  export-bootstrap Generate & offline-sign chiffon.json + .sig and print shareable chiffon:// URI
+                  verify           Verify remote HTTPS or local HTTP release signature chain, CDN auth, and file hashes
+                  sync-server      Verify signed release and synchronize a dedicated server directory via server_index
+                  push             Push signed release/notice/auth-config to HandshakeServer or export static handshake.json
+                  serve            Run the embeddable Java 21 HandshakeServer (Key B + pluggable CDN auth)
+
+                Run 'chiffon-updater-tools <command> --help' for command-specific options.""";
+    }
+}

@@ -1,0 +1,2178 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Chiffon Updater — Stage 5A UI Prototype (Minecraft GuiGraphics 1:1)</title>
+<!--
+================================================================================
+Chiffon Updater · Stage 5A 界面原型（真实 Minecraft GuiGraphics 物理约束版）
+================================================================================
+严格按照 Minecraft NeoForge `GuiGraphics` 原生能力设计，彻底去除网页后台/仪表盘风格：
+- 仅使用：fill / fillGradient / renderOutline / blit / drawString(..., true) / EditBox
+- 零圆角（border-radius: 0）、零毛玻璃、零模糊发光、零胶囊徽章、零框套框、零行内代码框
+- 全场严格锁定 2 种字号：正文 1x（MC Font 基准）、主标题 1.5x（仅包名/弹窗标题/报错标题）
+  其余所有层级完全通过颜色（#FFFFFF / #B8B8B8 / #808080 / theme.accent / 语义红黄）
+  与粗体（§l）区分。
+
+一、Minecraft 逻辑像素坐标系（预览按 1 logical px = 2 CSS px 清晰放大）
+  - 默认：640×360 logical px  (对应 1280×720 @ GUI Scale 2)
+  - 极限窄屏：427×240 logical px (对应 854×480 @ GUI Scale 2)
+  - 4:3 参考：512×384 logical px (对应 1024×768 @ GUI Scale 2)
+
+二、核心布局参数（单位：Minecraft 逻辑像素 logical px）
+  - 屏幕安全边距 Margin:
+      X = 14 (640×360 时 18), Y = 12 (640×360 时 16)
+  - 左上角悬浮标题区（无背景框，直接 drawString(..., true) 带 1px 阴影浮于背景上）:
+      x = MarginX, y = MarginY, maxWidth = screenW - MarginX*2 - rightPanelW - 12
+      Line 1 (1.5x 粗白): 包名
+      Line 2 (1x #C4C4C4): 更新 5.3.0 -> 5.4.0  |  +6 新增  ~14 更新  -2 移除  (184.6 MB)
+      说明：至少保留屏幕左侧 >= 50% 通透展示背景图
+  - 右侧单块公告区（单层半透明黑底 + 1px 暗灰边框，严禁框套框）:
+      width  = round(screenW * 0.42)  [640->268, 427->179, 512->215]
+      top    = MarginY
+      bottom = screenH - 48 (427×240 时留 46)
+      innerPadding = 8 (640×360 时 10), 滚动条宽 4 logical px
+  - 底部贴边进度区（无大卡片，直接铺在底部暗角渐变上）:
+      x = MarginX .. screenW - MarginX
+      进度条上方一行 (1x): 左当前文件 / 右百分比+速率+剩余时间
+      进度条高度: 4 logical px (满宽直角纯色，底槽 0xA6000000，填充 theme.accent)
+      进度条下方一行 (1x #808080): 右下角低调显示 "已验签 · 9A4F2C81E70B3D56"
+  - 模态弹窗与报错页（居中单层直角面板，全屏压暗遮罩）:
+      Passcode Modal : width = min(296, screenW - 28), height = auto (<= screenH - 20)
+      Error Frame    : width = min(490, screenW - 28), height = screenH - 24
+      Changelog Modal: width = min(468, screenW - 28), height = min(264, screenH - 24)
+          左侧版本栏宽 = 76 logical px (640×360 时 88), 右侧正文无二次套框
+
+三、颜色与遮罩常量（CSS RGBA <-> Java 0xAARRGGBB）
+  - 顶部局部暗角 (fillGradient，高 24%):
+      Top    : rgba(0, 0, 0, 0.50) -> 0x80000000
+      Bottom : rgba(0, 0, 0, 0.00) -> 0x00000000
+  - 底部进度暗角 (fillGradient，高 30%):
+      Top    : rgba(0, 0, 0, 0.00) -> 0x00000000
+      Bottom : rgba(0, 0, 0, 0.80) -> 0xCC000000
+  - 右侧公告单层黑底 (fill):
+      Panel  : rgba(0, 0, 0, 0.56) -> 0x8F000000
+      Border : rgba(255, 255, 255, 0.16) -> 0x29FFFFFF
+  - 弹窗/报错压暗遮罩:
+      Modal Dimmer : rgba(0, 0, 0, 0.62) -> 0x9E000000
+      Error Dimmer : rgba(0, 0, 0, 0.78) -> 0xC7000000
+  - 对话框单层面板:
+      Dialog Bg     : rgba(14, 14, 16, 0.90) -> 0xE60E0E10
+      Dialog Border : rgba(255, 255, 255, 0.24) -> 0x3DFFFFFF
+      Input Bg      : rgba(0, 0, 0, 0.92) -> 0xEB000000
+      Input Border  : #707070 -> 0xFF707070 (Focus: #FFFFFF -> 0xFFFFFFFF)
+  - 原版风格扁平矩形按钮:
+      Default Bg : rgba(42, 42, 46, 0.92) -> 0xEB2A2A2E, Border #6E6E74
+      Hover Bg   : rgba(62, 62, 68, 0.96) -> 0xF53E3E44, Border #FFFFFF
+      Disabled   : rgba(24, 24, 26, 0.75) -> 0xBF18181A, Text #5A5A5A
+  - 文本颜色（均带 1 logical px 右下实色阴影 0xCC000000）:
+      Primary   : #FFFFFF -> 0xFFFFFFFF
+      Secondary : #B8B8B8 -> 0xFFB8B8B8
+      Muted     : #808080 -> 0xFF808080
+      Code Text : #C8DEFF -> 0xFFC8DEFF (纯文字着色，不画底框)
+      Error     : #FF6B6B -> 0xFFFF6B6B
+      Warn      : #FFBA42 -> 0xFFFFBA42
+      Accent    : config.theme.accent (默认 #3B82F6 / #2E70D8)
+
+四、背景图 Cover 等比裁切算法（FR-4.10，对应 GuiGraphics.blit UV 参数）
+  imgAspect = imgW / imgH; winAspect = winW / winH;
+  if (imgAspect > winAspect) {
+      srcH = imgH; srcW = imgH * winAspect; srcX = (imgW - srcW) / 2; srcY = 0;
+  } else {
+      srcW = imgW; srcH = imgW / winAspect; srcX = 0; srcY = (imgH - srcH) / 2;
+  }
+================================================================================
+-->
+<style>
+  :root {
+    --accent: #2E70D8;
+    --accent-hover: #3F82EA;
+
+    /* 1 logical px = 2 CSS px，确保 1x 正文在浏览器中渲染为 16px，绝不触发最小字号限制 */
+    --u: 2px;
+
+    /* 全场严格仅 2 种字号 */
+    --fs-1x: calc(8 * var(--u));     /* 8 logical px = 16 CSS px (MC Font 1x) */
+    --lh-1x: calc(11.5 * var(--u));  /* 11.5 logical px */
+    --fs-15x: calc(12 * var(--u));   /* 12 logical px = 24 CSS px (MC Font 1.5x) */
+    --lh-15x: calc(15 * var(--u));   /* 15 logical px */
+
+    --c-white: #FFFFFF;
+    --c-sec: #B8B8B8;
+    --c-muted: #808080;
+    --c-code: #C8DEFF;
+    --c-err: #FF6B6B;
+    --c-warn: #FFBA42;
+
+    --mc-font: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    --mc-mono: Consolas, "Cascadia Mono", "Courier New", monospace;
+    /* 原版 MC 文字 1 logical px (2px) 实色投影 */
+    --mc-shadow: 2px 2px 0 rgba(0, 0, 0, 0.85);
+  }
+
+  * {
+    box-sizing: border-box;
+    border-radius: 0 !important;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    min-height: 100vh;
+    background: #101114;
+    color: #D4D6DC;
+    font-family: var(--mc-font);
+    font-size: 13px;
+  }
+
+  /* =========================================================
+     外部调试控制栏（置于模拟游戏窗口之外，仅用于评审）
+     ========================================================= */
+  .debug-bar {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: #181A1F;
+    border-bottom: 1px solid #2D3038;
+    padding: 8px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .debug-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 12px;
+  }
+
+  .debug-title {
+    font-weight: 700;
+    color: #FFFFFF;
+    padding-right: 10px;
+    border-right: 1px solid #353842;
+    white-space: nowrap;
+  }
+
+  .debug-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  .debug-lbl {
+    color: #8E93A0;
+    font-size: 12px;
+    margin-right: 2px;
+    white-space: nowrap;
+  }
+
+  .dbg-btn {
+    background: #22252C;
+    color: #C8CCD4;
+    border: 1px solid #3A3E4A;
+    padding: 4px 8px;
+    font-family: var(--mc-font);
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .dbg-btn:hover {
+    background: #2D313B;
+    color: #FFFFFF;
+    border-color: #5C6274;
+  }
+
+  .dbg-btn.active {
+    background: var(--accent);
+    color: #FFFFFF;
+    border-color: #FFFFFF;
+    font-weight: 600;
+  }
+
+  .dbg-sub {
+    background: #1E2026;
+    color: #B2B6C0;
+    border: 1px solid #383C46;
+    padding: 3px 7px;
+    font-family: var(--mc-font);
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .dbg-sub:hover {
+    color: #FFFFFF;
+    border-color: #6B7080;
+  }
+
+  .dbg-sub.active {
+    background: #303440;
+    color: #FFFFFF;
+    border-color: var(--accent);
+  }
+
+  .swatch {
+    width: 18px;
+    height: 18px;
+    border: 1px solid rgba(255, 255, 255, 0.4);
+    cursor: pointer;
+    padding: 0;
+  }
+
+  .swatch:hover { border-color: #FFFFFF; }
+
+  .color-input {
+    width: 26px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid #555A68;
+    background: #111;
+    cursor: pointer;
+  }
+
+  .debug-readout {
+    margin-left: auto;
+    font-family: var(--mc-mono);
+    font-size: 11px;
+    color: #8E93A0;
+  }
+
+  /* =========================================================
+     模拟游戏窗口舞台
+     ========================================================= */
+  .stage-wrap {
+    padding: 18px 14px 28px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .window-frame {
+    border: 1px solid #353842;
+    background: #000000;
+    display: flex;
+    flex-direction: column;
+    transform-origin: top center;
+  }
+
+  .window-bar {
+    height: 24px;
+    background: #1C1E24;
+    border-bottom: 1px solid #2E313A;
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 11px;
+    color: #9A9FA8;
+    font-family: var(--mc-mono);
+    user-select: none;
+  }
+
+  /* =========================================================
+     Minecraft 游戏画布（内部严格遵守 GuiGraphics 物理约束）
+     ========================================================= */
+  .mc-screen {
+    position: relative;
+    overflow: hidden;
+    background: #000000;
+    color: var(--c-white);
+    font-family: var(--mc-font);
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    user-select: none;
+
+    /* 默认 640×360 logical 参数 */
+    --mx: calc(18 * var(--u));
+    --my: calc(16 * var(--u));
+    --panel-pad: calc(10 * var(--u));
+    --right-w: 42%;
+    --bottom-reserve: calc(46 * var(--u));
+    --rail-w: calc(86 * var(--u));
+  }
+
+  /* 极限窄屏 427×240 logical (854×480 @ GUI Scale 2) */
+  .mc-screen.narrow {
+    --mx: calc(12 * var(--u));
+    --my: calc(10 * var(--u));
+    --panel-pad: calc(7 * var(--u));
+    --right-w: 42%;
+    --bottom-reserve: calc(42 * var(--u));
+    --rail-w: calc(74 * var(--u));
+  }
+
+  #mcBgCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 0;
+  }
+
+  /* 顶部局部轻暗角 + 底部进度暗角（对应两次 GuiGraphics.fillGradient，中间左侧完全通透） */
+  .scrim-top {
+    position: absolute;
+    left: 0; right: 0; top: 0;
+    height: 24%;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.52) 0%, rgba(0, 0, 0, 0) 100%);
+  }
+
+  .scrim-bottom {
+    position: absolute;
+    left: 0; right: 0; bottom: 0;
+    height: 30%;
+    z-index: 1;
+    pointer-events: none;
+    background: linear-gradient(0deg, rgba(0, 0, 0, 0.82) 0%, rgba(0, 0, 0, 0.42) 55%, rgba(0, 0, 0, 0) 100%);
+  }
+
+  .mc-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: none;
+  }
+
+  .mc-layer.visible {
+    display: block;
+  }
+
+  .mc-layer.flex-center.visible {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 统一文字阴影（原版 Font drawString shadow=true） */
+  .t-shadow {
+    text-shadow: var(--mc-shadow);
+  }
+
+  .t-title {
+    font-size: var(--fs-15x);
+    line-height: var(--lh-15x);
+    font-weight: 700;
+    color: var(--c-white);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .t-body {
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+  }
+
+  /* 原版风格矩形扁平按钮（1px 边框 + 简洁悬停白边，无渐变花哨） */
+  .mc-btn {
+    height: calc(18 * var(--u));
+    padding: 0 calc(9 * var(--u));
+    background: rgba(40, 40, 44, 0.92);
+    border: 1px solid #727278;
+    color: var(--c-white);
+    font-family: var(--mc-font);
+    font-size: var(--fs-1x);
+    line-height: 1;
+    font-weight: 600;
+    text-shadow: var(--mc-shadow);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .mc-btn:hover:not(:disabled) {
+    background: rgba(62, 62, 68, 0.96);
+    border-color: #FFFFFF;
+  }
+
+  .mc-btn:active:not(:disabled) {
+    background: rgba(24, 24, 28, 0.96);
+  }
+
+  .mc-btn.primary {
+    background: var(--accent);
+    border-color: rgba(255, 255, 255, 0.55);
+  }
+
+  .mc-btn.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+    border-color: #FFFFFF;
+  }
+
+  .mc-btn:disabled {
+    background: rgba(24, 24, 26, 0.75);
+    border-color: #3C3C42;
+    color: #5E5E64;
+    text-shadow: none;
+    cursor: not-allowed;
+  }
+
+  /* 原版 Minecraft EditBox 输入框 */
+  .mc-editbox {
+    height: calc(18 * var(--u));
+    background: rgba(0, 0, 0, 0.92);
+    border: 1px solid #76767C;
+    color: #FFFFFF;
+    padding: 0 calc(6 * var(--u));
+    font-family: var(--mc-mono);
+    font-size: var(--fs-1x);
+    outline: none;
+    min-width: 0;
+  }
+
+  .mc-editbox:focus {
+    border-color: #FFFFFF;
+  }
+
+  .mc-editbox.err-border {
+    border-color: var(--c-err);
+  }
+
+  .mc-editbox:disabled {
+    background: rgba(16, 16, 18, 0.85);
+    border-color: #3E3E44;
+    color: #66666C;
+  }
+
+  /* 简洁像素滚动条（对应 GuiGraphics 4 logical px 实色滑块） */
+  .mc-scroll {
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: #787880 rgba(0, 0, 0, 0.35);
+  }
+
+  .mc-scroll::-webkit-scrollbar {
+    width: calc(4 * var(--u));
+  }
+
+  .mc-scroll::-webkit-scrollbar-track {
+    background: rgba(0, 0, 0, 0.35);
+  }
+
+  .mc-scroll::-webkit-scrollbar-thumb {
+    background: #787880;
+  }
+
+  .mc-scroll::-webkit-scrollbar-thumb:hover {
+    background: #A8A8B2;
+  }
+
+  /* =========================================================
+     视图 ① & ②：沉浸式更新加载屏 / 首次安装欢迎态
+     ========================================================= */
+  /* 左上角：无任何边框或卡片，直接浮于背景图之上 */
+  .hud-topleft {
+    position: absolute;
+    left: var(--mx);
+    top: var(--my);
+    width: calc(100% - var(--mx) * 2 - var(--right-w) - calc(14 * var(--u)));
+    display: flex;
+    flex-direction: column;
+    gap: calc(3 * var(--u));
+  }
+
+  .hud-subtitle {
+    color: #D2D2D2;
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+    word-break: break-word;
+  }
+
+  .hud-sep {
+    color: #8A8A8A;
+    padding: 0 calc(4 * var(--u));
+  }
+
+  /* 右侧单块公告区（约 42% 宽，单层半透明黑底 + 1px 暗灰边框，严禁框套框） */
+  .hud-announcement {
+    position: absolute;
+    right: var(--mx);
+    top: var(--my);
+    bottom: var(--bottom-reserve);
+    width: var(--right-w);
+    background: rgba(0, 0, 0, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .ann-header {
+    padding: calc(7 * var(--u)) var(--panel-pad) calc(6 * var(--u));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    font-weight: 700;
+    color: var(--c-white);
+    text-shadow: var(--mc-shadow);
+    flex-shrink: 0;
+  }
+
+  .ann-body-scroll {
+    flex: 1;
+    min-height: 0;
+    padding: calc(7 * var(--u)) var(--panel-pad);
+    user-select: text;
+  }
+
+  /* 可选 live_notice：仅用 2px 主题色左竖线简短置顶 1~2 行，无大蓝框 */
+  .live-notice-inline {
+    border-left: calc(2 * var(--u)) solid var(--accent);
+    padding-left: calc(6 * var(--u));
+    margin-bottom: calc(8 * var(--u));
+    padding-bottom: calc(6 * var(--u));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.10);
+    color: #E2E8F0;
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .live-notice-prefix {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  /* 纯文本 Markdown 渲染（全场严格 1x 字号，无代码底框，无图片/HTML） */
+  .md-plain {
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    color: var(--c-sec);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .md-plain .md-h {
+    color: var(--c-white);
+    font-weight: 700;
+    margin: calc(6 * var(--u)) 0 calc(3 * var(--u));
+  }
+
+  .md-plain .md-h:first-child {
+    margin-top: 0;
+  }
+
+  .md-plain .md-p {
+    margin: 0 0 calc(5 * var(--u));
+  }
+
+  .md-plain .md-li {
+    margin: 0 0 calc(3 * var(--u));
+    padding-left: calc(9 * var(--u));
+    text-indent: calc(-9 * var(--u));
+  }
+
+  .md-plain strong {
+    color: var(--c-white);
+    font-weight: 700;
+  }
+
+  .md-plain .md-code {
+    color: var(--c-code);
+    font-family: var(--mc-mono);
+  }
+
+  /* 底部贴边进度区（无卡片框，直接铺在底部暗角渐变上） */
+  .hud-footer {
+    position: absolute;
+    left: var(--mx);
+    right: var(--mx);
+    bottom: calc(9 * var(--u));
+    display: flex;
+    flex-direction: column;
+    gap: calc(4 * var(--u));
+  }
+
+  .progress-info-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: calc(10 * var(--u));
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .prog-left {
+    color: var(--c-white);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+
+  .prog-right {
+    color: var(--c-sec);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* 细长直角进度条：高 4 logical px */
+  .progress-bar-track {
+    width: 100%;
+    height: calc(4 * var(--u));
+    background: rgba(0, 0, 0, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+
+  .progress-bar-fill {
+    height: 100%;
+    background: var(--accent);
+    width: 64%;
+  }
+
+  /* 进度条下方极弱灰字：仅右下角低调显示验签指纹 */
+  .sig-footer-row {
+    display: flex;
+    justify-content: flex-end;
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    color: var(--c-muted);
+    text-shadow: var(--mc-shadow);
+  }
+
+  /* =========================================================
+     视图 ③：口令门禁弹窗（原版 MC 单层居中对话框）
+     ========================================================= */
+  .modal-dim {
+    z-index: 10;
+    background: rgba(0, 0, 0, 0.62);
+    padding: calc(10 * var(--u));
+  }
+
+  .mc-dialog {
+    background: rgba(14, 14, 16, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .passcode-box {
+    width: min(calc(296 * var(--u)), calc(100% - calc(20 * var(--u))));
+    max-height: 100%;
+    padding: calc(12 * var(--u));
+    gap: calc(8 * var(--u));
+  }
+
+  .mc-screen.narrow .passcode-box {
+    padding: calc(9 * var(--u));
+    gap: calc(6 * var(--u));
+  }
+
+  .pass-hint {
+    border-left: calc(2 * var(--u)) solid var(--accent);
+    padding-left: calc(7 * var(--u));
+    color: var(--c-sec);
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .pass-input-row {
+    display: flex;
+    gap: calc(4 * var(--u));
+  }
+
+  .pass-input-row .mc-editbox {
+    flex: 1;
+  }
+
+  .pass-status {
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+    min-height: var(--lh-1x);
+  }
+
+  .pass-status.muted { color: var(--c-muted); }
+  .pass-status.invalid { color: var(--c-err); }
+  .pass-status.cooldown { color: var(--c-warn); }
+
+  .dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: calc(6 * var(--u));
+    padding-top: calc(4 * var(--u));
+    border-top: 1px solid rgba(255, 255, 255, 0.12);
+  }
+
+  /* =========================================================
+     视图 ④：自绘报错页（单层居中框架，高可读，427×240 不溢出）
+     ========================================================= */
+  .error-dim {
+    z-index: 10;
+    background: rgba(0, 0, 0, 0.78);
+    padding: calc(12 * var(--u)) calc(14 * var(--u));
+  }
+
+  .error-panel {
+    width: min(calc(496 * var(--u)), 100%);
+    height: 100%;
+    padding: calc(12 * var(--u));
+    gap: calc(8 * var(--u));
+  }
+
+  .mc-screen.narrow .error-panel {
+    padding: calc(8 * var(--u));
+    gap: calc(6 * var(--u));
+  }
+
+  .error-head {
+    border-left: calc(2 * var(--u)) solid var(--c-err);
+    padding-left: calc(8 * var(--u));
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    gap: calc(2 * var(--u));
+  }
+
+  .error-summary {
+    color: var(--c-sec);
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+  }
+
+  /* 单块技术明细与建议滚动区（不套多层盒子，确保 427×240 按钮永远可见） */
+  .error-scroll-body {
+    flex: 1;
+    min-height: 0;
+    background: rgba(0, 0, 0, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    padding: calc(7 * var(--u)) calc(9 * var(--u));
+    user-select: text;
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+  }
+
+  .err-sec-title {
+    color: var(--c-white);
+    font-weight: 700;
+    margin-bottom: calc(4 * var(--u));
+    text-shadow: var(--mc-shadow);
+  }
+
+  .err-kv-list {
+    font-family: var(--mc-mono);
+    white-space: pre-wrap;
+    word-break: break-all;
+    margin-bottom: calc(8 * var(--u));
+    color: var(--c-sec);
+  }
+
+  .kv-k { color: var(--c-muted); }
+  .kv-err { color: var(--c-err); font-weight: 700; }
+  .kv-warn { color: var(--c-warn); font-weight: 700; }
+  .kv-ok { color: var(--c-white); }
+
+  .err-advice-item {
+    color: var(--c-sec);
+    padding-left: calc(10 * var(--u));
+    text-indent: calc(-10 * var(--u));
+    margin-bottom: calc(3 * var(--u));
+    text-shadow: var(--mc-shadow);
+  }
+
+  .error-foot {
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(6 * var(--u));
+    flex-wrap: wrap;
+  }
+
+  .error-btns {
+    display: flex;
+    gap: calc(5 * var(--u));
+    flex-wrap: wrap;
+  }
+
+  .foot-fp {
+    color: var(--c-muted);
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+    white-space: nowrap;
+  }
+
+  /* =========================================================
+     视图 ⑤：模拟主菜单 + “更新记录”弹窗（原版 MC 风格）
+     ========================================================= */
+  .title-screen {
+    display: none;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    padding: calc(22 * var(--u)) var(--mx) calc(8 * var(--u));
+  }
+
+  .title-screen.visible {
+    display: flex;
+  }
+
+  .mc-wordmark {
+    font-size: calc(18 * var(--u));
+    line-height: 1;
+    font-weight: 800;
+    letter-spacing: calc(2 * var(--u));
+    color: #E8E8EC;
+    text-shadow: calc(2 * var(--u)) calc(2 * var(--u)) 0 #1A1A1E;
+  }
+
+  .title-btns {
+    width: calc(180 * var(--u));
+    display: flex;
+    flex-direction: column;
+    gap: calc(5 * var(--u));
+  }
+
+  .title-btns .mc-btn {
+    width: 100%;
+  }
+
+  .title-bottom {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    color: #D0D0D4;
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .changelog-box {
+    width: min(calc(468 * var(--u)), calc(100% - calc(20 * var(--u))));
+    height: min(calc(264 * var(--u)), calc(100% - calc(16 * var(--u))));
+  }
+
+  .cl-head {
+    padding: calc(8 * var(--u)) calc(10 * var(--u));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+  }
+
+  .cl-head-left {
+    display: flex;
+    align-items: baseline;
+    gap: calc(8 * var(--u));
+  }
+
+  .cl-main {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+
+  .cl-rail {
+    width: var(--rail-w);
+    flex-shrink: 0;
+    border-right: 1px solid rgba(255, 255, 255, 0.14);
+  }
+
+  .cl-ver-row {
+    padding: calc(7 * var(--u)) calc(8 * var(--u));
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    border-left: calc(2 * var(--u)) solid transparent;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: calc(1 * var(--u));
+  }
+
+  .cl-ver-row:hover {
+    background: rgba(255, 255, 255, 0.06);
+  }
+
+  .cl-ver-row.selected {
+    background: rgba(255, 255, 255, 0.10);
+    border-left-color: var(--accent);
+  }
+
+  .cl-ver-num {
+    color: var(--c-white);
+    font-weight: 700;
+    text-shadow: var(--mc-shadow);
+  }
+
+  .cl-ver-date {
+    color: var(--c-muted);
+    text-shadow: var(--mc-shadow);
+  }
+
+  .cl-content {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    padding: calc(8 * var(--u)) calc(10 * var(--u));
+    user-select: text;
+  }
+
+  .cl-foot {
+    padding: calc(7 * var(--u)) calc(10 * var(--u));
+    border-top: 1px solid rgba(255, 255, 255, 0.14);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: calc(6 * var(--u));
+    flex-shrink: 0;
+  }
+
+  /* 页内轻提示条（单层黑底 + 主题色左竖线） */
+  .mc-toast {
+    position: absolute;
+    top: calc(10 * var(--u));
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 30;
+    padding: calc(5 * var(--u)) calc(10 * var(--u));
+    background: rgba(12, 12, 14, 0.94);
+    border: 1px solid rgba(255, 255, 255, 0.25);
+    border-left: calc(2 * var(--u)) solid var(--accent);
+    color: var(--c-white);
+    font-size: var(--fs-1x);
+    line-height: var(--lh-1x);
+    text-shadow: var(--mc-shadow);
+    display: none;
+    white-space: nowrap;
+  }
+
+  .mc-toast.visible { display: block; }
+
+  .stage-note {
+    font-family: var(--mc-mono);
+    font-size: 11px;
+    color: #7E8390;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<!-- =========================================================================
+     外部评审调试控制栏（置于模拟游戏窗口之外，非游戏内 UI）
+     ========================================================================= -->
+<div class="debug-bar">
+  <div class="debug-row">
+    <div class="debug-title">Chiffon Updater · Stage 5A (MC GuiGraphics)</div>
+
+    <div class="debug-group" id="viewBtns">
+      <span class="debug-lbl">视图:</span>
+      <button class="dbg-btn active" data-view="loading">① 更新加载屏</button>
+      <button class="dbg-btn" data-view="welcome">② 首次安装欢迎</button>
+      <button class="dbg-btn" data-view="passcode">③ 口令门禁弹窗</button>
+      <button class="dbg-btn" data-view="error">④ 自绘报错页</button>
+      <button class="dbg-btn" data-view="changelog">⑤ 更新记录弹窗</button>
+    </div>
+
+    <div class="debug-group" id="passSubGroup" style="display:none;">
+      <span class="debug-lbl">口令态:</span>
+      <button class="dbg-sub active" data-pstate="default">默认态</button>
+      <button class="dbg-sub" data-pstate="invalid">口令错误</button>
+      <button class="dbg-sub" data-pstate="cooldown">429 冷却倒计时</button>
+    </div>
+
+    <div class="debug-group" id="errSubGroup" style="display:none;">
+      <span class="debug-lbl">报错场景:</span>
+      <button class="dbg-sub active" data-estate="sig_fail">签名验证失败</button>
+      <button class="dbg-sub" data-estate="lock_breaker">Windows 占用熔断</button>
+    </div>
+  </div>
+
+  <div class="debug-row">
+    <div class="debug-group" id="resBtns">
+      <span class="debug-lbl">逻辑分辨率 (@Scale 2):</span>
+      <button class="dbg-btn active" data-res="640x360">640×360 (1280×720)</button>
+      <button class="dbg-btn" data-res="427x240">427×240 (854×480 窄屏)</button>
+      <button class="dbg-btn" data-res="512x384">512×384 (1024×768 4:3)</button>
+    </div>
+
+    <div class="debug-group">
+      <span class="debug-lbl">theme.accent:</span>
+      <input type="color" id="accentPicker" class="color-input" value="#2E70D8">
+      <button class="swatch" data-color="#2E70D8" style="background:#2E70D8;" title="默认蓝 #2E70D8"></button>
+      <button class="swatch" data-color="#2FA866" style="background:#2FA866;" title="苔绿 #2FA866"></button>
+      <button class="swatch" data-color="#E08E26" style="background:#E08E26;" title="琥珀 #E08E26"></button>
+      <button class="swatch" data-color="#D4485C" style="background:#D4485C;" title="绯红 #D4485C"></button>
+      <button class="swatch" data-color="#8B5CF6" style="background:#8B5CF6;" title="紫晶 #8B5CF6"></button>
+    </div>
+
+    <div class="debug-group" id="bgBtns">
+      <span class="debug-lbl">背景图:</span>
+      <button class="dbg-sub active" data-bg="shader">光影山谷 (默认)</button>
+      <button class="dbg-sub" data-bg="snow">亮昼雪原 (测高光可读)</button>
+      <button class="dbg-sub" data-bg="dark">暗色兜底</button>
+      <button class="dbg-sub" data-bg="portrait">3:4 竖图 (测裁切)</button>
+      <label class="dbg-sub" style="cursor:pointer;">
+        上传图片…
+        <input type="file" id="bgUpload" accept="image/png,image/jpeg,image/webp" style="display:none;">
+      </label>
+    </div>
+
+    <div class="debug-group" id="langBtns">
+      <span class="debug-lbl">语言:</span>
+      <button class="dbg-sub active" data-lang="zh_cn">zh_cn</button>
+      <button class="dbg-sub" data-lang="en_us">en_us</button>
+    </div>
+
+    <div class="debug-readout" id="debugReadout">640×360 logical (1280×720 @ 2x)</div>
+  </div>
+</div>
+
+<!-- =========================================================================
+     模拟 Minecraft 游戏窗口（按 2x 清晰放大显示逻辑像素）
+     ========================================================================= -->
+<div class="stage-wrap">
+  <div class="window-frame" id="windowFrame">
+    <div class="window-bar">
+      <span id="winBarTitle">Minecraft* 1.21.1 — Logical 640×360 (GUI Scale 2 = 1280×720)</span>
+      <span>_ □ ×</span>
+    </div>
+
+    <div class="mc-screen" id="mcScreen" style="width:1280px;height:720px;">
+      <!-- 0. 随包背景图 Cover 等比裁切 -->
+      <canvas id="mcBgCanvas" width="1280" height="720"></canvas>
+
+      <!-- 1. 局部顶/底暗角渐变（保留左侧大面积通透背景） -->
+      <div class="scrim-top" id="scrimTop"></div>
+      <div class="scrim-bottom" id="scrimBottom"></div>
+
+      <!-- 页内轻提示 -->
+      <div class="mc-toast" id="mcToast"></div>
+
+      <!-- ===============================================================
+           视图 ① & ②：更新加载屏 / 首次安装欢迎态
+           =============================================================== -->
+      <div class="mc-layer visible" id="layerLoading">
+        <!-- 左上角：无边框，直接带 1px 阴影浮于背景图上 -->
+        <div class="hud-topleft">
+          <div class="t-title" id="hudPackName">极光物语整合包</div>
+          <div class="hud-subtitle" id="hudSubtitle"></div>
+        </div>
+
+        <!-- 右侧单块公告区（约 42% 宽，单层黑底 + 1px 暗灰边框） -->
+        <div class="hud-announcement">
+          <div class="ann-header" id="annHeader">5.4.0 更新公告</div>
+          <div class="ann-body-scroll mc-scroll">
+            <div class="live-notice-inline" id="liveNoticeInline"></div>
+            <div class="md-plain" id="loadingMdBody"></div>
+          </div>
+        </div>
+
+        <!-- 底部贴边进度区（铺在底部暗角渐变上，无外框） -->
+        <div class="hud-footer">
+          <div class="progress-info-row">
+            <span class="prog-left" id="progFileText">正在下载 example-mechanics-6.0.2.jar (18/22)</span>
+            <span class="prog-right" id="progSpeedText">64% · 8.4 MB/s · 剩余 00:08</span>
+          </div>
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" id="progBarFill" style="width:64%;"></div>
+          </div>
+          <div class="sig-footer-row" id="hudSigText">已验签 · 9A4F2C81E70B3D56</div>
+        </div>
+      </div>
+
+      <!-- ===============================================================
+           视图 ③：口令门禁弹窗（居中单层 MC 对话框）
+           =============================================================== -->
+      <div class="mc-layer flex-center modal-dim" id="layerPasscode">
+        <div class="mc-dialog passcode-box">
+          <div class="t-title" id="passTitle">需要下载口令</div>
+          <div class="pass-hint" id="passHint">请在社区置顶公告查看最新下载口令（仅需要下载文件时校验）。</div>
+          <div class="pass-input-row">
+            <input type="password" class="mc-editbox" id="passInput" autocomplete="off" placeholder="输入口令…">
+            <button class="mc-btn" id="btnPassMask" type="button">显示</button>
+            <button class="mc-btn" id="btnPassPaste" type="button">粘贴</button>
+          </div>
+          <div class="pass-status muted" id="passStatus">仅用于本次短期下载鉴权，不会写入日志。</div>
+          <div class="dialog-actions">
+            <button class="mc-btn" id="btnPassQuit" type="button">退出游戏</button>
+            <button class="mc-btn primary" id="btnPassConfirm" type="button">确认下载</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===============================================================
+           视图 ④：自绘报错页（单层居中框架，427×240 不溢出）
+           =============================================================== -->
+      <div class="mc-layer flex-center error-dim" id="layerError">
+        <div class="mc-dialog error-panel">
+          <div class="error-head">
+            <div class="t-title" id="errTitle">签名验证失败</div>
+            <div class="error-summary" id="errSummary"></div>
+          </div>
+
+          <div class="error-scroll-body mc-scroll">
+            <div class="err-sec-title" id="errTechLabel">技术明细（敏感参数已自动脱敏）</div>
+            <div class="err-kv-list" id="errKvList"></div>
+            <div class="err-sec-title" id="errAdviceLabel">排查建议</div>
+            <div id="errAdviceList"></div>
+          </div>
+
+          <div class="error-foot">
+            <div class="error-btns">
+              <button class="mc-btn primary" id="btnErrRetry" type="button">重试</button>
+              <button class="mc-btn" id="btnErrLogs" type="button">打开日志目录</button>
+              <button class="mc-btn" id="btnErrCopy" type="button">复制诊断信息</button>
+              <button class="mc-btn" id="btnErrQuit" type="button">退出游戏</button>
+            </div>
+            <div class="foot-fp" id="errFpText">已验签公钥 · 9A4F2C81E70B3D56</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===============================================================
+           视图 ⑤：模拟主菜单背景 + “更新记录”单层弹窗
+           =============================================================== -->
+      <div class="mc-layer title-screen" id="layerTitle">
+        <div class="mc-wordmark">MINECRAFT</div>
+        <div class="title-btns">
+          <button class="mc-btn" type="button" id="mSingle">单人游戏</button>
+          <button class="mc-btn" type="button" id="mMulti">多人游戏</button>
+          <button class="mc-btn" type="button" id="mMods">模组</button>
+          <button class="mc-btn primary" type="button" id="mChangelog">更新记录</button>
+        </div>
+        <div class="title-bottom">
+          <span>Minecraft 1.21.1 / NeoForge</span>
+          <span id="mFooterPack">极光物语整合包 5.4.0</span>
+        </div>
+      </div>
+
+      <div class="mc-layer flex-center modal-dim" id="layerChangelog">
+        <div class="mc-dialog changelog-box">
+          <div class="cl-head">
+            <div class="cl-head-left">
+              <span class="t-title" id="clTitle">更新记录</span>
+              <span class="t-body" style="color:var(--c-sec);" id="clSubVer">当前 5.4.0</span>
+            </div>
+            <button class="mc-btn" id="btnClCloseTop" type="button" style="padding:0 calc(6 * var(--u));">×</button>
+          </div>
+
+          <div class="cl-main">
+            <div class="cl-rail mc-scroll" id="clRail"></div>
+            <div class="cl-content mc-scroll">
+              <div class="md-plain" id="clMdBody"></div>
+            </div>
+          </div>
+
+          <div class="cl-foot">
+            <span class="foot-fp" id="clFpText">公钥指纹 · 9A4F2C81E70B3D56</span>
+            <div style="display:flex;gap:calc(5 * var(--u));">
+              <button class="mc-btn" id="btnClCopyFp" type="button">复制指纹</button>
+              <button class="mc-btn primary" id="btnClClose" type="button">关闭</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage-note">
+    1 logical px = 2 CSS px 放大预览 · 全场仅 1x/1.5x 两档字号 · 零圆角/零毛玻璃/零嵌套框 · 建议切换 427×240 与「亮昼雪原」验证极限可读性
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const state = {
+    view: "loading",           // loading | welcome | passcode | error | changelog
+    passState: "default",      // default | invalid | cooldown
+    errState: "sig_fail",      // sig_fail | lock_breaker
+    res: "640x360",            // 640x360 | 427x240 | 512x384
+    accent: "#2E70D8",
+    bgMode: "shader",          // shader | snow | dark | portrait | custom
+    lang: "zh_cn",             // zh_cn | en_us
+    clIdx: 0,
+    clOpen: true,
+    maskVisible: false,
+    attemptsLeft: 3,
+    cooldownSec: 45,
+    cooldownTimer: null,
+    customImg: null
+  };
+
+  const I18N = {
+    zh_cn: {
+      packName: "极光物语整合包",
+      subUpdate: '更新 5.3.0 -> 5.4.0<span class="hud-sep">|</span>+6 新增  ~14 更新  -2 移除  (184.6 MB)',
+      subWelcome: '首次安装 5.4.0<span class="hud-sep">|</span>+142 文件  (612.4 MB)',
+      annTitleUpdate: "5.4.0 更新公告",
+      annTitleWelcome: "欢迎使用极光物语整合包",
+      livePrefix: "[临时通知] ",
+      liveText: "今晚主节点维护，若速度波动将自动切换备用镜像并校验哈希。",
+      progFileUpdate: "正在下载 example-mechanics-6.0.2.jar (18/22)",
+      progSpeedUpdate: "64% · 8.4 MB/s · 剩余 00:08",
+      progFileWelcome: "正在下载 example-worldgen-3.4.1.jar (68/142)",
+      progSpeedWelcome: "48% · 11.2 MB/s · 剩余 00:29",
+      progFilePasscode: "等待输入下载口令…",
+      progSpeedPasscode: "0% · 0.0 MB/s",
+      sigQuiet: "已验签 · 9A4F2C81E70B3D56",
+
+      passTitle: "需要下载口令",
+      passHint: "请在社区置顶公告查看本期下载口令（演示口令：chiffon2026）。",
+      passPlaceholder: "输入口令…",
+      btnShow: "显示",
+      btnHide: "隐藏",
+      btnPaste: "粘贴",
+      btnConfirm: "确认下载",
+      btnQuit: "退出游戏",
+      passMuted: "仅用于本次下载鉴权，不会写入日志或状态文件。",
+      passInvalid: (n) => `口令不正确，请核对后重试（剩余 ${n} 次）`,
+      passCooldown: (s) => `尝试过于频繁 (429)，请在 ${s} 秒后重试`,
+      passCooldownDone: "冷却结束，现在可以重新输入口令。",
+      toastPassOk: "口令校验通过，开始下载（预览演示）",
+      toastPasted: "已粘贴剪贴板内容",
+      toastPasteFail: "浏览器限制剪贴板读取，请按 Ctrl+V",
+
+      errTechLabel: "技术明细（敏感参数已自动脱敏）",
+      errAdviceLabel: "排查建议",
+      btnRetry: "重试",
+      btnLogs: "打开日志目录",
+      btnCopy: "复制诊断信息",
+      errFp: "公钥指纹 · 9A4F2C81E70B3D56",
+      toastRetry: "已触发重试（预览演示）",
+      toastLogs: "将打开 <instance>/logs/ 目录（预览演示）",
+      toastCopyDiag: "已复制脱敏诊断信息",
+      toastCopyFp: "已复制指纹 9A4F2C81E70B3D56",
+
+      mSingle: "单人游戏",
+      mMulti: "多人游戏",
+      mMods: "模组",
+      mChangelog: "更新记录",
+      mFooter: "极光物语整合包 5.4.0",
+      clTitle: "更新记录",
+      clSubVer: "当前 5.4.0",
+      clFp: "公钥指纹 · 9A4F2C81E70B3D56",
+      btnCopyFp: "复制指纹",
+      btnClose: "关闭",
+
+      mdUpdate: [
+        "## 主要更新",
+        "- 升级 `example-mechanics` 至 **6.0.2**，修复区块卸载偶发卡顿。",
+        "- 优化默认渲染与视野配置，玩家自改按键与配置不受影响。",
+        "- 更新随包背景图，下次重启自动生效。",
+        "## 问题修复",
+        "1. 修复低显存设备切换光影闪退。",
+        "2. 修正第三章任务书合成配方显示偏差。",
+        "3. 清理 2 个已下架前置库，降低启动内存占用。",
+        "## 说明",
+        "更新完成后游戏将**自动重启**；玩家自装模组与本地存档均会保留。"
+      ].join("\n"),
+
+      mdWelcome: [
+        "## 首次初始化说明",
+        "正在校验发布签名并下载整合包全部必需文件与运行时组件。",
+        "1. 校验 **Ed25519** 清单签名与逐文件 SHA-256 哈希。",
+        "2. 下载模组、配置与随包资源至当前独立实例。",
+        "3. 按本机系统自动安装 **FFmpeg** 运行时供录像导出。",
+        "## 提示",
+        "- 全程无需手动解压，完成后将自动重启进入主菜单。",
+        "- 日常无更新启动可在 3 秒内直接进入游戏。"
+      ].join("\n"),
+
+      changelogs: [
+        {
+          ver: "5.4.0",
+          date: "2026-11-30",
+          md: [
+            "## 5.4.0 更新公告 (2026-11-30)",
+            "- 升级 `example-mechanics` 至 **6.0.2**，优化区块加载耗时。",
+            "- 同步调整 14 项模组与平衡性配置，移除 2 个冗余库。",
+            "## 问题修复",
+            "1. 修复多人下界传送门渲染异常。",
+            "2. 补全部分中文词条与任务书配方索引。",
+            "3. 优化 Windows 提交事务日志记录。"
+          ].join("\n")
+        },
+        {
+          ver: "5.3.0",
+          date: "2026-11-12",
+          md: [
+            "## 5.3.0 秋季扩展 (2026-11-12)",
+            "- 新增 2 处探索群系建筑结构与战利品表。",
+            "- 启用本地文件快检缓存，无更新启动缩短至 3 秒内。",
+            "- 保护 `config/keybinds.json` 不被覆盖。"
+          ].join("\n")
+        },
+        {
+          ver: "5.2.1",
+          date: "2026-10-28",
+          md: [
+            "## 5.2.1 紧急热修 (2026-10-28)",
+            "- 修复流体容器双端同步异常导致的断线。",
+            "- 补齐 macOS / Linux 的 **FFmpeg** 双哈希元数据。"
+          ].join("\n")
+        }
+      ],
+
+      errors: {
+        sig_fail: {
+          title: "签名验证失败",
+          summary: "远端 release.json 未通过 Ed25519 原始字节验签，已拦截所有下载，本地文件未被改动。",
+          kv: [
+            ["错误分类", "SIGNATURE_INVALID", "err"],
+            ["清单地址", "https://cdn.example.com/pack/release.json  [敏感参数已脱敏]", "ok"],
+            ["HTTP状态", "200 OK (release.json / release.json.sig)", "ok"],
+            ["验签结果", "INVALID · key_id=maintainer-2026-01", "err"],
+            ["期望指纹", "9A4F2C81E70B3D56", "ok"],
+            ["实际摘要", "sha256=e3b0c44298fc1c149afbf4c8996fb924...", "warn"],
+            ["日志路径", "<instance>/logs/chiffon-updater.log", "ok"]
+          ],
+          advice: [
+            "1. 若刚发版请等待 1~2 分钟让 CDN 缓存刷新后再点击「重试」。",
+            "2. 核对官方渠道公示指纹 9A4F2C81E70B3D56，确认网络未被代理篡改。",
+            "3. 持续失败请点击「复制诊断信息」发给服主核查清单与签名文件。"
+          ]
+        },
+        lock_breaker: {
+          title: "文件被占用 · 已触发重启熔断",
+          summary: "版本 5.4.0 连续 2 次自动重启仍无法替换被锁定的模组文件，已停止重启；解除占用后无需重新下载。",
+          kv: [
+            ["错误分类", "RESTART_LOOP_BREAKER (已尝试 2 / 2 次)", "err"],
+            ["异常原因", "AccessDeniedException — 文件被其他进程占用", "err"],
+            ["占用文件", "mods/example-core-2.1.4.jar", "err"],
+            ["事务清单", "待提交 4/22 项（暂存文件完好，重试可直接续提交）", "warn"],
+            ["期望哈希", "sha256=7f83b1657ff1fc53b92dc18148a1d65d...", "ok"],
+            ["提交日志", "<instance>/logs/chiffon-commit.log", "ok"]
+          ],
+          advice: [
+            "1. 在任务管理器中结束残留的 java.exe / javaw.exe 进程。",
+            "2. 暂时关闭网盘同步或杀毒软件对 mods/ 目录的实时扫描。",
+            "3. 解除占用后点击「重试」将清零熔断计数并立即完成提交。"
+          ]
+        }
+      }
+    },
+
+    en_us: {
+      packName: "Aurora Modpack",
+      subUpdate: 'Update 5.3.0 -> 5.4.0<span class="hud-sep">|</span>+6 Add  ~14 Upd  -2 Del  (184.6 MB)',
+      subWelcome: 'First Install 5.4.0<span class="hud-sep">|</span>+142 Files  (612.4 MB)',
+      annTitleUpdate: "Update 5.4.0 Notes",
+      annTitleWelcome: "Welcome to Aurora Modpack",
+      livePrefix: "[Notice] ",
+      liveText: "Primary edge maintenance tonight; mirrors fail over with full SHA-256 verification.",
+      progFileUpdate: "Downloading example-mechanics-6.0.2.jar (18/22)",
+      progSpeedUpdate: "64% · 8.4 MB/s · ETA 00:08",
+      progFileWelcome: "Downloading example-worldgen-3.4.1.jar (68/142)",
+      progSpeedWelcome: "48% · 11.2 MB/s · ETA 00:29",
+      progFilePasscode: "Waiting for download passcode...",
+      progSpeedPasscode: "0% · 0.0 MB/s",
+      sigQuiet: "Verified · 9A4F2C81E70B3D56",
+
+      passTitle: "Download Passcode Required",
+      passHint: "Check the pinned post in #news for this week's passcode (demo: chiffon2026).",
+      passPlaceholder: "Enter passcode...",
+      btnShow: "Show",
+      btnHide: "Hide",
+      btnPaste: "Paste",
+      btnConfirm: "Confirm",
+      btnQuit: "Quit Game",
+      passMuted: "Used only for short-lived download auth; never logged or saved.",
+      passInvalid: (n) => `Incorrect passcode. Please try again (${n} left).`,
+      passCooldown: (s) => `Too many attempts (429). Retry in ${s}s.`,
+      passCooldownDone: "Cooldown finished. You may retry now.",
+      toastPassOk: "Passcode accepted — downloading (preview)",
+      toastPasted: "Pasted from clipboard",
+      toastPasteFail: "Clipboard blocked — press Ctrl+V",
+
+      errTechLabel: "Technical Details (Sensitive params redacted)",
+      errAdviceLabel: "Troubleshooting",
+      btnRetry: "Retry",
+      btnLogs: "Open Logs",
+      btnCopy: "Copy Diagnostics",
+      errFp: "Key FP · 9A4F2C81E70B3D56",
+      toastRetry: "Retry triggered (preview)",
+      toastLogs: "Opens <instance>/logs/ (preview)",
+      toastCopyDiag: "Diagnostics copied to clipboard",
+      toastCopyFp: "Copied fingerprint 9A4F2C81E70B3D56",
+
+      mSingle: "Singleplayer",
+      mMulti: "Multiplayer",
+      mMods: "Mods",
+      mChangelog: "Changelog",
+      mFooter: "Aurora Modpack 5.4.0",
+      clTitle: "Changelog",
+      clSubVer: "Current 5.4.0",
+      clFp: "Key FP · 9A4F2C81E70B3D56",
+      btnCopyFp: "Copy FP",
+      btnClose: "Close",
+
+      mdUpdate: [
+        "## Highlights",
+        "- Upgraded `example-mechanics` to **6.0.2**, fixing chunk unload stutters.",
+        "- Tuned default render settings; player edits are preserved.",
+        "- Updated bundled loading background for next restart.",
+        "## Fixes",
+        "1. Fixed crash when switching shaders on low-VRAM GPUs.",
+        "2. Synced Chapter 3 quest recipes with server datapacks.",
+        "3. Removed 2 retired compat libs to save RAM.",
+        "## Note",
+        "The game will **restart automatically** when done. Custom mods and saves remain untouched."
+      ].join("\n"),
+
+      mdWelcome: [
+        "## First-Time Setup",
+        "Verifying signatures and fetching all required pack files and runtime tools.",
+        "1. Verify **Ed25519** signature and per-file SHA-256 hashes.",
+        "2. Stage mods, default configs, and assets in this instance.",
+        "3. Prepare platform-matched **FFmpeg** for replay export.",
+        "## Notes",
+        "- No manual extraction needed; auto-restarts once complete.",
+        "- Up-to-date launches finish in under 3 seconds."
+      ].join("\n"),
+
+      changelogs: [
+        {
+          ver: "5.4.0",
+          date: "2026-11-30",
+          md: [
+            "## Update 5.4.0 (2026-11-30)",
+            "- Upgraded `example-mechanics` to **6.0.2** for smoother chunk loading.",
+            "- Updated 14 mods/configs and cleaned up 2 deprecated libs.",
+            "## Fixes",
+            "1. Fixed Nether portal rendering glitch in multiplayer.",
+            "2. Fixed missing localization entries and quest indices.",
+            "3. Improved Windows commit transaction logs."
+          ].join("\n")
+        },
+        {
+          ver: "5.3.0",
+          date: "2026-11-12",
+          md: [
+            "## 5.3.0 Autumn Expansion (2026-11-12)",
+            "- Added 2 exploration structures and loot tables.",
+            "- Enabled local stat cache for sub-3s no-update startup.",
+            "- Marked `config/keybinds.json` as preserved."
+          ].join("\n")
+        },
+        {
+          ver: "5.2.1",
+          date: "2026-10-28",
+          md: [
+            "## 5.2.1 Hotfix (2026-10-28)",
+            "- Fixed fluid container desync disconnects.",
+            "- Added verified **FFmpeg** hashes for macOS and Linux."
+          ].join("\n")
+        }
+      ],
+
+      errors: {
+        sig_fail: {
+          title: "Signature Verification Failed",
+          summary: "Remote release.json failed raw-byte Ed25519 verification. All downloads were blocked and local files remain untouched.",
+          kv: [
+            ["Category", "SIGNATURE_INVALID", "err"],
+            ["Manifest", "https://cdn.example.com/pack/release.json  [redacted]", "ok"],
+            ["HTTP", "200 OK (release.json / release.json.sig)", "ok"],
+            ["Status", "INVALID · key_id=maintainer-2026-01", "err"],
+            ["TrustedFP", "9A4F2C81E70B3D56", "ok"],
+            ["BodyHash", "sha256=e3b0c44298fc1c149afbf4c8996fb924...", "warn"],
+            ["LogFile", "<instance>/logs/chiffon-updater.log", "ok"]
+          ],
+          advice: [
+            "1. If a release was just pushed, wait 1-2 minutes for CDN cache refresh and click Retry.",
+            "2. Confirm trusted key fingerprint 9A4F2C81E70B3D56 against the official channel.",
+            "3. Click Copy Diagnostics and share it with the pack maintainer if it persists."
+          ]
+        },
+        lock_breaker: {
+          title: "File Locked · Restart Loop Stopped",
+          summary: "Commit for 5.4.0 failed after 2 auto-restarts due to a locked mod JAR. Staged files are intact; no re-download needed.",
+          kv: [
+            ["Category", "RESTART_LOOP_BREAKER (2 / 2 attempts)", "err"],
+            ["Cause", "AccessDeniedException — File locked by another process", "err"],
+            ["Locked", "mods/example-core-2.1.4.jar", "err"],
+            ["Journal", "4/22 ops remaining (staged files ready to commit)", "warn"],
+            ["Expected", "sha256=7f83b1657ff1fc53b92dc18148a1d65d...", "ok"],
+            ["LogFile", "<instance>/logs/chiffon-commit.log", "ok"]
+          ],
+          advice: [
+            "1. Close any leftover java.exe / javaw.exe processes in Task Manager.",
+            "2. Pause cloud sync or antivirus scanning on the instance mods/ folder.",
+            "3. Click Retry to reset the counter and finish committing staged files."
+          ]
+        }
+      }
+    }
+  };
+
+  // =========================================================================
+  // 1. 纯文本 Markdown 子集渲染（1x 字号，无图片/HTML/代码底框）
+  // =========================================================================
+  function esc(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+
+  function renderInline(raw) {
+    const s = raw.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+    let out = "", i = 0;
+    while (i < s.length) {
+      if (s[i] === "`") {
+        const end = s.indexOf("`", i + 1);
+        if (end > i + 1) {
+          out += '<span class="md-code">' + esc(s.slice(i + 1, end)) + "</span>";
+          i = end + 1;
+          continue;
+        }
+      } else if (s[i] === "*" && s[i + 1] === "*") {
+        const end = s.indexOf("**", i + 2);
+        if (end > i + 2) {
+          out += "<strong>" + esc(s.slice(i + 2, end)) + "</strong>";
+          i = end + 2;
+          continue;
+        }
+      }
+      out += esc(s[i++]);
+    }
+    return out;
+  }
+
+  function renderPlainMd(text) {
+    return text.split(/\r?\n/).map((line) => {
+      const t = line.trim();
+      if (!t) return "";
+      const h = /^#{1,3}\s+(.+)$/.exec(t);
+      if (h) return `<div class="md-h">${renderInline(h[1])}</div>`;
+      const ul = /^[-*]\s+(.+)$/.exec(t);
+      if (ul) return `<div class="md-li">- ${renderInline(ul[1])}</div>`;
+      const ol = /^(\d+\.)\s+(.+)$/.exec(t);
+      if (ol) return `<div class="md-li">${ol[1]} ${renderInline(ol[2])}</div>`;
+      return `<div class="md-p">${renderInline(t)}</div>`;
+    }).join("");
+  }
+
+  // =========================================================================
+  // 2. 高画面感模拟整合包背景图（测试文字在真实明暗风景上的可读性）
+  // =========================================================================
+  function makeShaderValleyBg(w, h) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+
+    // 黄金黄昏光影天空
+    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.68);
+    sky.addColorStop(0.0, "#1D3557");
+    sky.addColorStop(0.32, "#3A648F");
+    sky.addColorStop(0.62, "#C9855D");
+    sky.addColorStop(0.86, "#F3C37A");
+    sky.addColorStop(1.0, "#FFE4A8");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+
+    // 远处落日与大气光晕（模拟光影截图）
+    const sx = w * 0.34, sy = h * 0.44;
+    const halo = ctx.createRadialGradient(sx, sy, 10, sx, sy, w * 0.28);
+    halo.addColorStop(0, "rgba(255, 245, 205, 0.95)");
+    halo.addColorStop(0.25, "rgba(255, 205, 130, 0.45)");
+    halo.addColorStop(1, "rgba(255, 180, 100, 0)");
+    ctx.fillStyle = halo;
+    ctx.fillRect(0, 0, w, h);
+
+    // 方块太阳（Minecraft 标志感）
+    ctx.fillStyle = "#FFF8DF";
+    ctx.fillRect(Math.round(sx - 26), Math.round(sy - 26), 52, 52);
+
+    // 柔和体素云层
+    const clouds = [
+      [80, 110, 210, 20, "rgba(255,232,204,0.42)"],
+      [130, 94, 130, 16, "rgba(255,245,228,0.52)"],
+      [420, 140, 260, 22, "rgba(255,222,184,0.36)"],
+      [470, 122, 160, 18, "rgba(255,238,214,0.45)"],
+      [840, 98, 280, 24, "rgba(230,210,215,0.32)"],
+      [900, 82, 160, 16, "rgba(255,235,220,0.38)"]
+    ];
+    for (const [cx, cy, cw, ch, col] of clouds) {
+      ctx.fillStyle = col;
+      ctx.fillRect(cx, cy, cw, ch);
+    }
+
+    // 远山雪峰（体素阶梯）
+    function drawVoxelRidge(baseY, amp, freq, phase, step, color, snowCap) {
+      for (let x = 0; x < w; x += step) {
+        const n = Math.sin(x * freq + phase) * 0.55 + Math.cos(x * freq * 1.9 - phase) * 0.3 + Math.sin(x * freq * 3.7) * 0.15;
+        const topY = Math.round((baseY - Math.max(0, n + 0.35) * amp) / 8) * 8;
+        ctx.fillStyle = color;
+        ctx.fillRect(x, topY, step + 1, h - topY);
+        if (snowCap && topY < baseY - amp * 0.58) {
+          ctx.fillStyle = snowCap;
+          ctx.fillRect(x, topY, step + 1, 14);
+        }
+      }
+    }
+
+    drawVoxelRidge(h * 0.62, 185, 0.0048, 0.6, 18, "#4A5A78", "#EEDFCC");
+    drawVoxelRidge(h * 0.67, 135, 0.0062, 2.3, 14, "#31465C", null);
+
+    // 湖面与夕阳倒影
+    const lakeY = Math.round(h * 0.64);
+    const lake = ctx.createLinearGradient(0, lakeY, 0, h);
+    lake.addColorStop(0, "#D8A56E");
+    lake.addColorStop(0.25, "#5A6B82");
+    lake.addColorStop(0.7, "#24364A");
+    lake.addColorStop(1, "#131D2B");
+    ctx.fillStyle = lake;
+    ctx.fillRect(0, lakeY, w, h - lakeY);
+
+    // 水面像素波纹高光
+    for (let i = 0; i < 32; i++) {
+      const ry = lakeY + 8 + i * 7;
+      const rw = Math.max(16, 130 - i * 3) + ((i * 29) % 30);
+      const rx = sx - rw / 2 + Math.sin(i * 1.7) * 18;
+      ctx.fillStyle = `rgba(255, 224, 166, ${(0.42 - i * 0.011).toFixed(2)})`;
+      ctx.fillRect(Math.round(rx), ry, Math.round(rw), 3);
+    }
+
+    // 左侧前景悬崖草地 + 云杉树 + 暖光木屋（位于左半区，画面焦点清晰可见）
+    ctx.fillStyle = "#263A2B";
+    ctx.fillRect(0, h * 0.70, w * 0.38, h * 0.30);
+    ctx.fillStyle = "#3E6B3C";
+    ctx.fillRect(0, h * 0.70, w * 0.38, 12);
+    ctx.fillStyle = "#4A3A2C";
+    ctx.fillRect(0, h * 0.70 + 12, w * 0.38, 18);
+    // 悬崖阶梯边缘
+    ctx.fillStyle = "#1E2D24";
+    ctx.fillRect(w * 0.38, h * 0.75, 42, h * 0.25);
+    ctx.fillStyle = "#3E6B3C";
+    ctx.fillRect(w * 0.38, h * 0.75, 42, 10);
+
+    // 方块小屋
+    const hx = Math.round(w * 0.17), hy = Math.round(h * 0.70) - 64;
+    ctx.fillStyle = "#5A4332"; // 木墙
+    ctx.fillRect(hx, hy + 20, 88, 44);
+    ctx.fillStyle = "#3C2B20"; // 柱子
+    ctx.fillRect(hx, hy + 20, 10, 44);
+    ctx.fillRect(hx + 78, hy + 20, 10, 44);
+    // 阶梯屋顶
+    ctx.fillStyle = "#6B3A2C";
+    ctx.fillRect(hx - 10, hy + 14, 108, 10);
+    ctx.fillRect(hx - 2, hy + 4, 92, 10);
+    ctx.fillRect(hx + 8, hy - 6, 72, 10);
+    ctx.fillRect(hx + 20, hy - 14, 48, 8);
+    // 烟囱
+    ctx.fillStyle = "#5B5E66";
+    ctx.fillRect(hx + 60, hy - 26, 14, 24);
+    // 暖黄灯光窗（焦点）
+    ctx.fillStyle = "#FFD166";
+    ctx.fillRect(hx + 18, hy + 34, 18, 16);
+    ctx.fillRect(hx + 52, hy + 34, 18, 16);
+    ctx.fillStyle = "#FFF4C2";
+    ctx.fillRect(hx + 22, hy + 38, 10, 8);
+    ctx.fillRect(hx + 56, hy + 38, 10, 8);
+
+    // 体素云杉树
+    function drawSpruce(tx, baseY, scale) {
+      const s = scale;
+      ctx.fillStyle = "#3B2A1E";
+      ctx.fillRect(tx - 4 * s, baseY - 22 * s, 8 * s, 22 * s);
+      const tiers = [
+        [28, 16, 18],
+        [22, 15, 32],
+        [15, 14, 45],
+        [8, 12, 56]
+      ];
+      for (const [hw, th, off] of tiers) {
+        ctx.fillStyle = "#1E3B2B";
+        ctx.fillRect(tx - hw * s, baseY - (off + th) * s, hw * 2 * s, th * s);
+        ctx.fillStyle = "#2E543B";
+        ctx.fillRect(tx - hw * s, baseY - (off + th) * s, hw * s, th * s);
+      }
+    }
+
+    drawSpruce(Math.round(w * 0.08), Math.round(h * 0.70), 1.55);
+    drawSpruce(Math.round(w * 0.13), Math.round(h * 0.70), 1.15);
+    drawSpruce(Math.round(w * 0.31), Math.round(h * 0.70), 1.35);
+
+    // 右侧远景林岸
+    ctx.fillStyle = "#162428";
+    ctx.fillRect(w * 0.58, h * 0.67, w * 0.42, h * 0.33);
+    for (let x = Math.round(w * 0.60); x < w; x += 38) {
+      drawSpruce(x, Math.round(h * 0.69), 0.75 + ((x * 13) % 4) * 0.12);
+    }
+
+    return c;
+  }
+
+  function makeSnowfieldBg(w, h) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    const sky = ctx.createLinearGradient(0, 0, 0, h * 0.6);
+    sky.addColorStop(0, "#7AB5EA");
+    sky.addColorStop(1, "#DCF0FF");
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(w * 0.22, h * 0.12, 64, 64);
+
+    // 亮白雪山与雪地（专门用于压力测试白字与暗角可读性）
+    for (let x = 0; x < w; x += 24) {
+      const y = Math.round(h * 0.48 - Math.abs(Math.sin(x * 0.005)) * 120);
+      ctx.fillStyle = "#D4E4F2";
+      ctx.fillRect(x, y, 25, h - y);
+      ctx.fillStyle = "#F5FAFF";
+      ctx.fillRect(x, y, 13, h - y);
+    }
+    ctx.fillStyle = "#EEF6FC";
+    ctx.fillRect(0, h * 0.62, w, h * 0.38);
+    ctx.fillStyle = "#D8E8F4";
+    for (let x = 0; x < w; x += 80) {
+      ctx.fillRect(x, h * 0.66 + ((x * 7) % 30), 64, 12);
+    }
+    return c;
+  }
+
+  function makeDarkFallbackBg(w, h) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, "#1C212B");
+    g.addColorStop(1, "#0E1015");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255,255,255,0.03)";
+    for (let x = 0; x < w; x += 32) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = 0; y < h; y += 32) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    return c;
+  }
+
+  function makePortraitBg(w, h) {
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const ctx = c.getContext("2d");
+    const g = ctx.createLinearGradient(0, 0, 0, h);
+    g.addColorStop(0, "#2C3E58");
+    g.addColorStop(0.5, "#6B5672");
+    g.addColorStop(1, "#222A38");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, w, h);
+    ctx.strokeStyle = "rgba(255,255,255,0.22)";
+    ctx.lineWidth = 2;
+    for (let x = 0; x < w; x += 60) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (let y = 0; y < h; y += 60) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    ctx.strokeStyle = "#FFD166";
+    ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, 160, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(w / 2, h / 2, 80, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = "#FFFFFF";
+    ctx.font = "bold 20px Consolas, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("3:4 COVER CROP TEST", w / 2, h / 2 + 7);
+    return c;
+  }
+
+  const bgCache = {
+    shader: makeShaderValleyBg(1280, 720),
+    snow: makeSnowfieldBg(1280, 720),
+    dark: makeDarkFallbackBg(1280, 720),
+    portrait: makePortraitBg(720, 960)
+  };
+
+  function drawBgCover() {
+    const [lw, lh] = state.res.split("x").map(Number);
+    const pw = lw * 2, ph = lh * 2;
+    const canvas = document.getElementById("mcBgCanvas");
+    canvas.width = pw;
+    canvas.height = ph;
+    const ctx = canvas.getContext("2d");
+
+    const src = state.bgMode === "custom" && state.customImg ? state.customImg : bgCache[state.bgMode];
+    const iw = src.naturalWidth || src.width;
+    const ih = src.naturalHeight || src.height;
+    const imgA = iw / ih, winA = pw / ph;
+    let sx, sy, sw, sh;
+    if (imgA > winA) {
+      sh = ih; sw = ih * winA; sx = (iw - sw) / 2; sy = 0;
+    } else {
+      sw = iw; sh = iw / winA; sx = 0; sy = (ih - sh) / 2;
+    }
+    ctx.clearRect(0, 0, pw, ph);
+    ctx.drawImage(src, sx, sy, sw, sh, 0, 0, pw, ph);
+
+    document.getElementById("debugReadout").textContent =
+      `${lw}×${lh} logical (${pw}×${ph} @ 2x) · cover(${Math.round(sx)},${Math.round(sy)},${Math.round(sw)}×${Math.round(sh)})`;
+  }
+
+  // =========================================================================
+  // 3. 尺寸、主题色与渲染更新
+  // =========================================================================
+  let toastTimer = null;
+  function showToast(msg) {
+    const el = document.getElementById("mcToast");
+    el.textContent = msg;
+    el.classList.add("visible");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove("visible"), 2000);
+  }
+
+  function applyAccent(hex) {
+    state.accent = hex;
+    const c = hex.replace("#", "");
+    const r = Math.min(255, parseInt(c.slice(0, 2), 16) + 20);
+    const g = Math.min(255, parseInt(c.slice(2, 4), 16) + 20);
+    const b = Math.min(255, parseInt(c.slice(4, 6), 16) + 20);
+    document.documentElement.style.setProperty("--accent", hex);
+    document.documentElement.style.setProperty("--accent-hover", `rgb(${r},${g},${b})`);
+    document.getElementById("accentPicker").value = hex;
+  }
+
+  function applyResolution() {
+    const [lw, lh] = state.res.split("x").map(Number);
+    const pw = lw * 2, ph = lh * 2;
+    const scr = document.getElementById("mcScreen");
+    const frame = document.getElementById("windowFrame");
+    scr.style.width = pw + "px";
+    scr.style.height = ph + "px";
+    scr.classList.toggle("narrow", lw <= 460 || lh <= 260);
+
+    document.getElementById("winBarTitle").textContent =
+      `Minecraft* 1.21.1 — Logical ${lw}×${lh} (GUI Scale 2 = ${pw}×${ph})`;
+
+    // 浏览器视口若窄于 2x 画布则等比缩放，确保不横向裁切
+    const availW = Math.max(320, window.innerWidth - 32);
+    const scale = pw > availW ? availW / pw : 1;
+    frame.style.transform = scale < 1 ? `scale(${scale.toFixed(4)})` : "none";
+    frame.style.marginBottom = scale < 1 ? `-${Math.round((ph + 26) * (1 - scale))}px` : "0px";
+
+    drawBgCover();
+  }
+
+  function stopCooldown() {
+    if (state.cooldownTimer) {
+      clearInterval(state.cooldownTimer);
+      state.cooldownTimer = null;
+    }
+  }
+
+  function startCooldown() {
+    stopCooldown();
+    state.cooldownSec = 45;
+    renderPassStatus();
+    state.cooldownTimer = setInterval(() => {
+      if (state.cooldownSec > 0) {
+        state.cooldownSec--;
+        renderPassStatus();
+      } else {
+        stopCooldown();
+      }
+    }, 1000);
+  }
+
+  function renderPassStatus() {
+    const t = I18N[state.lang];
+    const st = document.getElementById("passStatus");
+    const inp = document.getElementById("passInput");
+    const btn = document.getElementById("btnPassConfirm");
+    inp.classList.remove("err-border");
+    inp.disabled = false;
+    btn.disabled = false;
+
+    if (state.passState === "invalid") {
+      st.className = "pass-status invalid";
+      st.textContent = t.passInvalid(state.attemptsLeft);
+      inp.classList.add("err-border");
+    } else if (state.passState === "cooldown") {
+      st.className = "pass-status cooldown";
+      if (state.cooldownSec > 0) {
+        st.textContent = t.passCooldown(state.cooldownSec);
+        inp.disabled = true;
+        btn.disabled = true;
+      } else {
+        st.textContent = t.passCooldownDone;
+      }
+    } else {
+      st.className = "pass-status muted";
+      st.textContent = t.passMuted;
+    }
+
+    document.querySelectorAll("#passSubGroup .dbg-sub").forEach((b) => {
+      b.classList.toggle("active", b.dataset.pstate === state.passState);
+    });
+  }
+
+  function renderError() {
+    const t = I18N[state.lang];
+    const d = t.errors[state.errState];
+    document.getElementById("errTitle").textContent = d.title;
+    document.getElementById("errSummary").textContent = d.summary;
+    document.getElementById("errTechLabel").textContent = t.errTechLabel;
+    document.getElementById("errAdviceLabel").textContent = t.errAdviceLabel;
+    document.getElementById("btnErrRetry").textContent = t.btnRetry;
+    document.getElementById("btnErrLogs").textContent = t.btnLogs;
+    document.getElementById("btnErrCopy").textContent = t.btnCopy;
+    document.getElementById("btnErrQuit").textContent = t.btnQuit;
+    document.getElementById("errFpText").textContent = t.errFp;
+
+    document.getElementById("errKvList").innerHTML = d.kv.map(([k, v, tone]) => {
+      const cls = tone === "err" ? "kv-err" : tone === "warn" ? "kv-warn" : "kv-ok";
+      return `<span class="kv-k">${esc(k.padEnd(8, " "))}: </span><span class="${cls}">${esc(v)}</span>`;
+    }).join("\n");
+
+    document.getElementById("errAdviceList").innerHTML = d.advice
+      .map((line) => `<div class="err-advice-item">${esc(line)}</div>`).join("");
+
+    document.querySelectorAll("#errSubGroup .dbg-sub").forEach((b) => {
+      b.classList.toggle("active", b.dataset.estate === state.errState);
+    });
+  }
+
+  function renderChangelog() {
+    const t = I18N[state.lang];
+    document.getElementById("mSingle").textContent = t.mSingle;
+    document.getElementById("mMulti").textContent = t.mMulti;
+    document.getElementById("mMods").textContent = t.mMods;
+    document.getElementById("mChangelog").textContent = t.mChangelog;
+    document.getElementById("mFooterPack").textContent = t.mFooter;
+    document.getElementById("clTitle").textContent = t.clTitle;
+    document.getElementById("clSubVer").textContent = t.clSubVer;
+    document.getElementById("clFpText").textContent = t.clFp;
+    document.getElementById("btnClCopyFp").textContent = t.btnCopyFp;
+    document.getElementById("btnClClose").textContent = t.btnClose;
+
+    const rail = document.getElementById("clRail");
+    rail.innerHTML = "";
+    t.changelogs.forEach((item, idx) => {
+      const div = document.createElement("div");
+      div.className = "cl-ver-row" + (idx === state.clIdx ? " selected" : "");
+      div.innerHTML = `<span class="cl-ver-num">${esc(item.ver)}</span><span class="cl-ver-date">${esc(item.date)}</span>`;
+      div.addEventListener("click", () => { state.clIdx = idx; renderChangelog(); });
+      rail.appendChild(div);
+    });
+
+    const cur = t.changelogs[state.clIdx] || t.changelogs[0];
+    document.getElementById("clMdBody").innerHTML = renderPlainMd(cur.md);
+  }
+
+  function renderAll() {
+    const t = I18N[state.lang];
+    const isWelcome = state.view === "welcome";
+    const isPass = state.view === "passcode";
+    const isErr = state.view === "error";
+    const isCl = state.view === "changelog";
+    const showHud = state.view === "loading" || isWelcome || isPass;
+
+    document.querySelectorAll("#viewBtns .dbg-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.view === state.view);
+    });
+    document.getElementById("passSubGroup").style.display = isPass ? "inline-flex" : "none";
+    document.getElementById("errSubGroup").style.display = isErr ? "inline-flex" : "none";
+
+    // 局部暗角仅在加载/欢迎/主菜单生效
+    document.getElementById("scrimTop").style.display = showHud ? "block" : "none";
+    document.getElementById("scrimBottom").style.display = showHud ? "block" : "none";
+
+    document.getElementById("layerLoading").classList.toggle("visible", showHud);
+    document.getElementById("layerPasscode").classList.toggle("visible", isPass);
+    document.getElementById("layerError").classList.toggle("visible", isErr);
+    document.getElementById("layerTitle").classList.toggle("visible", isCl);
+    document.getElementById("layerChangelog").classList.toggle("visible", isCl && state.clOpen);
+
+    // Loading / Welcome HUD
+    document.getElementById("hudPackName").textContent = t.packName;
+    document.getElementById("hudSubtitle").innerHTML = isWelcome ? t.subWelcome : t.subUpdate;
+    document.getElementById("annHeader").textContent = isWelcome ? t.annTitleWelcome : t.annTitleUpdate;
+
+    const liveBox = document.getElementById("liveNoticeInline");
+    if (isWelcome) {
+      liveBox.style.display = "none";
+    } else {
+      liveBox.style.display = "block";
+      liveBox.innerHTML = `<span class="live-notice-prefix">${esc(t.livePrefix)}</span>${esc(t.liveText)}`;
+    }
+    document.getElementById("loadingMdBody").innerHTML = renderPlainMd(isWelcome ? t.mdWelcome : t.mdUpdate);
+
+    if (isPass) {
+      document.getElementById("progFileText").textContent = t.progFilePasscode;
+      document.getElementById("progSpeedText").textContent = t.progSpeedPasscode;
+      document.getElementById("progBarFill").style.width = "0%";
+    } else if (isWelcome) {
+      document.getElementById("progFileText").textContent = t.progFileWelcome;
+      document.getElementById("progSpeedText").textContent = t.progSpeedWelcome;
+      document.getElementById("progBarFill").style.width = "48%";
+    } else {
+      document.getElementById("progFileText").textContent = t.progFileUpdate;
+      document.getElementById("progSpeedText").textContent = t.progSpeedUpdate;
+      document.getElementById("progBarFill").style.width = "64%";
+    }
+    document.getElementById("hudSigText").textContent = t.sigQuiet;
+
+    // Passcode
+    document.getElementById("passTitle").textContent = t.passTitle;
+    document.getElementById("passHint").textContent = t.passHint;
+    document.getElementById("passInput").placeholder = t.passPlaceholder;
+    document.getElementById("btnPassMask").textContent = state.maskVisible ? t.btnHide : t.btnShow;
+    document.getElementById("btnPassPaste").textContent = t.btnPaste;
+    document.getElementById("btnPassConfirm").textContent = t.btnConfirm;
+    document.getElementById("btnPassQuit").textContent = t.btnQuit;
+    renderPassStatus();
+
+    renderError();
+    renderChangelog();
+  }
+
+  // =========================================================================
+  // 4. 交互绑定
+  // =========================================================================
+  document.querySelectorAll("#viewBtns .dbg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.view = b.dataset.view;
+      if (state.view === "changelog") state.clOpen = true;
+      if (state.view === "passcode" && state.passState === "cooldown") startCooldown();
+      else stopCooldown();
+      renderAll();
+    });
+  });
+
+  document.querySelectorAll("#passSubGroup .dbg-sub").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.passState = b.dataset.pstate;
+      if (state.passState === "cooldown") startCooldown();
+      else {
+        stopCooldown();
+        if (state.passState === "invalid") state.attemptsLeft = 3;
+        renderPassStatus();
+      }
+    });
+  });
+
+  document.querySelectorAll("#errSubGroup .dbg-sub").forEach((b) => {
+    b.addEventListener("click", () => { state.errState = b.dataset.estate; renderError(); });
+  });
+
+  document.querySelectorAll("#resBtns .dbg-btn").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.res = b.dataset.res;
+      document.querySelectorAll("#resBtns .dbg-btn").forEach((x) => x.classList.toggle("active", x === b));
+      applyResolution();
+    });
+  });
+
+  document.getElementById("accentPicker").addEventListener("input", (e) => applyAccent(e.target.value));
+  document.querySelectorAll(".swatch").forEach((s) => s.addEventListener("click", () => applyAccent(s.dataset.color)));
+
+  document.querySelectorAll("#bgBtns .dbg-sub[data-bg]").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.bgMode = b.dataset.bg;
+      document.querySelectorAll("#bgBtns .dbg-sub[data-bg]").forEach((x) => x.classList.toggle("active", x === b));
+      drawBgCover();
+    });
+  });
+
+  document.getElementById("bgUpload").addEventListener("change", (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        state.customImg = img;
+        state.bgMode = "custom";
+        document.querySelectorAll("#bgBtns .dbg-sub[data-bg]").forEach((x) => x.classList.remove("active"));
+        drawBgCover();
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+
+  document.querySelectorAll("#langBtns .dbg-sub").forEach((b) => {
+    b.addEventListener("click", () => {
+      state.lang = b.dataset.lang;
+      document.querySelectorAll("#langBtns .dbg-sub").forEach((x) => x.classList.toggle("active", x === b));
+      renderAll();
+    });
+  });
+
+  // 口令弹窗操作
+  document.getElementById("btnPassMask").addEventListener("click", () => {
+    state.maskVisible = !state.maskVisible;
+    document.getElementById("passInput").type = state.maskVisible ? "text" : "password";
+    renderAll();
+  });
+
+  document.getElementById("btnPassPaste").addEventListener("click", async () => {
+    const t = I18N[state.lang];
+    const inp = document.getElementById("passInput");
+    if (inp.disabled) return;
+    try {
+      inp.value = (await navigator.clipboard.readText()).trim();
+      inp.focus();
+      showToast(t.toastPasted);
+    } catch {
+      showToast(t.toastPasteFail);
+    }
+  });
+
+  function submitPass() {
+    const t = I18N[state.lang];
+    if (document.getElementById("passInput").value.trim() === "chiffon2026") {
+      stopCooldown();
+      state.passState = "default";
+      state.attemptsLeft = 3;
+      state.view = "loading";
+      renderAll();
+      showToast(t.toastPassOk);
+    } else {
+      state.attemptsLeft = Math.max(0, state.attemptsLeft - 1);
+      if (state.attemptsLeft === 0) {
+        state.passState = "cooldown";
+        startCooldown();
+      } else {
+        state.passState = "invalid";
+        renderPassStatus();
+      }
+    }
+  }
+
+  document.getElementById("btnPassConfirm").addEventListener("click", submitPass);
+  document.getElementById("passInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !document.getElementById("btnPassConfirm").disabled) submitPass();
+  });
+  document.getElementById("btnPassQuit").addEventListener("click", () => showToast(I18N[state.lang].btnQuit + " (demo)"));
+
+  // 报错页操作
+  document.getElementById("btnErrRetry").addEventListener("click", () => showToast(I18N[state.lang].toastRetry));
+  document.getElementById("btnErrLogs").addEventListener("click", () => showToast(I18N[state.lang].toastLogs));
+  document.getElementById("btnErrQuit").addEventListener("click", () => showToast(I18N[state.lang].btnQuit + " (demo)"));
+  document.getElementById("btnErrCopy").addEventListener("click", async () => {
+    const d = I18N[state.lang].errors[state.errState];
+    const txt = `[Chiffon Updater]\n${d.title}\n` + d.kv.map(([k, v]) => `${k}: ${v}`).join("\n");
+    try { await navigator.clipboard.writeText(txt); } catch {}
+    showToast(I18N[state.lang].toastCopyDiag);
+  });
+
+  // 更新记录操作
+  document.getElementById("btnClCloseTop").addEventListener("click", () => { state.clOpen = false; renderAll(); });
+  document.getElementById("btnClClose").addEventListener("click", () => { state.clOpen = false; renderAll(); });
+  document.getElementById("mChangelog").addEventListener("click", () => { state.clOpen = true; renderAll(); });
+  document.getElementById("btnClCopyFp").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText("9A4F2C81E70B3D56"); } catch {}
+    showToast(I18N[state.lang].toastCopyFp);
+  });
+
+  window.addEventListener("resize", applyResolution);
+
+  applyAccent(state.accent);
+  applyResolution();
+  renderAll();
+})();
+</script>
+</body>
+</html>
