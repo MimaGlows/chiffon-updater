@@ -436,7 +436,7 @@ class V012RegressionTest {
 
     @Test
     void buildRulesParseMcefRuntimeAcceptsWin32Arm64() {
-        String json = """
+        String withoutChecksumContent = """
                 {
                   "win32-arm64": {
                     "version": "2.1.6",
@@ -449,15 +449,38 @@ class V012RegressionTest {
                 }
                 """.formatted("a".repeat(64), "b".repeat(64));
 
-        Map<String, McefRuntimeArtifact> parsed = BuildRulesConfig.parseMcefRuntime(
-                StrictJsonParser.parse(json.getBytes(StandardCharsets.UTF_8)),
+        Map<String, McefRuntimeArtifact> parsedMinimal = BuildRulesConfig.parseMcefRuntime(
+                StrictJsonParser.parse(withoutChecksumContent.getBytes(StandardCharsets.UTF_8)),
                 Set.of(),
                 "test"
         );
-        assertTrue(parsed.containsKey("win32-arm64"));
-        McefRuntimeArtifact art = parsed.get("win32-arm64");
-        assertEquals("mods/mcef-libraries/windows_arm64", art.targetDir());
-        assertEquals(Optional.of("mods/mcef-libraries/windows_arm64.tar.gz.sha256"), art.checksumFile());
+        assertTrue(parsedMinimal.containsKey("win32-arm64"));
+        McefRuntimeArtifact artMinimal = parsedMinimal.get("win32-arm64");
+        assertEquals("mods/mcef-libraries/windows_arm64", artMinimal.targetDir());
+        assertEquals(Optional.empty(), artMinimal.checksumFile());
+
+        String withChecksumContent = """
+                {
+                  "win32-arm64": {
+                    "version": "2.1.6",
+                    "url": "https://cdn.example.com/mcef/windows_arm64.tar.gz",
+                    "archive_sha256": "%s",
+                    "checksum_content": "%s",
+                    "required_files": {
+                      "d3dcompiler_47.dll": "%s"
+                    }
+                  }
+                }
+                """.formatted("a".repeat(64), "a".repeat(64), "b".repeat(64));
+
+        Map<String, McefRuntimeArtifact> parsedWithCs = BuildRulesConfig.parseMcefRuntime(
+                StrictJsonParser.parse(withChecksumContent.getBytes(StandardCharsets.UTF_8)),
+                Set.of(),
+                "test"
+        );
+        McefRuntimeArtifact artWithCs = parsedWithCs.get("win32-arm64");
+        assertEquals("mods/mcef-libraries/windows_arm64", artWithCs.targetDir());
+        assertEquals(Optional.of("mods/mcef-libraries/windows_arm64.tar.gz.sha256"), artWithCs.checksumFile());
     }
 
     private static Path createTestModJar(Path jarPath, String tomlEntryPath, String tomlContent) throws IOException {
