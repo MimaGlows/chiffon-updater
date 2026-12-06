@@ -51,6 +51,11 @@ import java.util.UUID;
  */
 public final class AdminHttpHandler {
     public static final String ADMIN_HTML_RESOURCE = "/dev/chiffonupdater/server/admin/admin.html";
+    public static final String WORKBENCH_RESOURCE_PREFIX = "/dev/chiffonupdater/server/workbench/";
+    public static final String WORKBENCH_CSP =
+            "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data: blob:; "
+                    + "font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+    public static final String ASSET_CSP = "default-src 'none'; frame-ancestors 'none'";
     public static final String CSRF_HEADER_NAME = "X-Chiffon-Admin";
     public static final String CSRF_HEADER_VALUE = "1";
     public static final String CSRF_TOKEN_HEADER_NAME = "X-Chiffon-Csrf";
@@ -59,6 +64,29 @@ public final class AdminHttpHandler {
     private static final int MAX_BODY_BYTES = 64 * 1024;
     private static final long MAX_JSON_UPLOAD_BODY_BYTES = 16L * 1024 * 1024;
     private static final String CSP_NONCE_PLACEHOLDER = "__CSP_NONCE__";
+
+    public record StaticAsset(String routePath, String resourceName, String contentType, byte[] bytes) {
+    }
+
+    private static final Map<String, String> WORKBENCH_STATIC_ROUTES = createWorkbenchStaticRoutes();
+
+    private static Map<String, String> createWorkbenchStaticRoutes() {
+        Map<String, String> routes = new LinkedHashMap<>();
+        routes.put("/assets/workbench.css", "workbench.css|text/css; charset=utf-8");
+        routes.put("/assets/api.js", "api.js|application/javascript; charset=utf-8");
+        routes.put("/assets/wizard.js", "wizard.js|application/javascript; charset=utf-8");
+        routes.put("/assets/page-content.js", "page-content.js|application/javascript; charset=utf-8");
+        routes.put("/assets/page-optional.js", "page-optional.js|application/javascript; charset=utf-8");
+        routes.put("/assets/page-configs.js", "page-configs.js|application/javascript; charset=utf-8");
+        routes.put("/assets/page-branding.js", "page-branding.js|application/javascript; charset=utf-8");
+        routes.put("/assets/page-publish.js", "page-publish.js|application/javascript; charset=utf-8");
+        routes.put("/assets/app.js", "app.js|application/javascript; charset=utf-8");
+        return java.util.Collections.unmodifiableMap(routes);
+    }
+
+    public static List<String> workbenchAssetRoutes() {
+        return List.copyOf(WORKBENCH_STATIC_ROUTES.keySet());
+    }
 
     public record KeyInfo(String keyId, String shortFingerprint) {
     }
@@ -115,6 +143,8 @@ public final class AdminHttpHandler {
     private final WorkbenchApiHandler workbenchHandler;
     private final SecureRandom nonceRandom = new SecureRandom();
     private final String adminHtmlTemplate;
+    private final byte[] workbenchHtmlBytes;
+    private final Map<String, StaticAsset> workbenchAssets;
 
     public AdminHttpHandler(
             OpsBridge bridge,
@@ -178,6 +208,8 @@ public final class AdminHttpHandler {
                 "admin_login"
         );
         this.adminHtmlTemplate = loadAdminHtmlResource();
+        this.workbenchHtmlBytes = loadEmbeddedResourceBytes(WORKBENCH_RESOURCE_PREFIX + "workbench.html");
+        this.workbenchAssets = loadWorkbenchAssets();
     }
 
     public void clearSessions() {
@@ -216,8 +248,34 @@ public final class AdminHttpHandler {
                 return;
             }
 
+            if (path.startsWith("/assets/")) {
+                if (path.contains("..") || path.contains("\\") || path.toLowerCase(Locale.ROOT).contains("%2e")
+                        || path.toLowerCase(Locale.ROOT).contains("%2f") || path.toLowerCase(Locale.ROOT).contains("%5c")) {
+                    sendError(exchange, 400, "invalid_asset_path", "Path traversal is forbidden");
+                    return;
+                }
+                if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                    sendMethodNotAllowed(exchange, "GET, HEAD");
+                    return;
+                }
+                StaticAsset asset = workbenchAssets.get(path);
+                if (asset == null) {
+                    sendError(exchange, 404, "not_found", "Static asset not found");
+                    return;
+                }
+                sendStaticAsset(exchange, asset, "HEAD".equalsIgnoreCase(method));
+                return;
+            }
+
             switch (path) {
-                case "/", "/admin.html" -> {
+                case "/", "/workbench.html" -> {
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
+                        return;
+                    }
+                    sendWorkbenchHtml(exchange, "HEAD".equalsIgnoreCase(method));
+                }
+                case "/admin.html" -> {
                     if (!"GET".equalsIgnoreCase(method)) {
                         sendMethodNotAllowed(exchange, "GET");
                         return;
@@ -967,6 +1025,34 @@ public final class AdminHttpHandler {
         }
     }
 
+    private void sendWorkbenchHtml(HttpExchange exchange, boolean headOnly) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", "text/html; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        exchange.getResponseHeaders().set("Content-Security-Policy", WORKBENCH_CSP);
+        if (headOnly) {
+            exchange.sendResponseHeaders(200, -1);
+            return;
+        }
+        exchange.sendResponseHeaders(200, workbenchHtmlBytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(workbenchHtmlBytes);
+        }
+    }
+
+    private void sendStaticAsset(HttpExchange exchange, StaticAsset asset, boolean headOnly) throws IOException {
+        exchange.getResponseHeaders().set("Content-Type", asset.contentType());
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        exchange.getResponseHeaders().set("Content-Security-Policy", ASSET_CSP);
+        if (headOnly) {
+            exchange.sendResponseHeaders(200, -1);
+            return;
+        }
+        exchange.sendResponseHeaders(200, asset.bytes().length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(asset.bytes());
+        }
+    }
+
     private void sendAdminHtml(HttpExchange exchange) throws IOException {
         byte[] nonceBytes = new byte[16];
         nonceRandom.nextBytes(nonceBytes);
@@ -1141,13 +1227,29 @@ public final class AdminHttpHandler {
     }
 
     private static String loadAdminHtmlResource() {
-        try (InputStream in = AdminHttpHandler.class.getResourceAsStream(ADMIN_HTML_RESOURCE)) {
+        return new String(loadEmbeddedResourceBytes(ADMIN_HTML_RESOURCE), StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, StaticAsset> loadWorkbenchAssets() {
+        Map<String, StaticAsset> loaded = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : WORKBENCH_STATIC_ROUTES.entrySet()) {
+            String[] spec = entry.getValue().split("\\|", 2);
+            String resName = spec[0];
+            String contentType = spec[1];
+            byte[] bytes = loadEmbeddedResourceBytes(WORKBENCH_RESOURCE_PREFIX + resName);
+            loaded.put(entry.getKey(), new StaticAsset(entry.getKey(), resName, contentType, bytes));
+        }
+        return java.util.Collections.unmodifiableMap(loaded);
+    }
+
+    private static byte[] loadEmbeddedResourceBytes(String resourcePath) {
+        try (InputStream in = AdminHttpHandler.class.getResourceAsStream(resourcePath)) {
             if (in == null) {
-                throw new IllegalStateException("Missing embedded resource: " + ADMIN_HTML_RESOURCE);
+                throw new IllegalStateException("Missing embedded resource: " + resourcePath);
             }
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+            return in.readAllBytes();
         } catch (IOException e) {
-            throw new IllegalStateException("Failed to load embedded admin.html", e);
+            throw new IllegalStateException("Failed to load embedded resource: " + resourcePath, e);
         }
     }
 

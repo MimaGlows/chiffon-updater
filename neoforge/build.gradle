@@ -89,6 +89,8 @@ tasks.named('jar', Jar) {
                         || it.startsWith('dev/chiffonupdater/server/')
                         || it.endsWith('/admin.html')
                         || it == 'admin.html'
+                        || it.endsWith('/workbench.html')
+                        || it == 'workbench.html'
                         || it.toLowerCase(Locale.ROOT).contains('cinemamod/mcef')
                         || it.toLowerCase(Locale.ROOT).contains('mcef-libraries')
                         || it.toLowerCase(Locale.ROOT).contains('jcef')

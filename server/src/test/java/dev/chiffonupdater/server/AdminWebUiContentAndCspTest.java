@@ -59,7 +59,7 @@ class AdminWebUiContentAndCspTest {
             String adminBase = "http://127.0.0.1:" + srv.adminPort();
 
             HttpResponse<String> r1 = client.send(
-                    HttpRequest.newBuilder(URI.create(adminBase + "/")).GET().build(),
+                    HttpRequest.newBuilder(URI.create(adminBase + "/admin.html")).GET().build(),
                     HttpResponse.BodyHandlers.ofString()
             );
             assertEquals(200, r1.statusCode());
@@ -89,7 +89,7 @@ class AdminWebUiContentAndCspTest {
             assertFalse(r1.body().contains("__CSP_NONCE__"));
 
             HttpResponse<String> r2 = client.send(
-                    HttpRequest.newBuilder(URI.create(adminBase + "/"))
+                    HttpRequest.newBuilder(URI.create(adminBase + "/admin.html"))
                             .GET()
                             .header("X-Forwarded-Proto", "https")
                             .build(),

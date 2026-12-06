@@ -161,9 +161,9 @@ class AdminWebUiSecurityAndOpsTest {
             String adminBase = "http://127.0.0.1:" + srv.adminPort();
             String playerBase = "http://127.0.0.1:" + srv.port();
 
-            // 1. GET / returns embedded single-file admin.html with strict security headers & zero CORS
+            // 1. GET /admin.html returns legacy single-file admin.html with strict security headers & zero CORS
             HttpResponse<String> page = client.send(
-                    HttpRequest.newBuilder(URI.create(adminBase + "/")).GET().build(),
+                    HttpRequest.newBuilder(URI.create(adminBase + "/admin.html")).GET().build(),
                     HttpResponse.BodyHandlers.ofString()
             );
             assertEquals(200, page.statusCode());

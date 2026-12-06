@@ -164,7 +164,7 @@ public final class HandshakeServer implements AutoCloseable {
     public HandshakeServer(ServerConfig config, CdnSigner cdnSigner, Clock clock, PrintStream bootstrapOut) {
         this.config = Objects.requireNonNull(config, "config");
         this.stateStore = new ServerStateStore(config.dataDir());
-        this.keyARing = config.trustedKeyRing();
+        this.keyARing = config.trustedKeys().isEmpty() ? null : config.trustedKeyRing();
         this.cdnSigner = Objects.requireNonNull(cdnSigner, "cdnSigner");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.bootstrapOut = bootstrapOut;
@@ -491,6 +491,10 @@ public final class HandshakeServer implements AutoCloseable {
         if (candidate == null) {
             return;
         }
+        if (this.keyARing == null) {
+            this.keyARing = new TrustedKeyRing(List.of(candidate));
+            return;
+        }
         List<TrustedKey> merged = new ArrayList<>();
         boolean exists = false;
         for (TrustedKey existing : this.keyARing.keys()) {
@@ -744,8 +748,13 @@ public final class HandshakeServer implements AutoCloseable {
             throw new ServerApiException(400, "invalid_json", "release.json is not valid JSON");
         }
 
+        TrustedKeyRing ring = this.keyARing;
+        if (ring == null) {
+            throw new ServerApiException(403, "missing_key_a",
+                    "No trusted Key A public key configured; initialize Key A in Setup before publishing");
+        }
         String keyId = optNonBlankString(root, "key_id");
-        SignatureVerificationResult sigResult = keyARing.verifyWithKeyId(keyId, rawReleaseBytes, keyASigBase64);
+        SignatureVerificationResult sigResult = ring.verifyWithKeyId(keyId, rawReleaseBytes, keyASigBase64);
         if (!sigResult.valid()) {
             throw new ServerApiException(403, "invalid_signature", "Key A raw-byte signature verification failed");
         }
@@ -1163,6 +1172,23 @@ public final class HandshakeServer implements AutoCloseable {
         return base;
     }
 
+    private boolean isBusinessPortForbiddenAdminPath(String path) {
+        if (path.equals("/workbench.html")
+                || path.equals("/assets")
+                || path.startsWith("/assets/")
+                || path.equals("/api/workbench")
+                || path.startsWith("/api/workbench/")) {
+            return true;
+        }
+        if (config.isStandalone()) {
+            return path.equals("/")
+                    || path.equals("/admin.html")
+                    || path.equals("/api")
+                    || path.startsWith("/api/");
+        }
+        return false;
+    }
+
     private void handleExchange(HttpExchange exchange) throws IOException {
         try {
             String path = exchange.getRequestURI().getRawPath();
@@ -1179,14 +1205,13 @@ public final class HandshakeServer implements AutoCloseable {
                 return;
             }
 
-            // Standalone physical isolation red line: public business port strictly rejects all /api/* & admin pages
-            if (config.isStandalone()
-                    && (path.equals("/api") || path.startsWith("/api/") || path.equals("/admin.html"))) {
+            // Physical isolation red line: public business port strictly rejects workbench UI/assets & /api/workbench/*
+            if (isBusinessPortForbiddenAdminPath(path)) {
                 sendErrorJson(
                         exchange,
                         403,
                         "admin_route_forbidden",
-                        "Admin and /api/* routes are physically isolated to loopback admin port in standalone mode",
+                        "Workbench and admin routes are physically isolated to the admin port",
                         Map.of()
                 );
                 return;
@@ -1548,9 +1573,12 @@ public final class HandshakeServer implements AutoCloseable {
                 keyBShort = Ed25519Keys.shortFingerprint(keyB.getPublic());
                 keyBFull = Ed25519Keys.fingerprint(keyB.getPublic());
             }
-            List<AdminHttpHandler.KeyInfo> keyAInfos = config.trustedKeys().stream()
-                    .map(k -> new AdminHttpHandler.KeyInfo(k.keyId(), k.shortFingerprint()))
-                    .toList();
+            TrustedKeyRing activeRing = HandshakeServer.this.keyARing;
+            List<AdminHttpHandler.KeyInfo> keyAInfos = activeRing != null
+                    ? activeRing.keys().stream()
+                            .map(k -> new AdminHttpHandler.KeyInfo(k.keyId(), k.shortFingerprint()))
+                            .toList()
+                    : List.of();
             String sha16 = snap.releaseSha256() != null && snap.releaseSha256().length() >= 16
                     ? snap.releaseSha256().substring(0, 16)
                     : snap.releaseSha256();
@@ -1892,9 +1920,14 @@ public final class HandshakeServer implements AutoCloseable {
             } catch (JsonParseException e) {
                 throw new ServerApiException(400, "invalid_json", "release.json is not valid JSON");
             }
+            TrustedKeyRing ring = this.keyARing;
+            if (ring == null) {
+                throw new ServerApiException(403, "missing_key_a",
+                        "No trusted Key A public key configured; initialize Key A in Setup first");
+            }
             String releaseSha = HashUtil.sha256Hex(rawBody);
             byte[] boundPayload = ("publish\n" + reqEpoch + "\n" + releaseSha).getBytes(StandardCharsets.UTF_8);
-            SignatureVerificationResult tsSigResult = keyARing.verifyWithKeyId(keyId, boundPayload, publishSig.trim());
+            SignatureVerificationResult tsSigResult = ring.verifyWithKeyId(keyId, boundPayload, publishSig.trim());
             if (!tsSigResult.valid()) {
                 throw new ServerApiException(403, "invalid_publish_signature",
                         "Key A signature verification failed for bound publish timestamp");
@@ -2003,10 +2036,15 @@ public final class HandshakeServer implements AutoCloseable {
         if (keyId == null || keyId.isBlank()) {
             keyId = optNonBlankString(root, "key_id");
         }
-        if ((keyId == null || keyId.isBlank()) && keyARing.keys().size() == 1) {
-            keyId = keyARing.keys().get(0).keyId();
+        TrustedKeyRing ring = this.keyARing;
+        if (ring == null) {
+            throw new ServerApiException(403, "missing_key_a",
+                    "No trusted Key A public key configured; initialize Key A in Setup first");
         }
-        SignatureVerificationResult sigResult = keyARing.verifyWithKeyId(keyId, rawBody, sigHeader.trim());
+        if ((keyId == null || keyId.isBlank()) && ring.keys().size() == 1) {
+            keyId = ring.keys().get(0).keyId();
+        }
+        SignatureVerificationResult sigResult = ring.verifyWithKeyId(keyId, rawBody, sigHeader.trim());
         if (!sigResult.valid()) {
             throw new ServerApiException(403, "invalid_signature", "Key A raw-byte signature verification failed");
         }

@@ -319,6 +319,14 @@ public final class WorkbenchApiHandler {
                 }
                 return;
             }
+            if ("/api/workbench/branding/asset".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetBrandingAsset(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
             if ("/api/workbench/publish".equals(path)) {
                 if ("POST".equalsIgnoreCase(method)) {
                     handleStartPublish(exchange, clientIp);
@@ -1317,6 +1325,49 @@ public final class WorkbenchApiHandler {
             )));
         } finally {
             AtomicFileOps.deleteQuietly(tmp);
+        }
+    }
+
+    private void handleGetBrandingAsset(HttpExchange exchange) throws IOException {
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String rawPath = q.get("path");
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new ApiErrorException(400, "missing_path", "Query parameter 'path' is required");
+        }
+        String norm = rawPath.trim().replace('\\', '/');
+        while (norm.startsWith("/")) {
+            norm = norm.substring(1);
+        }
+        if (!norm.startsWith("branding/") || norm.contains("..") || norm.contains("\0")) {
+            throw new ApiErrorException(403, "forbidden_asset_path", "Only branding/* image assets may be accessed");
+        }
+        String lower = norm.toLowerCase(Locale.ROOT);
+        String contentType;
+        if (lower.endsWith(".png")) {
+            contentType = "image/png";
+        } else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) {
+            contentType = "image/jpeg";
+        } else if (lower.endsWith(".webp")) {
+            contentType = "image/webp";
+        } else {
+            throw new ApiErrorException(403, "forbidden_asset_type",
+                    "Only png, jpg, jpeg, and webp branding images are permitted (SVG is forbidden)");
+        }
+        Path file = store.resolveAssetPath(norm);
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new ApiErrorException(404, "not_found", "Branding image not found");
+        }
+        long size = Files.size(file);
+        if (size > WorkspaceStore.MAX_LOGO_UPLOAD_BYTES) {
+            throw new ApiErrorException(413, "payload_too_large", "Branding image exceeds 4 MB limit");
+        }
+        byte[] bytes = Files.readAllBytes(file);
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.getResponseHeaders().set("Cache-Control", "no-cache");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.sendResponseHeaders(200, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
         }
     }
 

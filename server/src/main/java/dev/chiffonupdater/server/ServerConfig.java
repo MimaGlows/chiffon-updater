@@ -366,7 +366,7 @@ public record ServerConfig(
         Objects.requireNonNull(dataDir, "dataDir");
         dataDir = dataDir.toAbsolutePath().normalize();
         trustedKeys = List.copyOf(Objects.requireNonNull(trustedKeys, "trustedKeys"));
-        if (trustedKeys.isEmpty()) {
+        if (trustedKeys.isEmpty() && mode != ServerMode.STANDALONE) {
             throw new IllegalArgumentException("trustedKeys (Key A public keys) must not be empty");
         }
         expectedChannel = (expectedChannel == null || expectedChannel.isBlank()) ? null : expectedChannel.trim();
@@ -564,18 +564,26 @@ public record ServerConfig(
         String channel = optString(root, "channel", null);
 
         JsonValue tkVal = root.get("trusted_keys");
-        if (!(tkVal instanceof JsonValue.JsonArray tkArr) || tkArr.isEmpty()) {
-            throw new IllegalArgumentException("Server config requires non-empty 'trusted_keys' array");
-        }
-        List<TrustedKey> keys = new ArrayList<>(tkArr.size());
-        for (int i = 0; i < tkArr.size(); i++) {
-            if (!(tkArr.get(i) instanceof JsonValue.JsonObject obj)) {
-                throw new IllegalArgumentException("trusted_keys[" + i + "] must be an object");
+        List<TrustedKey> keys = new ArrayList<>();
+        if (tkVal == null || tkVal instanceof JsonValue.JsonNull) {
+            if (mode != ServerMode.STANDALONE) {
+                throw new IllegalArgumentException("Server config requires non-empty 'trusted_keys' array");
             }
-            String keyId = requireString(obj, "key_id");
-            String pubRaw = requireString(obj, "public_key");
-            PublicKey pub = Ed25519Keys.decodePublicKeyBase64(pubRaw);
-            keys.add(TrustedKey.of(keyId, pub));
+        } else if (tkVal instanceof JsonValue.JsonArray tkArr) {
+            if (tkArr.isEmpty() && mode != ServerMode.STANDALONE) {
+                throw new IllegalArgumentException("Server config requires non-empty 'trusted_keys' array");
+            }
+            for (int i = 0; i < tkArr.size(); i++) {
+                if (!(tkArr.get(i) instanceof JsonValue.JsonObject obj)) {
+                    throw new IllegalArgumentException("trusted_keys[" + i + "] must be an object");
+                }
+                String keyId = requireString(obj, "key_id");
+                String pubRaw = requireString(obj, "public_key");
+                PublicKey pub = Ed25519Keys.decodePublicKeyBase64(pubRaw);
+                keys.add(TrustedKey.of(keyId, pub));
+            }
+        } else {
+            throw new IllegalArgumentException("Server config requires 'trusted_keys' to be an array");
         }
 
         boolean hasLegacyProxies = root.get("trusted_proxies") instanceof JsonValue.JsonArray;
