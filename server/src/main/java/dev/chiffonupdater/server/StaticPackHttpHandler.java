@@ -317,23 +317,7 @@ public final class StaticPackHttpHandler {
     }
 
     private static boolean isSensitiveSegments(List<String> segments) {
-        for (int i = 0; i < segments.size(); i++) {
-            String segLower = segments.get(i).toLowerCase(Locale.ROOT);
-            if (FORBIDDEN_DIRECTORIES.contains(segLower)) {
-                return true;
-            }
-            if (i == segments.size() - 1) {
-                if (FORBIDDEN_EXACT_FILENAMES.contains(segLower) || segLower.startsWith(".env.")) {
-                    return true;
-                }
-                for (String suffix : FORBIDDEN_SUFFIXES) {
-                    if (segLower.endsWith(suffix)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return dev.chiffonupdater.core.security.SensitiveFilePolicy.isHardBlockedSegments(segments);
     }
 
     private enum RangeKind {

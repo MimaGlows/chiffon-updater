@@ -57,7 +57,8 @@ public record ServerConfig(
         ServerMode mode,
         Path staticPackDir,
         URI publicBaseUrl,
-        Path keyAStorePath
+        Path keyAStorePath,
+        Path updaterModJarPath
 ) {
     public static final String DEFAULT_BIND_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 8080;
@@ -74,6 +75,50 @@ public record ServerConfig(
     public static final int DEFAULT_MAX_PUBLISH_BODY_BYTES = 1024 * 1024;
     public static final int MIN_MAX_PUBLISH_BODY_BYTES = 64 * 1024;
     public static final int MAX_MAX_PUBLISH_BODY_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * Backward-compatible 28-arg constructor defaulting {@code updaterModJarPath} to {@code null}.
+     */
+    public ServerConfig(
+            String bindHost,
+            int port,
+            Path dataDir,
+            List<TrustedKey> trustedKeys,
+            String expectedChannel,
+            Set<String> trustedProxies,
+            int globalRateLimitPerMinute,
+            int authMaxFailedAttempts,
+            Duration authLockoutDuration,
+            CdnSignerConfig cdnSignerConfig,
+            boolean adminUiEnabled,
+            String adminBindHost,
+            int adminBindPort,
+            boolean trustProxyHeaders,
+            List<String> trustedProxyCidrs,
+            boolean playerTrustProxyHeaders,
+            Path bootstrapFilePath,
+            UpstreamConfig upstream,
+            boolean emitPreviousRelease,
+            long releaseGraceWindowSeconds,
+            int authSignPathsPerMinute,
+            List<String> adminAllowedHosts,
+            boolean trustCfConnectingIp,
+            int maxPublishBodyBytes,
+            ServerMode mode,
+            Path staticPackDir,
+            URI publicBaseUrl,
+            Path keyAStorePath
+    ) {
+        this(
+                bindHost, port, dataDir, trustedKeys, expectedChannel, trustedProxies,
+                globalRateLimitPerMinute, authMaxFailedAttempts, authLockoutDuration, cdnSignerConfig,
+                adminUiEnabled, adminBindHost, adminBindPort, trustProxyHeaders, trustedProxyCidrs,
+                playerTrustProxyHeaders, bootstrapFilePath, upstream,
+                emitPreviousRelease, releaseGraceWindowSeconds,
+                authSignPathsPerMinute, adminAllowedHosts, trustCfConnectingIp,
+                maxPublishBodyBytes, mode, staticPackDir, publicBaseUrl, keyAStorePath, null
+        );
+    }
 
     /**
      * Backward-compatible 24-arg constructor defaulting to {@link ServerMode#PRODUCTION} with no standalone fields.
@@ -376,6 +421,7 @@ public record ServerConfig(
 
         staticPackDir = staticPackDir != null ? staticPackDir.toAbsolutePath().normalize() : null;
         keyAStorePath = keyAStorePath != null ? keyAStorePath.toAbsolutePath().normalize() : null;
+        updaterModJarPath = updaterModJarPath != null ? updaterModJarPath.toAbsolutePath().normalize() : null;
         publicBaseUrl = normalizePublicBaseUrl(publicBaseUrl);
 
         if (mode == ServerMode.PRODUCTION) {
@@ -648,6 +694,16 @@ public record ServerConfig(
             keyAStorePath = p.toAbsolutePath().normalize();
         }
 
+        Path updaterModJarPath = null;
+        String updaterModRaw = optString(root, "updater_mod_jar_path", null);
+        if (updaterModRaw != null && !updaterModRaw.isBlank()) {
+            Path p = Path.of(updaterModRaw.trim());
+            if (!p.isAbsolute() && baseDir != null) {
+                p = baseDir.resolve(p);
+            }
+            updaterModJarPath = p.toAbsolutePath().normalize();
+        }
+
         return new ServerConfig(
                 bindHost,
                 port,
@@ -676,7 +732,8 @@ public record ServerConfig(
                 mode,
                 staticPackDir,
                 publicBaseUrl,
-                keyAStorePath
+                keyAStorePath,
+                updaterModJarPath
         );
     }
 
@@ -717,6 +774,7 @@ public record ServerConfig(
         private Path staticPackDir;
         private URI publicBaseUrl;
         private Path keyAStorePath;
+        private Path updaterModJarPath;
 
         private Builder(Path dataDir, List<TrustedKey> trustedKeys) {
             this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
@@ -853,6 +911,11 @@ public record ServerConfig(
             return this;
         }
 
+        public Builder updaterModJarPath(Path updaterModJarPath) {
+            this.updaterModJarPath = updaterModJarPath;
+            return this;
+        }
+
         public ServerConfig build() {
             String effectiveBindHost = bindHostSet
                     ? bindHost
@@ -897,7 +960,8 @@ public record ServerConfig(
                     mode,
                     staticPackDir,
                     publicBaseUrl,
-                    keyAStorePath
+                    keyAStorePath,
+                    updaterModJarPath
             );
         }
     }

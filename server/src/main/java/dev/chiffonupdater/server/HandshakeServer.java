@@ -8,6 +8,7 @@ import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.EncryptedKeyStore;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.crypto.SignatureVerificationResult;
+import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.crypto.TrustedKeyRing;
 import dev.chiffonupdater.core.download.AtomicFileOps;
 import dev.chiffonupdater.core.handshake.HandshakeEnvelope;
@@ -20,6 +21,8 @@ import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.markdown.MarkdownAnnouncementParser;
+import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
+import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PackVersion;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 import dev.chiffonupdater.server.admin.AdminAuditLogger;
@@ -31,6 +34,11 @@ import dev.chiffonupdater.server.security.AuthPathValidator;
 import dev.chiffonupdater.server.security.ClientIpResolver;
 import dev.chiffonupdater.server.security.IpRateLimiter;
 import dev.chiffonupdater.server.security.SaltedSecretHash;
+import dev.chiffonupdater.server.workbench.MrpackBootstrapExporter;
+import dev.chiffonupdater.server.workbench.WorkbenchApiHandler;
+import dev.chiffonupdater.server.workbench.WorkspaceModels;
+import dev.chiffonupdater.server.workbench.WorkspacePublisher;
+import dev.chiffonupdater.server.workbench.WorkspaceStore;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -38,6 +46,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
@@ -110,7 +119,7 @@ public final class HandshakeServer implements AutoCloseable {
 
     private final ServerConfig config;
     private final ServerStateStore stateStore;
-    private final TrustedKeyRing keyARing;
+    private volatile TrustedKeyRing keyARing;
     private final CdnSigner cdnSigner;
     private final ClientIpResolver ipResolver;
     private final ClientIpResolver adminIpResolver;
@@ -118,6 +127,9 @@ public final class HandshakeServer implements AutoCloseable {
     private final AdminAuditLogger adminAuditLogger;
     private final AdminContentStore adminContentStore;
     private final StaticPackHttpHandler staticPackHandler;
+    private final WorkspaceStore workspaceStore;
+    private final MrpackBootstrapExporter mrpackExporter;
+    private final WorkspacePublisher workspacePublisher;
     private final Clock clock;
     private final PrintStream bootstrapOut;
 
@@ -131,6 +143,9 @@ public final class HandshakeServer implements AutoCloseable {
     private byte[] cachedHandshakeJsonBytes;
     private long cachedHandshakeRefreshAfterEpochSec;
     private EncryptedKeyStore.UnlockedKeyHandle standaloneKeyAHandle;
+    private volatile EncryptedKeyStore.KeyStoreMetadata standaloneKeyAMetadata;
+    private volatile URI runtimePublicBaseUrl;
+    private volatile ModrinthApiClient customModrinthClient;
 
     private HttpServer httpServer;
     private ExecutorService executor;
@@ -177,6 +192,30 @@ public final class HandshakeServer implements AutoCloseable {
         this.staticPackHandler = (config.isStandalone() && config.staticPackDir() != null)
                 ? new StaticPackHttpHandler(config.staticPackDir())
                 : null;
+        this.runtimePublicBaseUrl = config.publicBaseUrl();
+        this.workspaceStore = new WorkspaceStore(config.dataDir(), this.clock);
+        this.mrpackExporter = new MrpackBootstrapExporter(this.workspaceStore);
+        this.workspacePublisher = new WorkspacePublisher(this.workspaceStore, new WorkbenchBridge(), this.clock);
+    }
+
+    public WorkspaceStore workspaceStore() {
+        return workspaceStore;
+    }
+
+    public WorkspacePublisher workspacePublisher() {
+        return workspacePublisher;
+    }
+
+    public void setCustomModrinthClient(ModrinthApiClient client) {
+        this.customModrinthClient = client;
+    }
+
+    public URI effectivePublicBaseUrl() {
+        return runtimePublicBaseUrl != null ? runtimePublicBaseUrl : config.publicBaseUrl();
+    }
+
+    public TrustedKeyRing activeKeyARing() {
+        return keyARing;
     }
 
     /**
@@ -219,6 +258,14 @@ public final class HandshakeServer implements AutoCloseable {
         AdminHttpHandler adminHandler = null;
         if (config.adminUiEnabled()) {
             try {
+                WorkbenchApiHandler workbenchApiHandler = new WorkbenchApiHandler(
+                        workspaceStore,
+                        workspacePublisher,
+                        mrpackExporter,
+                        new WorkbenchBridge(),
+                        adminAuditLogger,
+                        customModrinthClient
+                );
                 adminHandler = new AdminHttpHandler(
                         new AdminOpsBridge(),
                         adminIpResolver,
@@ -226,7 +273,8 @@ public final class HandshakeServer implements AutoCloseable {
                         adminContentStore,
                         clock,
                         config.isStandalone() ? List.of() : config.adminAllowedHosts(),
-                        config.isStandalone()
+                        config.isStandalone(),
+                        workbenchApiHandler
                 );
                 adminServer = HttpServer.create(
                         new InetSocketAddress(config.adminBindHost(), config.adminBindPort()),
@@ -359,8 +407,9 @@ public final class HandshakeServer implements AutoCloseable {
             upstreamPoller.stop();
             upstreamPoller = null;
         }
-        // 4. Lock & clear any in-memory standalone Key A handle
+        // 4. Lock & clear any in-memory standalone Key A handle & stop publisher worker
         lockStandaloneKeyA();
+        workspacePublisher.close();
         // 5. Flush persisted state to disk
         flushStateOnShutdown();
         // 6. Release exclusive data_dir lock (§5.1(5))
@@ -403,14 +452,57 @@ public final class HandshakeServer implements AutoCloseable {
                             + "(passcodes must never be transmitted over cleartext HTTP); disable download auth or terminate HTTPS"
             );
         }
-        if (config.isStandalone() && config.keyAStorePath() != null
-                && Files.exists(config.keyAStorePath(), LinkOption.NOFOLLOW_LINKS)) {
-            EncryptedKeyStore.KeyStoreMetadata meta = EncryptedKeyStore.loadMetadata(config.keyAStorePath());
-            if (Ed25519Keys.samePublicKey(meta.publicKey(), keyB.getPublic())) {
-                throw new IllegalStateException(
-                        "Security violation: standalone Key A keystore public key collides with Key B (FR-3.13)"
-                );
+        if (config.isStandalone()) {
+            Path effectiveKeyAStore = effectiveStandaloneKeyAStorePath();
+            if (effectiveKeyAStore != null && Files.exists(effectiveKeyAStore, LinkOption.NOFOLLOW_LINKS)) {
+                EncryptedKeyStore.KeyStoreMetadata meta = EncryptedKeyStore.loadMetadata(effectiveKeyAStore);
+                if (Ed25519Keys.samePublicKey(meta.publicKey(), keyB.getPublic())) {
+                    throw new IllegalStateException(
+                            "Security violation: standalone Key A keystore public key collides with Key B (FR-3.13)"
+                    );
+                }
+                this.standaloneKeyAMetadata = meta;
+                mergeTrustedKeyALocked(meta.toTrustedKey());
             }
+            if (this.runtimePublicBaseUrl == null && workspaceStore.exists()) {
+                try {
+                    WorkspaceModels.WorkspaceState ws = workspaceStore.load();
+                    if (ws.setup().publicBaseUrl() != null && !ws.setup().publicBaseUrl().isBlank()) {
+                        URI restored = HostPolicy.validateUrlStructure(ws.setup().publicBaseUrl().trim());
+                        this.runtimePublicBaseUrl = restored;
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                    // Best-effort cold-start recovery; invalid workspace URL does not prevent server startup
+                }
+            }
+        }
+    }
+
+    private Path effectiveStandaloneKeyAStorePath() {
+        if (!config.isStandalone()) {
+            return null;
+        }
+        return config.keyAStorePath() != null
+                ? config.keyAStorePath()
+                : config.dataDir().resolve(DEFAULT_KEY_A_STORE_FILENAME);
+    }
+
+    private void mergeTrustedKeyALocked(TrustedKey candidate) {
+        if (candidate == null) {
+            return;
+        }
+        List<TrustedKey> merged = new ArrayList<>();
+        boolean exists = false;
+        for (TrustedKey existing : this.keyARing.keys()) {
+            if (existing.keyId().equals(candidate.keyId())
+                    || Ed25519Keys.samePublicKey(existing.publicKey(), candidate.publicKey())) {
+                exists = true;
+            }
+            merged.add(existing);
+        }
+        if (!exists) {
+            merged.add(candidate);
+            this.keyARing = new TrustedKeyRing(merged);
         }
     }
 
@@ -423,9 +515,9 @@ public final class HandshakeServer implements AutoCloseable {
         if (!config.isStandalone()) {
             throw new IllegalStateException("Key A keystore operations are strictly forbidden in production mode");
         }
-        Path storePath = config.keyAStorePath();
-        if (storePath == null) {
-            throw new IllegalStateException("No key_a_store_path is configured in standalone server config");
+        Path storePath = effectiveStandaloneKeyAStorePath();
+        if (storePath == null || !Files.exists(storePath, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IllegalStateException("No key_a_store_path is configured or initialized in standalone server config");
         }
         EncryptedKeyStore.KeyStoreMetadata meta = EncryptedKeyStore.loadMetadata(storePath);
         EncryptedKeyStore.UnlockedKeyHandle handle = EncryptedKeyStore.unlock(storePath, password);
@@ -439,6 +531,44 @@ public final class HandshakeServer implements AutoCloseable {
                 this.standaloneKeyAHandle.close();
             }
             this.standaloneKeyAHandle = handle;
+            this.standaloneKeyAMetadata = meta;
+            mergeTrustedKeyALocked(meta.toTrustedKey());
+        }
+        return meta;
+    }
+
+    /**
+     * Initializes (if not yet present) or unlocks the encrypted standalone Key A keystore.
+     * Strictly permitted ONLY in {@link ServerMode#STANDALONE}.
+     */
+    public EncryptedKeyStore.KeyStoreMetadata initializeOrUnlockStandaloneKeyA(String keyId, char[] password)
+            throws IOException, EncryptedKeyStore.KeyStoreUnlockException {
+        if (!config.isStandalone()) {
+            throw new IllegalStateException("Key A keystore operations are strictly forbidden in production mode");
+        }
+        Path storePath = effectiveStandaloneKeyAStorePath();
+        if (storePath == null) {
+            throw new IllegalStateException("Standalone Key A store path is unavailable");
+        }
+        EncryptedKeyStore.KeyStoreMetadata meta;
+        if (!Files.exists(storePath, LinkOption.NOFOLLOW_LINKS)) {
+            meta = EncryptedKeyStore.generateAndSave(storePath, keyId, password);
+        } else {
+            meta = EncryptedKeyStore.loadMetadata(storePath);
+        }
+        EncryptedKeyStore.UnlockedKeyHandle handle = EncryptedKeyStore.unlock(storePath, password);
+        synchronized (stateLock) {
+            ensureInitializedForRead();
+            if (Ed25519Keys.samePublicKey(handle.publicKey(), keyB.getPublic())) {
+                handle.close();
+                throw new IllegalStateException("Standalone Key A must not equal Key B (FR-3.13)");
+            }
+            if (this.standaloneKeyAHandle != null) {
+                this.standaloneKeyAHandle.close();
+            }
+            this.standaloneKeyAHandle = handle;
+            this.standaloneKeyAMetadata = meta;
+            mergeTrustedKeyALocked(meta.toTrustedKey());
         }
         return meta;
     }
@@ -1270,11 +1400,19 @@ public final class HandshakeServer implements AutoCloseable {
         obj.put("published", snap.publishedRaw() != null ? new JsonValue.JsonString(snap.publishedRaw()) : JsonValue.JsonNull.INSTANCE);
         obj.put("maintenance", snap.maintenance().toJson());
         obj.put("static_pack_enabled", new JsonValue.JsonBoolean(staticPackHandler != null));
-        config.effectivePackBaseUrl().ifPresent(uri ->
-                obj.put("pack_base_url", new JsonValue.JsonString(uri.toASCIIString())));
-        if (!config.trustedKeys().isEmpty()) {
-            config.effectiveBootstrapUri(config.trustedKeys().get(0).publicKey()).ifPresent(uri ->
-                    obj.put("bootstrap_uri", new JsonValue.JsonString(uri)));
+        URI effBase = effectivePublicBaseUrl();
+        if (effBase != null) {
+            String baseStr = effBase.toASCIIString();
+            while (baseStr.endsWith("/") && baseStr.length() > "http://a".length()) {
+                baseStr = baseStr.substring(0, baseStr.length() - 1);
+            }
+            obj.put("pack_base_url", new JsonValue.JsonString(baseStr + "/pack"));
+            TrustedKey activeA = activeKeyAPublicKeyInternal();
+            if (activeA != null) {
+                obj.put("bootstrap_uri", new JsonValue.JsonString(
+                        WorkspacePublisher.buildBootstrapUri(effBase, activeA.publicKey())
+                ));
+            }
         }
 
         byte[] bytes = JsonWriter.writeCompact(new JsonValue.JsonObject(obj)).getBytes(StandardCharsets.UTF_8);
@@ -1459,6 +1597,110 @@ public final class HandshakeServer implements AutoCloseable {
         @Override
         public boolean unblockPlayerIp(String ip) {
             return rateLimiter.unblockIp(ip);
+        }
+    }
+
+    private TrustedKey activeKeyAPublicKeyInternal() {
+        synchronized (stateLock) {
+            if (standaloneKeyAHandle != null && standaloneKeyAHandle.isUnlocked()) {
+                return standaloneKeyAHandle.toTrustedKey();
+            }
+            if (standaloneKeyAMetadata != null) {
+                return standaloneKeyAMetadata.toTrustedKey();
+            }
+        }
+        return config.trustedKeys().isEmpty() ? null : config.trustedKeys().get(0);
+    }
+
+    private final class WorkbenchBridge implements
+            WorkspacePublisher.PublishRuntime,
+            WorkbenchApiHandler.WorkbenchRuntimeBridge {
+        @Override
+        public ServerMode mode() {
+            return config.mode();
+        }
+
+        @Override
+        public Path dataDir() {
+            return config.dataDir();
+        }
+
+        @Override
+        public Path staticPackDir() {
+            return config.staticPackDir();
+        }
+
+        @Override
+        public Path effectiveKeyAStorePath() {
+            return effectiveStandaloneKeyAStorePath();
+        }
+
+        @Override
+        public Path configuredUpdaterModJarPath() {
+            return config.updaterModJarPath();
+        }
+
+        @Override
+        public URI effectivePublicBaseUrl(WorkspaceModels.WorkspaceState workspace) {
+            URI current = HandshakeServer.this.effectivePublicBaseUrl();
+            if (current != null) {
+                return current;
+            }
+            if (workspace != null && workspace.setup().publicBaseUrl() != null
+                    && !workspace.setup().publicBaseUrl().isBlank()) {
+                return HostPolicy.validateUrlStructure(workspace.setup().publicBaseUrl().trim());
+            }
+            return null;
+        }
+
+        @Override
+        public void updateRuntimePublicBaseUrl(URI nextPublicBaseUrl) {
+            HandshakeServer.this.runtimePublicBaseUrl = nextPublicBaseUrl;
+        }
+
+        @Override
+        public Optional<String> currentPublishedVersion() {
+            synchronized (stateLock) {
+                return currentState.hasPublishedRelease()
+                        ? Optional.of(currentState.version())
+                        : Optional.empty();
+            }
+        }
+
+        @Override
+        public boolean isStandaloneKeyAUnlocked() {
+            return HandshakeServer.this.isStandaloneKeyAUnlocked();
+        }
+
+        @Override
+        public TrustedKey activeKeyAPublicKey() {
+            return activeKeyAPublicKeyInternal();
+        }
+
+        @Override
+        public PublicKey keyBPublicKey() {
+            return HandshakeServer.this.keyBPublicKey();
+        }
+
+        @Override
+        public EncryptedKeyStore.KeyStoreMetadata initializeOrUnlockStandaloneKeyA(String keyId, char[] password)
+                throws IOException, EncryptedKeyStore.KeyStoreUnlockException {
+            return HandshakeServer.this.initializeOrUnlockStandaloneKeyA(keyId, password);
+        }
+
+        @Override
+        public void lockStandaloneKeyA() {
+            HandshakeServer.this.lockStandaloneKeyA();
+        }
+
+        @Override
+        public String signWithStandaloneKeyABase64(byte[] rawBytes) {
+            return HandshakeServer.this.signWithStandaloneKeyABase64(rawBytes);
+        }
+
+        @Override
+        public void publishToHandshakeServer(byte[] rawReleaseBytes, String keyASigBase64) throws IOException {
+            HandshakeServer.this.publishRelease(rawReleaseBytes, keyASigBase64);
         }
     }
 

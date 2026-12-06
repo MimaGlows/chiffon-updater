@@ -527,26 +527,11 @@ public final class PackPreFlightChecker {
     }
 
     public static String contentAddressedPath(String sourceRelativePath, String sha256Hex) {
-        int lastSlash = sourceRelativePath.lastIndexOf('/');
-        String originalName = lastSlash >= 0 ? sourceRelativePath.substring(lastSlash + 1) : sourceRelativePath;
-        return "files/" + sha256Hex.substring(0, 16) + "/" + originalName;
+        return dev.chiffonupdater.core.packwiz.PackArtifactPaths.contentAddressedPath(sourceRelativePath, sha256Hex);
     }
 
     public static String versionedMetafilePath(String sourceRelativePath, String sha256Hex) {
-        String hash8 = sha256Hex.substring(0, 8);
-        String suffix = ".pw.toml";
-        if (sourceRelativePath.toLowerCase(Locale.ROOT).endsWith(suffix)) {
-            String stem = sourceRelativePath.substring(0, sourceRelativePath.length() - suffix.length());
-            if (stem.endsWith("-" + hash8)) {
-                return sourceRelativePath;
-            }
-            return stem + "-" + hash8 + suffix;
-        }
-        int dot = sourceRelativePath.lastIndexOf('.');
-        if (dot > sourceRelativePath.lastIndexOf('/')) {
-            return sourceRelativePath.substring(0, dot) + "-" + hash8 + sourceRelativePath.substring(dot);
-        }
-        return sourceRelativePath + "-" + hash8;
+        return dev.chiffonupdater.core.packwiz.PackArtifactPaths.versionedMetafilePath(sourceRelativePath, sha256Hex);
     }
 
     private static String mapServerModsTarget(String sourceRel, String defaultTarget, String serverModsPrefix) {

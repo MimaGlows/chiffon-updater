@@ -91,6 +91,46 @@ public final class UpdaterConfigWriter {
             root.put("verify_required", new JsonValue.JsonBoolean(verify.verifyRequired()));
         }
 
+        BrandingConfig branding = config.branding();
+        if (branding != null && (branding.icon().isPresent() || branding.logo().isPresent())) {
+            Map<String, JsonValue> bObj = new LinkedHashMap<>();
+            branding.icon().ifPresent(v -> bObj.put("icon", new JsonValue.JsonString(v)));
+            branding.logo().ifPresent(v -> bObj.put("logo", new JsonValue.JsonString(v)));
+            root.put("branding", new JsonValue.JsonObject(bObj));
+        }
+
+        BackgroundConfig bg = config.background();
+        if (bg != null && (bg.primary().isPresent() || bg.fallback().isPresent())) {
+            Map<String, JsonValue> bgObj = new LinkedHashMap<>();
+            bg.primary().ifPresent(p -> {
+                Map<String, JsonValue> pObj = new LinkedHashMap<>();
+                pObj.put("type", new JsonValue.JsonString(p.type()));
+                pObj.put("mode", new JsonValue.JsonString(p.mode().jsonValue()));
+                if (p.entry() != null && !p.entry().isBlank()) {
+                    pObj.put("entry", new JsonValue.JsonString(p.entry()));
+                }
+                if (p.remoteUrl() != null) {
+                    pObj.put("remote_url", new JsonValue.JsonString(p.remoteUrl().toASCIIString()));
+                }
+                pObj.put("muted", new JsonValue.JsonBoolean(p.muted()));
+                pObj.put("fps_limit", JsonValue.JsonNumber.of(p.fpsLimit()));
+                bgObj.put("primary", new JsonValue.JsonObject(pObj));
+            });
+            bg.fallback().ifPresent(f -> {
+                Map<String, JsonValue> fObj = new LinkedHashMap<>();
+                fObj.put("type", new JsonValue.JsonString(f.type()));
+                List<JsonValue> imgArr = new ArrayList<>(f.images().size());
+                for (String img : f.images()) {
+                    imgArr.add(new JsonValue.JsonString(img));
+                }
+                fObj.put("images", new JsonValue.JsonArray(imgArr));
+                fObj.put("interval_seconds", JsonValue.JsonNumber.of(f.intervalSeconds()));
+                fObj.put("fade_ms", JsonValue.JsonNumber.of(f.fadeMs()));
+                bgObj.put("fallback", new JsonValue.JsonObject(fObj));
+            });
+            root.put("background", new JsonValue.JsonObject(bgObj));
+        }
+
         return new JsonValue.JsonObject(root);
     }
 

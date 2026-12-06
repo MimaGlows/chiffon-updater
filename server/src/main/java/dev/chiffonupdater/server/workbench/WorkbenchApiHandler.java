@@ -1,0 +1,1609 @@
+package dev.chiffonupdater.server.workbench;
+
+import com.sun.net.httpserver.HttpExchange;
+import dev.chiffonupdater.core.crypto.Ed25519Keys;
+import dev.chiffonupdater.core.crypto.EncryptedKeyStore;
+import dev.chiffonupdater.core.crypto.TrustedKey;
+import dev.chiffonupdater.core.download.AtomicFileOps;
+import dev.chiffonupdater.core.json.JsonParseException;
+import dev.chiffonupdater.core.json.JsonValue;
+import dev.chiffonupdater.core.json.JsonWriter;
+import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.manifest.ApplyMode;
+import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
+import dev.chiffonupdater.core.modrinth.ModrinthApiException;
+import dev.chiffonupdater.core.modrinth.ModrinthClientConfig;
+import dev.chiffonupdater.core.modrinth.ModrinthModels;
+import dev.chiffonupdater.core.packwiz.ModSide;
+import dev.chiffonupdater.core.security.HostPolicy;
+import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.server.ServerMode;
+import dev.chiffonupdater.server.admin.AdminAuditLogger;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.security.PublicKey;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Isolated {@code /api/workbench/*} REST API handler mounted exclusively behind {@code AdminHttpHandler}
+ * security gates (loopback peer check in standalone mode, Host anti-DNS-rebinding, CSRF, and admin auth).
+ *
+ * <p>All file uploads stream directly to bounded temporary files on disk (never buffering large archives
+ * into heap {@code byte[]}) with per-endpoint size caps.
+ */
+public final class WorkbenchApiHandler {
+    private static final int MAX_JSON_BODY_BYTES = 512 * 1024;
+    private static final long MAX_JSON_LOGO_BASE64_BODY_BYTES = 6L * 1024 * 1024;
+
+    public interface WorkbenchRuntimeBridge {
+        ServerMode mode();
+
+        Path dataDir();
+
+        Path staticPackDir();
+
+        Path effectiveKeyAStorePath();
+
+        Path configuredUpdaterModJarPath();
+
+        URI effectivePublicBaseUrl(WorkspaceModels.WorkspaceState workspace);
+
+        void updateRuntimePublicBaseUrl(URI nextPublicBaseUrl);
+
+        Optional<String> currentPublishedVersion();
+
+        boolean isStandaloneKeyAUnlocked();
+
+        TrustedKey activeKeyAPublicKey();
+
+        PublicKey keyBPublicKey();
+
+        EncryptedKeyStore.KeyStoreMetadata initializeOrUnlockStandaloneKeyA(String keyId, char[] password)
+                throws IOException, EncryptedKeyStore.KeyStoreUnlockException;
+
+        void lockStandaloneKeyA();
+    }
+
+    private final WorkspaceStore store;
+    private final WorkspacePublisher publisher;
+    private final MrpackBootstrapExporter mrpackExporter;
+    private final WorkbenchRuntimeBridge runtime;
+    private final AdminAuditLogger auditLogger;
+    private final ModrinthApiClient customModrinthClient;
+
+    public WorkbenchApiHandler(
+            WorkspaceStore store,
+            WorkspacePublisher publisher,
+            MrpackBootstrapExporter mrpackExporter,
+            WorkbenchRuntimeBridge runtime,
+            AdminAuditLogger auditLogger
+    ) {
+        this(store, publisher, mrpackExporter, runtime, auditLogger, null);
+    }
+
+    public WorkbenchApiHandler(
+            WorkspaceStore store,
+            WorkspacePublisher publisher,
+            MrpackBootstrapExporter mrpackExporter,
+            WorkbenchRuntimeBridge runtime,
+            AdminAuditLogger auditLogger,
+            ModrinthApiClient customModrinthClient
+    ) {
+        this.store = Objects.requireNonNull(store, "store");
+        this.publisher = Objects.requireNonNull(publisher, "publisher");
+        this.mrpackExporter = Objects.requireNonNull(mrpackExporter, "mrpackExporter");
+        this.runtime = Objects.requireNonNull(runtime, "runtime");
+        this.auditLogger = Objects.requireNonNull(auditLogger, "auditLogger");
+        this.customModrinthClient = customModrinthClient;
+    }
+
+    public void handle(HttpExchange exchange, String path, String method, String clientIp) throws IOException {
+        try {
+            if ("/api/workbench/setup".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetSetup(exchange);
+                } else if ("POST".equalsIgnoreCase(method)) {
+                    handlePostSetup(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET, POST");
+                }
+                return;
+            }
+            if ("/api/workbench/setup/updater-mod".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleUploadUpdaterMod(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/scan/preview".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleScanPreview(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/scan/commit".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleScanCommit(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/mods".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleListMods(exchange);
+                } else if ("POST".equalsIgnoreCase(method)) {
+                    handleAddMod(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET, POST");
+                }
+                return;
+            }
+            if (path.startsWith("/api/workbench/mods/")) {
+                String tail = path.substring("/api/workbench/mods/".length());
+                if (tail.endsWith("/configs")) {
+                    String modId = decodeSegment(tail.substring(0, tail.length() - "/configs".length()));
+                    if ("GET".equalsIgnoreCase(method)) {
+                        handleGetModConfigs(exchange, modId);
+                    } else if ("PUT".equalsIgnoreCase(method)) {
+                        handlePutModConfigs(exchange, modId, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "GET, PUT");
+                    }
+                    return;
+                }
+                if (!tail.contains("/")) {
+                    String modId = decodeSegment(tail);
+                    if ("DELETE".equalsIgnoreCase(method)) {
+                        handleDeleteMod(exchange, modId, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "DELETE");
+                    }
+                    return;
+                }
+            }
+            if ("/api/workbench/modrinth/search".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleModrinthSearch(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if (path.startsWith("/api/workbench/modrinth/projects/") && path.endsWith("/versions")) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    String projectId = decodeSegment(path.substring(
+                            "/api/workbench/modrinth/projects/".length(),
+                            path.length() - "/versions".length()
+                    ));
+                    handleModrinthProjectVersions(exchange, projectId);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if ("/api/workbench/modrinth/install".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleModrinthInstall(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/optional-groups".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleListOptionalGroups(exchange);
+                } else if ("POST".equalsIgnoreCase(method)) {
+                    handleCreateOptionalGroup(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET, POST");
+                }
+                return;
+            }
+            if (path.startsWith("/api/workbench/optional-groups/")) {
+                String tail = path.substring("/api/workbench/optional-groups/".length());
+                String[] parts = tail.split("/", -1);
+                if (parts.length == 1 && !parts[0].isBlank()) {
+                    String groupId = decodeSegment(parts[0]);
+                    if ("PUT".equalsIgnoreCase(method)) {
+                        handleUpdateOptionalGroup(exchange, groupId, clientIp);
+                    } else if ("DELETE".equalsIgnoreCase(method)) {
+                        handleDeleteOptionalGroup(exchange, groupId, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "PUT, DELETE");
+                    }
+                    return;
+                }
+                if (parts.length == 2 && "items".equals(parts[1])) {
+                    String groupId = decodeSegment(parts[0]);
+                    if ("POST".equalsIgnoreCase(method)) {
+                        handleAddOptionalGroupItem(exchange, groupId, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "POST");
+                    }
+                    return;
+                }
+                if (parts.length == 3 && "items".equals(parts[1]) && !parts[2].isBlank()) {
+                    String groupId = decodeSegment(parts[0]);
+                    String itemId = decodeSegment(parts[2]);
+                    if ("DELETE".equalsIgnoreCase(method)) {
+                        handleDeleteOptionalGroupItem(exchange, groupId, itemId, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "DELETE");
+                    }
+                    return;
+                }
+            }
+            if ("/api/workbench/configs".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetConfigs(exchange);
+                } else if ("PUT".equalsIgnoreCase(method)) {
+                    handlePutConfigs(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET, PUT");
+                }
+                return;
+            }
+            if ("/api/workbench/ignores".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetIgnores(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if ("/api/workbench/ignores/unignore".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleUnignore(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/ignores/restore".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleRestoreIgnore(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/ignores/custom".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleAddCustomIgnore(exchange, clientIp);
+                } else if ("DELETE".equalsIgnoreCase(method)) {
+                    handleDeleteCustomIgnore(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST, DELETE");
+                }
+                return;
+            }
+            if ("/api/workbench/branding".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetBranding(exchange);
+                } else if ("PUT".equalsIgnoreCase(method)) {
+                    handlePutBranding(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET, PUT");
+                }
+                return;
+            }
+            if ("/api/workbench/branding/logo".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleUploadBrandingLogo(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/publish".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleStartPublish(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if (path.startsWith("/api/workbench/publish/")) {
+                String jobId = decodeSegment(path.substring("/api/workbench/publish/".length()));
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetPublishJob(exchange, jobId);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if ("/api/workbench/export/mrpack".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleExportMrpack(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if ("/api/workbench/deploy-kit/preview".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleDeployKitPreview(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+
+            sendError(exchange, 404, "not_found", "Workbench route not found: " + path);
+        } catch (ApiErrorException apiEx) {
+            sendError(exchange, apiEx.status, apiEx.code, apiEx.getMessage());
+        } catch (WorkspaceIgnoreRules.ForbiddenUnignoreException fue) {
+            sendError(exchange, 403, "sensitive_file_forbidden", fue.getMessage());
+        } catch (WorkspacePublisher.PublishConflictException pce) {
+            sendError(exchange, 409, "publish_in_progress", pce.getMessage());
+        } catch (ModrinthApiException mre) {
+            int st = mre.errorCode() == ModrinthApiException.ErrorCode.RATE_LIMITED ? 429 : 502;
+            sendError(exchange, st, "modrinth_" + mre.errorCode().name().toLowerCase(Locale.ROOT), mre.getMessage());
+        } catch (SecurityPolicyException | SecurityException se) {
+            sendError(exchange, 403, "security_violation", se.getMessage() != null ? se.getMessage() : "Security violation");
+        } catch (IllegalArgumentException iae) {
+            sendError(exchange, 400, "bad_request", iae.getMessage() != null ? iae.getMessage() : "Bad request");
+        } catch (IllegalStateException ise) {
+            sendError(exchange, 409, "invalid_state", ise.getMessage() != null ? ise.getMessage() : "Invalid state");
+        }
+    }
+
+    // ==================== 1. Setup & Bootstrap Wizard ====================
+
+    private void handleGetSetup(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        sendJson(exchange, 200, buildSetupResponse(ws));
+    }
+
+    private void handlePostSetup(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String action = optStr(root, "action", null);
+
+        if ("lock".equalsIgnoreCase(action)) {
+            if (runtime.mode() != ServerMode.STANDALONE) {
+                throw new ApiErrorException(403, "key_a_forbidden_in_production",
+                        "Key A keystore operations are strictly forbidden in production mode");
+            }
+            runtime.lockStandaloneKeyA();
+            auditLogger.record(clientIp, "WORKBENCH_KEY_A_LOCK", "SUCCESS", "");
+            sendJson(exchange, 200, buildSetupResponse(store.load()));
+            return;
+        }
+
+        String password = optStrRaw(root, "publishing_password");
+        if (password == null) {
+            password = optStrRaw(root, "password");
+        }
+        if (password != null) {
+            if (runtime.mode() != ServerMode.STANDALONE) {
+                throw new ApiErrorException(403, "key_a_forbidden_in_production",
+                        "Key A keystore initialization or unlocking is strictly forbidden in production mode");
+            }
+            if (password.length() < EncryptedKeyStore.MIN_PASSWORD_LENGTH) {
+                throw new ApiErrorException(400, "weak_password",
+                        "Publishing password must be at least " + EncryptedKeyStore.MIN_PASSWORD_LENGTH + " characters");
+            }
+            String keyId = optStr(root, "key_id", "standalone-1");
+            char[] pwChars = password.toCharArray();
+            try {
+                EncryptedKeyStore.KeyStoreMetadata meta = runtime.initializeOrUnlockStandaloneKeyA(keyId, pwChars);
+                auditLogger.record(clientIp, "WORKBENCH_KEY_A_UNLOCK", "SUCCESS",
+                        "key_id=" + meta.keyId() + " fp16=" + meta.shortFingerprint());
+            } catch (EncryptedKeyStore.KeyStoreUnlockException ue) {
+                auditLogger.record(clientIp, "WORKBENCH_KEY_A_UNLOCK", "FAILED", "bad_password");
+                throw new ApiErrorException(401, "invalid_publishing_password", ue.getMessage());
+            } finally {
+                java.util.Arrays.fill(pwChars, '\0');
+            }
+        }
+
+        String rawPublicUrl = optStr(root, "public_base_url", null);
+        URI validatedPublicUrl = null;
+        if (rawPublicUrl != null) {
+            String trimmed = rawPublicUrl.trim();
+            while (trimmed.endsWith("/") && trimmed.length() > "http://a".length()) {
+                trimmed = trimmed.substring(0, trimmed.length() - 1);
+            }
+            validatedPublicUrl = HostPolicy.validateUrlStructure(trimmed);
+            if (validatedPublicUrl.getRawQuery() != null || validatedPublicUrl.getRawFragment() != null) {
+                throw new IllegalArgumentException("public_base_url must not contain query or fragment");
+            }
+            runtime.updateRuntimePublicBaseUrl(validatedPublicUrl);
+        }
+
+        String rawMirror = root.get("modrinth_mirror_host") instanceof JsonValue.JsonNull
+                ? ""
+                : optStr(root, "modrinth_mirror_host", null);
+        if (rawMirror != null && !rawMirror.isBlank()) {
+            // Validate mirror host via ModrinthClientConfig
+            ModrinthClientConfig.withMirror(rawMirror, true);
+        }
+
+        String rawUpdaterJarPath = optStr(root, "updater_mod_jar_path", null);
+        if (rawUpdaterJarPath != null) {
+            Path jarPath = Path.of(rawUpdaterJarPath.trim()).toAbsolutePath().normalize();
+            store.storeUpdaterModJarFromFile(jarPath, jarPath.getFileName().toString());
+        }
+
+        final URI finalPublicUrl = validatedPublicUrl;
+        final boolean hasAllowOffline = root.get("allow_offline_fallback") instanceof JsonValue.JsonBoolean;
+        final boolean allowOfflineVal = optBool(root, "allow_offline_fallback", true);
+        final boolean hasRewriteDl = root.get("modrinth_rewrite_downloads") instanceof JsonValue.JsonBoolean;
+        final boolean rewriteDlVal = optBool(root, "modrinth_rewrite_downloads", false);
+
+        WorkspaceModels.WorkspaceState updated = store.update(ws -> {
+            WorkspaceModels.WorkspaceSetup cur = ws.setup();
+            String nextPublic = finalPublicUrl != null ? finalPublicUrl.toASCIIString() : cur.publicBaseUrl();
+            boolean nextOffline = hasAllowOffline ? allowOfflineVal : cur.allowOfflineFallback();
+            String nextMirror = rawMirror == null ? cur.modrinthMirrorHost() : (rawMirror.isBlank() ? null : rawMirror.trim());
+            boolean nextRewrite = hasRewriteDl ? rewriteDlVal : cur.modrinthRewriteDownloads();
+            return new WorkspaceModels.WorkspaceState(
+                    ws.schemaVersion(), ws.updatedAt(),
+                    new WorkspaceModels.WorkspaceSetup(nextPublic, nextOffline, nextMirror, nextRewrite, cur.updaterModAssetRelPath()),
+                    ws.pack(), ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
+                    ws.denseDirectories(), ws.ignores(), ws.branding()
+            );
+        });
+
+        auditLogger.record(clientIp, "WORKBENCH_SETUP_UPDATE", "SUCCESS", "mode=" + runtime.mode().jsonValue());
+        sendJson(exchange, 200, buildSetupResponse(updated));
+    }
+
+    private void handleUploadUpdaterMod(HttpExchange exchange, String clientIp) throws IOException {
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String filename = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Filename")),
+                query.get("filename")
+        );
+        if (filename == null) {
+            filename = "chiffon-updater.jar";
+        }
+        Path tmp = streamBodyToTempFile(exchange, store.stagingDir(), WorkspaceStore.MAX_UPDATER_MOD_UPLOAD_BYTES, "32 MB");
+        try {
+            String assetRel = store.storeUpdaterModJarFromFile(tmp, filename);
+            auditLogger.record(clientIp, "WORKBENCH_UPDATER_MOD_UPLOAD", "SUCCESS", "asset=" + assetRel);
+            Map<String, JsonValue> resp = new LinkedHashMap<>();
+            resp.put("status", new JsonValue.JsonString("uploaded"));
+            resp.put("updater_mod_asset_rel_path", new JsonValue.JsonString(assetRel));
+            sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+        } finally {
+            AtomicFileOps.deleteQuietly(tmp);
+        }
+    }
+
+    private JsonValue.JsonObject buildSetupResponse(WorkspaceModels.WorkspaceState ws) {
+        URI effectivePublic = runtime.effectivePublicBaseUrl(ws);
+        TrustedKey keyA = runtime.activeKeyAPublicKey();
+        Path keyAStore = runtime.effectiveKeyAStorePath();
+        boolean keyAFileExists = keyAStore != null && Files.isRegularFile(keyAStore, LinkOption.NOFOLLOW_LINKS);
+
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("mode", new JsonValue.JsonString(runtime.mode().jsonValue()));
+        resp.put("key_a_store_exists", new JsonValue.JsonBoolean(keyAFileExists));
+        resp.put("key_a_unlocked", new JsonValue.JsonBoolean(runtime.isStandaloneKeyAUnlocked()));
+        if (keyA != null) {
+            resp.put("key_a_key_id", new JsonValue.JsonString(keyA.keyId()));
+            resp.put("key_a_fingerprint_16", new JsonValue.JsonString(keyA.shortFingerprint()));
+            resp.put("key_a_fingerprint_64", new JsonValue.JsonString(Ed25519Keys.fingerprint(keyA.publicKey())));
+        } else {
+            resp.put("key_a_key_id", JsonValue.JsonNull.INSTANCE);
+            resp.put("key_a_fingerprint_16", JsonValue.JsonNull.INSTANCE);
+            resp.put("key_a_fingerprint_64", JsonValue.JsonNull.INSTANCE);
+        }
+        resp.put("public_base_url", WorkspaceModels.strOrNull(effectivePublic != null ? effectivePublic.toASCIIString() : null));
+        resp.put("pack_base_url", WorkspaceModels.strOrNull(effectivePublic != null ? (effectivePublic.toASCIIString() + "/pack") : null));
+        String bootstrapUri = (effectivePublic != null && keyA != null)
+                ? WorkspacePublisher.buildBootstrapUri(effectivePublic, keyA.publicKey())
+                : null;
+        resp.put("bootstrap_uri", WorkspaceModels.strOrNull(bootstrapUri));
+        resp.put("allow_offline_fallback", new JsonValue.JsonBoolean(ws.setup().allowOfflineFallback()));
+        resp.put("modrinth_mirror_host", WorkspaceModels.strOrNull(ws.setup().modrinthMirrorHost()));
+        resp.put("modrinth_rewrite_downloads", new JsonValue.JsonBoolean(ws.setup().modrinthRewriteDownloads()));
+        boolean hasUpdaterJar = (ws.setup().updaterModAssetRelPath() != null)
+                || (runtime.configuredUpdaterModJarPath() != null && Files.isRegularFile(runtime.configuredUpdaterModJarPath()));
+        resp.put("updater_mod_jar_configured", new JsonValue.JsonBoolean(hasUpdaterJar));
+        resp.put("static_pack_dir_configured", new JsonValue.JsonBoolean(runtime.staticPackDir() != null));
+        resp.put("workspace_initialized", new JsonValue.JsonBoolean(store.exists()));
+        resp.put("current_published_version", WorkspaceModels.strOrNull(runtime.currentPublishedVersion().orElse(null)));
+        return new JsonValue.JsonObject(resp);
+    }
+
+    // ==================== 2. Local Instance Scan & Commit ====================
+
+    private void handleScanPreview(HttpExchange exchange) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String dirRaw = reqStr(root, "instance_dir");
+        List<String> extraDirs = WorkspaceModels.readStringList(root.get("extra_dirs"));
+        boolean useModrinth = optBool(root, "use_modrinth_lookup", true);
+        WorkspaceModels.WorkspaceState ws = store.load();
+        LocalInstanceScanner scanner = new LocalInstanceScanner(useModrinth ? resolveModrinthClient(ws) : null);
+        LocalInstanceScanner.ScanPreviewReport report = scanner.preview(
+                Path.of(dirRaw), extraDirs, useModrinth, ws.ignores()
+        );
+        sendJson(exchange, 200, report.toJson());
+    }
+
+    private void handleScanCommit(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String dirRaw = reqStr(root, "instance_dir");
+        Set<String> selMods = readOptionalStringSet(root.get("selected_mod_paths"));
+        Set<String> selCfgs = readOptionalStringSet(root.get("selected_config_paths"));
+        Set<String> selRps = readOptionalStringSet(root.get("selected_resourcepacks"));
+        Set<String> selSps = readOptionalStringSet(root.get("selected_shaderpacks"));
+        List<String> extraDirs = WorkspaceModels.readStringList(root.get("extra_dirs"));
+        boolean useModrinth = optBool(root, "use_modrinth_lookup", true);
+
+        Map<String, Boolean> denseModes = new LinkedHashMap<>();
+        if (root.get("dense_dir_modes") instanceof JsonValue.JsonObject dmObj) {
+            for (Map.Entry<String, JsonValue> e : dmObj.members().entrySet()) {
+                if (e.getValue() instanceof JsonValue.JsonBoolean b) {
+                    denseModes.put(e.getKey(), b.value());
+                } else if (e.getValue() instanceof JsonValue.JsonString s) {
+                    denseModes.put(e.getKey(), "ARCHIVE".equalsIgnoreCase(s.value().trim()));
+                }
+            }
+        }
+
+        WorkspaceModels.WorkspaceState ws = store.load();
+        LocalInstanceScanner scanner = new LocalInstanceScanner(useModrinth ? resolveModrinthClient(ws) : null);
+        WorkspaceModels.WorkspaceState committed = scanner.commitScan(
+                store,
+                new LocalInstanceScanner.CommitSelection(
+                        Path.of(dirRaw), selMods, selCfgs, selRps, selSps, denseModes, extraDirs, useModrinth
+                )
+        );
+        auditLogger.record(clientIp, "WORKBENCH_SCAN_COMMIT", "SUCCESS",
+                "mods=" + committed.mods().size() + " configs=" + committed.configs().size());
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("committed"));
+        resp.put("mods_count", JsonValue.JsonNumber.of(committed.mods().size()));
+        resp.put("configs_count", JsonValue.JsonNumber.of(committed.configs().size()));
+        resp.put("extra_items_count", JsonValue.JsonNumber.of(committed.extraItems().size()));
+        resp.put("dense_directories_count", JsonValue.JsonNumber.of(committed.denseDirectories().size()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    // ==================== 3. Mods & Per-Mod /config/* ====================
+
+    private void handleListMods(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, Integer> cfgCounts = new LinkedHashMap<>();
+        for (WorkspaceModels.WorkspaceConfigEntry c : ws.configs()) {
+            if (c.linkedModId() != null) {
+                cfgCounts.merge(c.linkedModId(), 1, Integer::sum);
+            }
+        }
+        List<JsonValue> arr = new ArrayList<>(ws.mods().size());
+        for (WorkspaceModels.WorkspaceMod m : ws.mods()) {
+            Map<String, JsonValue> obj = new LinkedHashMap<>(m.toJson().members());
+            obj.put("linked_configs_count", JsonValue.JsonNumber.of(cfgCounts.getOrDefault(m.id(), 0)));
+            arr.add(new JsonValue.JsonObject(obj));
+        }
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("mods", new JsonValue.JsonArray(arr));
+        resp.put("max_upload_bytes", JsonValue.JsonNumber.of(WorkspaceStore.MAX_MOD_UPLOAD_BYTES));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleAddMod(HttpExchange exchange, String clientIp) throws IOException {
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        WorkspaceModels.WorkspaceMod added;
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+            JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+            String localPath = reqStr(root, "local_path");
+            String groupId = optStr(root, "optional_group_id", null);
+            Path src = Path.of(localPath.trim()).toAbsolutePath().normalize();
+            String filename = optStr(root, "filename", src.getFileName().toString());
+            added = store.addLocalModFromFile(src, filename, groupId);
+        } else {
+            Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+            String filename = firstNonBlank(
+                    decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Filename")),
+                    query.get("filename")
+            );
+            String groupId = firstNonBlank(
+                    decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Group")),
+                    query.get("optional_group_id")
+            );
+            Path tmp = streamBodyToTempFile(exchange, store.stagingDir(), WorkspaceStore.MAX_MOD_UPLOAD_BYTES, "64 MB");
+            try {
+                added = store.addLocalModFromFile(tmp, filename, groupId);
+            } finally {
+                AtomicFileOps.deleteQuietly(tmp);
+            }
+        }
+        auditLogger.record(clientIp, "WORKBENCH_MOD_ADD", "SUCCESS", "id=" + added.id() + " file=" + added.filename());
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("added"));
+        resp.put("mod", added.toJson());
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleDeleteMod(HttpExchange exchange, String modId, String clientIp) throws IOException {
+        Optional<WorkspaceModels.WorkspaceMod> removed = store.deleteMod(modId);
+        if (removed.isEmpty()) {
+            throw new ApiErrorException(404, "not_found", "Mod not found: " + modId);
+        }
+        auditLogger.record(clientIp, "WORKBENCH_MOD_DELETE", "SUCCESS", "id=" + modId);
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("deleted"));
+        resp.put("id", new JsonValue.JsonString(modId));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleGetModConfigs(HttpExchange exchange, String modId) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        WorkspaceModels.WorkspaceMod mod = ws.mods().stream()
+                .filter(m -> m.id().equals(modId))
+                .findFirst()
+                .orElseThrow(() -> new ApiErrorException(404, "not_found", "Mod not found: " + modId));
+
+        List<JsonValue> linked = new ArrayList<>();
+        List<JsonValue> unassigned = new ArrayList<>();
+        for (WorkspaceModels.WorkspaceConfigEntry cfg : ws.configs()) {
+            if (modId.equals(cfg.linkedModId())) {
+                linked.add(cfg.toJson());
+            } else if (cfg.linkedModId() == null) {
+                unassigned.add(cfg.toJson());
+            }
+        }
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("mod", mod.toJson());
+        resp.put("configs", new JsonValue.JsonArray(linked));
+        resp.put("unassigned_configs", new JsonValue.JsonArray(unassigned));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handlePutModConfigs(HttpExchange exchange, String modId, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        Map<String, WorkspaceModels.ConfigSyncStrategy> strategies = new LinkedHashMap<>();
+        if (root.get("strategies") instanceof JsonValue.JsonObject stObj) {
+            for (Map.Entry<String, JsonValue> e : stObj.members().entrySet()) {
+                if (e.getValue() instanceof JsonValue.JsonString s) {
+                    strategies.put(e.getKey(), WorkspaceModels.ConfigSyncStrategy.parse(s.value()));
+                }
+            }
+        }
+        List<String> bindPaths = WorkspaceModels.readStringList(root.get("bind_paths"));
+        List<String> unbindPaths = WorkspaceModels.readStringList(root.get("unbind_paths"));
+        boolean hasGroupField = root.members().containsKey("optional_group_id");
+        String nextGroupId = hasGroupField ? optStr(root, "optional_group_id", null) : null;
+
+        WorkspaceModels.WorkspaceState updated = store.updateModConfigsAndMembership(
+                modId, strategies, bindPaths, unbindPaths, hasGroupField, nextGroupId
+        );
+        auditLogger.record(clientIp, "WORKBENCH_MOD_CONFIGS_UPDATE", "SUCCESS",
+                "mod=" + modId + " updates=" + strategies.size());
+        WorkspaceModels.WorkspaceMod updatedMod = updated.mods().stream()
+                .filter(m -> m.id().equals(modId)).findFirst().orElseThrow();
+        List<JsonValue> linked = updated.configs().stream()
+                .filter(c -> modId.equals(c.linkedModId()))
+                .map(c -> (JsonValue) c.toJson())
+                .toList();
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("updated"));
+        resp.put("mod", updatedMod.toJson());
+        resp.put("configs", new JsonValue.JsonArray(linked));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    // ==================== 4. Modrinth Search, Versions & Install ====================
+
+    private void handleModrinthSearch(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String query = q.getOrDefault("q", q.getOrDefault("query", ""));
+        String projectType = q.getOrDefault("project_type", "mod");
+        String mcVersion = q.getOrDefault("mc_version", ws.pack().mcVersion());
+        String loader = q.get("loader");
+        if (loader == null && "mod".equalsIgnoreCase(projectType)) {
+            loader = "neoforge";
+        }
+        int limit = parseIntOrDefault(q.get("limit"), 20);
+        int offset = parseIntOrDefault(q.get("offset"), 0);
+
+        ModrinthApiClient client = resolveModrinthClient(ws);
+        ModrinthModels.SearchResult result = client.search(
+                new ModrinthModels.SearchRequest(query, projectType, mcVersion, loader, limit, offset)
+        );
+        List<JsonValue> hitsArr = new ArrayList<>(result.hits().size());
+        for (ModrinthModels.SearchHit h : result.hits()) {
+            Map<String, JsonValue> ho = new LinkedHashMap<>();
+            ho.put("project_id", new JsonValue.JsonString(h.projectId()));
+            ho.put("slug", new JsonValue.JsonString(h.slug()));
+            ho.put("title", new JsonValue.JsonString(h.title()));
+            ho.put("description", new JsonValue.JsonString(h.description()));
+            ho.put("project_type", new JsonValue.JsonString(h.projectType()));
+            ho.put("author", new JsonValue.JsonString(h.author()));
+            ho.put("icon_url", WorkspaceModels.strOrNull(h.iconUrl()));
+            ho.put("downloads", JsonValue.JsonNumber.of(h.downloads()));
+            ho.put("client_side", new JsonValue.JsonString(h.clientSide()));
+            ho.put("server_side", new JsonValue.JsonString(h.serverSide()));
+            hitsArr.add(new JsonValue.JsonObject(ho));
+        }
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("hits", new JsonValue.JsonArray(hitsArr));
+        resp.put("offset", JsonValue.JsonNumber.of(result.offset()));
+        resp.put("limit", JsonValue.JsonNumber.of(result.limit()));
+        resp.put("total_hits", JsonValue.JsonNumber.of(result.totalHits()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleModrinthProjectVersions(HttpExchange exchange, String projectId) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String mcVersion = q.get("mc_version");
+        String loader = q.get("loader");
+        ModrinthApiClient client = resolveModrinthClient(ws);
+        List<ModrinthModels.VersionInfo> versions = client.getProjectVersions(projectId, mcVersion, loader);
+
+        List<JsonValue> arr = new ArrayList<>(versions.size());
+        for (ModrinthModels.VersionInfo v : versions) {
+            Map<String, JsonValue> vo = new LinkedHashMap<>();
+            vo.put("id", new JsonValue.JsonString(v.id()));
+            vo.put("project_id", new JsonValue.JsonString(v.projectId()));
+            vo.put("name", new JsonValue.JsonString(v.name()));
+            vo.put("version_number", new JsonValue.JsonString(v.versionNumber()));
+            vo.put("version_type", new JsonValue.JsonString(v.versionType()));
+            vo.put("date_published", new JsonValue.JsonString(v.datePublished()));
+            vo.put("game_versions", WorkspaceModels.stringListJson(v.gameVersions()));
+            vo.put("loaders", WorkspaceModels.stringListJson(v.loaders()));
+            ModrinthModels.VersionFile pf = v.primaryFile();
+            if (pf != null) {
+                Map<String, JsonValue> fo = new LinkedHashMap<>();
+                fo.put("filename", new JsonValue.JsonString(pf.filename()));
+                fo.put("url", new JsonValue.JsonString(pf.url()));
+                fo.put("size", JsonValue.JsonNumber.of(pf.size()));
+                fo.put("sha512", WorkspaceModels.strOrNull(pf.sha512()));
+                vo.put("primary_file", new JsonValue.JsonObject(fo));
+            } else {
+                vo.put("primary_file", JsonValue.JsonNull.INSTANCE);
+            }
+            arr.add(new JsonValue.JsonObject(vo));
+        }
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("project_id", new JsonValue.JsonString(projectId));
+        resp.put("versions", new JsonValue.JsonArray(arr));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleModrinthInstall(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String projectId = reqStr(root, "project_id");
+        String requestedVersionId = optStr(root, "version_id", null);
+        WorkspaceModels.ExtraItemCategory category = WorkspaceModels.ExtraItemCategory.parse(
+                optStr(root, "category", "MOD")
+        );
+        String optionalGroupId = optStr(root, "optional_group_id", null);
+
+        WorkspaceModels.WorkspaceState ws = store.load();
+        ModrinthApiClient client = resolveModrinthClient(ws);
+        String loader = (category == WorkspaceModels.ExtraItemCategory.MOD) ? "neoforge" : null;
+        String mcVer = ws.pack().mcVersion();
+
+        List<ModrinthModels.VersionInfo> versions = client.getProjectVersions(projectId, mcVer, loader);
+        if (versions.isEmpty() && requestedVersionId != null) {
+            versions = client.getProjectVersions(projectId, null, null);
+        }
+        ModrinthModels.VersionInfo chosen = selectModrinthVersion(versions, requestedVersionId);
+        if (chosen == null) {
+            throw new ApiErrorException(404, "version_not_found",
+                    "No compatible Modrinth version found for project '" + projectId + "' (mc=" + mcVer + ")");
+        }
+        ModrinthModels.VersionFile file = chosen.primaryFile();
+        if (file == null) {
+            throw new ApiErrorException(422, "no_primary_file", "Modrinth version has no downloadable file");
+        }
+
+        Map<String, ModrinthModels.ProjectInfo> projects = client.getProjects(List.of(chosen.projectId()));
+        ModrinthModels.ProjectInfo proj = projects.get(chosen.projectId());
+        String slug = proj != null ? proj.slug() : projectId;
+        String title = proj != null ? proj.title() : chosen.name();
+        ModSide side = proj != null ? proj.toModSide() : ModSide.BOTH;
+
+        WorkspaceModels.ModrinthRef ref = new WorkspaceModels.ModrinthRef(
+                chosen.projectId(), chosen.id(), slug, file.url()
+        );
+
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("installed"));
+        if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+            WorkspaceModels.WorkspaceMod added = store.addModrinthMod(
+                    slug, title, chosen.versionNumber(), file.filename(), side,
+                    file.sha512(), file.size(), optionalGroupId, ref
+            );
+            auditLogger.record(clientIp, "WORKBENCH_MODRINTH_INSTALL", "SUCCESS",
+                    "type=MOD project=" + chosen.projectId() + " version=" + chosen.id());
+            resp.put("mod", added.toJson());
+        } else {
+            WorkspaceModels.WorkspaceExtraItem added = store.addModrinthExtraItem(
+                    category, file.filename(), file.sha512(), file.size(), optionalGroupId, ref
+            );
+            auditLogger.record(clientIp, "WORKBENCH_MODRINTH_INSTALL", "SUCCESS",
+                    "type=" + category.name() + " project=" + chosen.projectId() + " version=" + chosen.id());
+            resp.put("item", added.toJson());
+        }
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private static ModrinthModels.VersionInfo selectModrinthVersion(
+            List<ModrinthModels.VersionInfo> versions,
+            String requestedVersionId
+    ) {
+        if (versions == null || versions.isEmpty()) {
+            return null;
+        }
+        if (requestedVersionId != null && !requestedVersionId.isBlank()) {
+            for (ModrinthModels.VersionInfo v : versions) {
+                if (v.id().equals(requestedVersionId.trim())) {
+                    return v;
+                }
+            }
+            return null;
+        }
+        // Prefer latest 'release' version; fall back to first (latest) beta/alpha
+        for (ModrinthModels.VersionInfo v : versions) {
+            if ("release".equalsIgnoreCase(v.versionType())) {
+                return v;
+            }
+        }
+        return versions.get(0);
+    }
+
+    // ==================== 5. Optional Groups & Items ====================
+
+    private void handleListOptionalGroups(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        List<JsonValue> arr = new ArrayList<>(ws.optionalGroups().size());
+        for (WorkspaceModels.WorkspaceOptionalGroup g : ws.optionalGroups()) {
+            Map<String, JsonValue> obj = new LinkedHashMap<>(g.toJson().members());
+            List<JsonValue> items = new ArrayList<>();
+            for (WorkspaceModels.WorkspaceMod m : ws.mods()) {
+                if (g.id().equals(m.optionalGroupId())) {
+                    Map<String, JsonValue> mItem = new LinkedHashMap<>(m.toJson().members());
+                    mItem.put("category", new JsonValue.JsonString("MOD"));
+                    items.add(new JsonValue.JsonObject(mItem));
+                }
+            }
+            for (WorkspaceModels.WorkspaceExtraItem item : ws.extraItems()) {
+                if (g.id().equals(item.optionalGroupId())) {
+                    items.add(item.toJson());
+                }
+            }
+            obj.put("items", new JsonValue.JsonArray(items));
+            arr.add(new JsonValue.JsonObject(obj));
+        }
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "optional_groups", new JsonValue.JsonArray(arr),
+                "max_item_upload_bytes", JsonValue.JsonNumber.of(WorkspaceStore.MAX_PACK_ITEM_UPLOAD_BYTES)
+        )));
+    }
+
+    private void handleCreateOptionalGroup(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        WorkspaceModels.WorkspaceOptionalGroup group = parseOptionalGroupPayload(root, reqStr(root, "id"));
+        WorkspaceModels.WorkspaceOptionalGroup created = store.createOptionalGroup(group);
+        auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_CREATE", "SUCCESS", "id=" + created.id());
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("created"),
+                "group", created.toJson()
+        )));
+    }
+
+    private void handleUpdateOptionalGroup(HttpExchange exchange, String groupId, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        WorkspaceModels.WorkspaceOptionalGroup group = parseOptionalGroupPayload(root, groupId);
+        WorkspaceModels.WorkspaceOptionalGroup updated = store.updateOptionalGroup(group);
+        auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_UPDATE", "SUCCESS", "id=" + updated.id());
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("updated"),
+                "group", updated.toJson()
+        )));
+    }
+
+    private void handleDeleteOptionalGroup(HttpExchange exchange, String groupId, String clientIp) throws IOException {
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        boolean moveBack = !"false".equalsIgnoreCase(q.get("move_mods_to_required"));
+        boolean removed = store.deleteOptionalGroup(groupId, moveBack);
+        if (!removed) {
+            throw new ApiErrorException(404, "not_found", "Optional group not found: " + groupId);
+        }
+        auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_DELETE", "SUCCESS", "id=" + groupId);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("deleted"),
+                "id", new JsonValue.JsonString(groupId)
+        )));
+    }
+
+    private void handleAddOptionalGroupItem(HttpExchange exchange, String groupId, String clientIp) throws IOException {
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+            JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+            String moveExistingModId = optStr(root, "existing_mod_id", null);
+            if (moveExistingModId != null) {
+                store.updateModConfigsAndMembership(moveExistingModId, Map.of(), List.of(), List.of(), true, groupId);
+                auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_MOVE_MOD", "SUCCESS",
+                        "group=" + groupId + " mod=" + moveExistingModId);
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("moved"),
+                        "group_id", new JsonValue.JsonString(groupId),
+                        "mod_id", new JsonValue.JsonString(moveExistingModId)
+                )));
+                return;
+            }
+            WorkspaceModels.ExtraItemCategory category = WorkspaceModels.ExtraItemCategory.parse(reqStr(root, "category"));
+            String localPath = reqStr(root, "local_path");
+            Path src = Path.of(localPath.trim()).toAbsolutePath().normalize();
+            String filename = optStr(root, "filename", src.getFileName().toString());
+            if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+                WorkspaceModels.WorkspaceMod m = store.addLocalModFromFile(src, filename, groupId);
+                auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_ADD_ITEM", "SUCCESS", "group=" + groupId + " mod=" + m.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "mod", m.toJson()
+                )));
+            } else {
+                WorkspaceModels.WorkspaceExtraItem item = store.addLocalExtraItemFromFile(src, filename, category, groupId);
+                auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_ADD_ITEM", "SUCCESS", "group=" + groupId + " item=" + item.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "item", item.toJson()
+                )));
+            }
+            return;
+        }
+
+        // Streaming binary upload (up to 256 MB for shaderpacks/resourcepacks, 64 MB for mods)
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String filename = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Filename")),
+                query.get("filename")
+        );
+        String catRaw = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Category")),
+                query.get("category")
+        );
+        WorkspaceModels.ExtraItemCategory category = WorkspaceModels.ExtraItemCategory.parse(catRaw);
+        long limit = category == WorkspaceModels.ExtraItemCategory.MOD
+                ? WorkspaceStore.MAX_MOD_UPLOAD_BYTES
+                : WorkspaceStore.MAX_PACK_ITEM_UPLOAD_BYTES;
+        String humanLimit = category == WorkspaceModels.ExtraItemCategory.MOD ? "64 MB" : "256 MB";
+        Path tmp = streamBodyToTempFile(exchange, store.stagingDir(), limit, humanLimit);
+        try {
+            if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+                WorkspaceModels.WorkspaceMod m = store.addLocalModFromFile(tmp, filename, groupId);
+                auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_UPLOAD", "SUCCESS", "group=" + groupId + " mod=" + m.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "mod", m.toJson()
+                )));
+            } else {
+                WorkspaceModels.WorkspaceExtraItem item = store.addLocalExtraItemFromFile(tmp, filename, category, groupId);
+                auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_UPLOAD", "SUCCESS", "group=" + groupId + " item=" + item.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "item", item.toJson()
+                )));
+            }
+        } finally {
+            AtomicFileOps.deleteQuietly(tmp);
+        }
+    }
+
+    private void handleDeleteOptionalGroupItem(
+            HttpExchange exchange,
+            String groupId,
+            String itemId,
+            String clientIp
+    ) throws IOException {
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        boolean moveToRequired = "true".equalsIgnoreCase(q.get("move_to_required"));
+        boolean removed = store.removeOptionalGroupItem(groupId, itemId, moveToRequired);
+        if (!removed) {
+            throw new ApiErrorException(404, "not_found", "Item '" + itemId + "' not found in optional group '" + groupId + "'");
+        }
+        auditLogger.record(clientIp, "WORKBENCH_OPT_GROUP_REMOVE_ITEM", "SUCCESS",
+                "group=" + groupId + " item=" + itemId + " move_to_required=" + moveToRequired);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString(moveToRequired ? "moved_to_required" : "deleted"),
+                "group_id", new JsonValue.JsonString(groupId),
+                "item_id", new JsonValue.JsonString(itemId)
+        )));
+    }
+
+    private static WorkspaceModels.WorkspaceOptionalGroup parseOptionalGroupPayload(JsonValue.JsonObject root, String groupId) {
+        Map<String, String> name = WorkspaceModels.readStringMap(root.get("name"));
+        if (name.isEmpty()) {
+            String plain = optStr(root, "display_name", groupId);
+            name = Map.of("zh_cn", plain, "en_us", plain);
+        }
+        Map<String, String> desc = WorkspaceModels.readStringMap(root.get("description"));
+        boolean defaultEnabled = optBool(root, "default_enabled", false);
+        ApplyMode applyMode = ApplyMode.parse(optStr(root, "apply_mode", "restart"));
+        List<String> requires = WorkspaceModels.readStringList(root.get("requires"));
+        List<String> conflicts = WorkspaceModels.readStringList(root.get("conflicts"));
+        return new WorkspaceModels.WorkspaceOptionalGroup(groupId, name, desc, defaultEnabled, applyMode, requires, conflicts);
+    }
+
+    // ==================== 6. Configs, Dense Dirs & Ignores ====================
+
+    private void handleGetConfigs(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("configs", new JsonValue.JsonArray(ws.configs().stream().map(c -> (JsonValue) c.toJson()).toList()));
+        resp.put("dense_directories", new JsonValue.JsonArray(ws.denseDirectories().stream().map(d -> (JsonValue) d.toJson()).toList()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handlePutConfigs(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        Map<String, WorkspaceModels.ConfigSyncStrategy> strategies = new LinkedHashMap<>();
+        if (root.get("strategies") instanceof JsonValue.JsonObject stObj) {
+            for (Map.Entry<String, JsonValue> e : stObj.members().entrySet()) {
+                if (e.getValue() instanceof JsonValue.JsonString s) {
+                    strategies.put(e.getKey(), WorkspaceModels.ConfigSyncStrategy.parse(s.value()));
+                }
+            }
+        }
+        Map<String, Boolean> denseFlags = new LinkedHashMap<>();
+        if (root.get("dense_directories") instanceof JsonValue.JsonObject ddObj) {
+            for (Map.Entry<String, JsonValue> e : ddObj.members().entrySet()) {
+                if (e.getValue() instanceof JsonValue.JsonBoolean b) {
+                    denseFlags.put(e.getKey(), b.value());
+                }
+            }
+        }
+        WorkspaceModels.WorkspaceState updated = store.updateConfigsAndDenseDirs(strategies, denseFlags);
+        auditLogger.record(clientIp, "WORKBENCH_CONFIGS_UPDATE", "SUCCESS",
+                "strategies=" + strategies.size() + " dense=" + denseFlags.size());
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("updated"));
+        resp.put("configs", new JsonValue.JsonArray(updated.configs().stream().map(c -> (JsonValue) c.toJson()).toList()));
+        resp.put("dense_directories", new JsonValue.JsonArray(updated.denseDirectories().stream().map(d -> (JsonValue) d.toJson()).toList()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleGetIgnores(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Set<String> unignoredLower = new LinkedHashSet<>();
+        for (String p : ws.ignores().unignoredPaths()) {
+            unignoredLower.add(p.toLowerCase(Locale.ROOT));
+        }
+        List<JsonValue> sysArr = new ArrayList<>();
+        for (WorkspaceIgnoreRules.SystemIgnoreRule r : WorkspaceIgnoreRules.systemRules()) {
+            Map<String, JsonValue> o = new LinkedHashMap<>();
+            o.put("id", new JsonValue.JsonString(r.id()));
+            o.put("pattern", new JsonValue.JsonString(r.pattern()));
+            o.put("hard_security_block", new JsonValue.JsonBoolean(r.hardSecurityBlock()));
+            o.put("reason_zh", new JsonValue.JsonString(r.reasonZh()));
+            o.put("reason_en", new JsonValue.JsonString(r.reasonEn()));
+            o.put("unignored", new JsonValue.JsonBoolean(!r.hardSecurityBlock() && unignoredLower.contains(r.pattern().toLowerCase(Locale.ROOT))));
+            sysArr.add(new JsonValue.JsonObject(o));
+        }
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("system_rules", new JsonValue.JsonArray(sysArr));
+        resp.put("unignored_paths", WorkspaceModels.stringListJson(ws.ignores().unignoredPaths()));
+        resp.put("custom_patterns", WorkspaceModels.stringListJson(ws.ignores().customPatterns()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleUnignore(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String path = reqStr(root, "path");
+        WorkspaceModels.WorkspaceState updated = store.unignorePath(path);
+        auditLogger.record(clientIp, "WORKBENCH_UNIGNORE", "SUCCESS", "path=" + path);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("unignored"),
+                "unignored_paths", WorkspaceModels.stringListJson(updated.ignores().unignoredPaths())
+        )));
+    }
+
+    private void handleRestoreIgnore(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String path = reqStr(root, "path");
+        WorkspaceModels.WorkspaceState updated = store.restoreIgnore(path);
+        auditLogger.record(clientIp, "WORKBENCH_RESTORE_IGNORE", "SUCCESS", "path=" + path);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("restored"),
+                "unignored_paths", WorkspaceModels.stringListJson(updated.ignores().unignoredPaths())
+        )));
+    }
+
+    private void handleAddCustomIgnore(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String pattern = reqStr(root, "pattern");
+        WorkspaceModels.WorkspaceState updated = store.addCustomIgnorePattern(pattern);
+        auditLogger.record(clientIp, "WORKBENCH_CUSTOM_IGNORE_ADD", "SUCCESS", "pattern=" + pattern);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("added"),
+                "custom_patterns", WorkspaceModels.stringListJson(updated.ignores().customPatterns())
+        )));
+    }
+
+    private void handleDeleteCustomIgnore(HttpExchange exchange, String clientIp) throws IOException {
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String pattern = q.get("pattern");
+        if (pattern == null || pattern.isBlank()) {
+            JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+            pattern = reqStr(root, "pattern");
+        }
+        WorkspaceModels.WorkspaceState updated = store.removeCustomIgnorePattern(pattern);
+        auditLogger.record(clientIp, "WORKBENCH_CUSTOM_IGNORE_DELETE", "SUCCESS", "pattern=" + pattern);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("deleted"),
+                "custom_patterns", WorkspaceModels.stringListJson(updated.ignores().customPatterns())
+        )));
+    }
+
+    // ==================== 7. Branding, Agreement & Conditional Runtimes ====================
+
+    private void handleGetBranding(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("pack", ws.pack().toJson());
+        resp.put("branding", ws.branding().toJson());
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handlePutBranding(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        WorkspaceModels.WorkspaceState updated = store.update(ws -> {
+            WorkspaceModels.PackMetadata nextPack = ws.pack();
+            if (root.get("pack") instanceof JsonValue.JsonObject pObj) {
+                Map<String, String> titles = ws.pack().announcementTitle();
+                Map<String, String> bodies = ws.pack().announcementBody();
+                if (pObj.get("announcement") instanceof JsonValue.JsonObject ann) {
+                    titles = WorkspaceModels.readStringMap(ann.get("title"));
+                    bodies = WorkspaceModels.readStringMap(ann.get("body"));
+                }
+                nextPack = new WorkspaceModels.PackMetadata(
+                        optStr(pObj, "name", ws.pack().name()),
+                        pObj.members().containsKey("pack_id") ? optStr(pObj, "pack_id", null) : ws.pack().packId(),
+                        optStr(pObj, "version", ws.pack().version()),
+                        optStr(pObj, "channel", ws.pack().channel()),
+                        optStr(pObj, "mc_version", ws.pack().mcVersion()),
+                        optStr(pObj, "neoforge_version", ws.pack().neoforgeVersion()),
+                        optStr(pObj, "maintainer", ws.pack().maintainer()),
+                        titles,
+                        bodies
+                );
+            }
+
+            WorkspaceModels.WorkspaceBranding curB = ws.branding();
+            WorkspaceModels.WorkspaceBranding nextB = curB;
+            if (root.get("branding") instanceof JsonValue.JsonObject bObj) {
+                WorkspaceModels.BackgroundMode mode = bObj.members().containsKey("background_mode")
+                        ? WorkspaceModels.BackgroundMode.parse(optStr(bObj, "background_mode", curB.backgroundMode().name()))
+                        : curB.backgroundMode();
+
+                List<String> ssImages = curB.slideshowImages();
+                int ssInterval = curB.slideshowIntervalSeconds();
+                int ssFade = curB.slideshowFadeMs();
+                if (bObj.get("slideshow") instanceof JsonValue.JsonObject ss) {
+                    if (ss.members().containsKey("images")) ssImages = WorkspaceModels.readStringList(ss.get("images"));
+                    ssInterval = (int) optLong(ss, "interval_seconds", ssInterval);
+                    ssFade = (int) optLong(ss, "fade_ms", ssFade);
+                }
+
+                JsonValue.JsonObject ffmpeg = curB.ffmpegConfig();
+                if (bObj.get("video") instanceof JsonValue.JsonObject vid
+                        && vid.get("ffmpeg") instanceof JsonValue.JsonObject ff) {
+                    ffmpeg = ff;
+                }
+
+                String webMode = curB.webMode();
+                String webEntry = curB.webEntry();
+                String webRemoteUrl = curB.webRemoteUrl();
+                boolean webMuted = curB.webMuted();
+                int webFps = curB.webFpsLimit();
+                JsonValue.JsonObject mcef = curB.mcefRuntimeConfig();
+                if (bObj.get("web") instanceof JsonValue.JsonObject web) {
+                    webMode = optStr(web, "mode", webMode);
+                    if (web.members().containsKey("entry")) webEntry = optStr(web, "entry", null);
+                    if (web.members().containsKey("remote_url")) webRemoteUrl = optStr(web, "remote_url", null);
+                    webMuted = optBool(web, "muted", webMuted);
+                    webFps = (int) optLong(web, "fps_limit", webFps);
+                    if (web.get("mcef_runtime") instanceof JsonValue.JsonObject mr) {
+                        mcef = mr;
+                    }
+                }
+
+                WorkspaceModels.WorkspaceAgreement ag = bObj.get("agreement") instanceof JsonValue.JsonObject agObj
+                        ? WorkspaceModels.WorkspaceAgreement.fromJson(agObj)
+                        : curB.agreement();
+
+                nextB = new WorkspaceModels.WorkspaceBranding(
+                        optStr(bObj, "theme_accent", curB.themeAccent()),
+                        curB.logoAssetRelPath(),
+                        curB.iconAssetRelPath(),
+                        mode, ssImages, ssInterval, ssFade, ffmpeg,
+                        webMode, webEntry, webRemoteUrl, webMuted, webFps, mcef, ag
+                );
+            }
+
+            return new WorkspaceModels.WorkspaceState(
+                    ws.schemaVersion(), ws.updatedAt(), ws.setup(), nextPack,
+                    ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
+                    ws.denseDirectories(), ws.ignores(), nextB
+            );
+        });
+        auditLogger.record(clientIp, "WORKBENCH_BRANDING_UPDATE", "SUCCESS",
+                "bg_mode=" + updated.branding().backgroundMode().name());
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("updated"),
+                "pack", updated.pack().toJson(),
+                "branding", updated.branding().toJson()
+        )));
+    }
+
+    private void handleUploadBrandingLogo(HttpExchange exchange, String clientIp) throws IOException {
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        String filename;
+        String slot;
+        Path tmp;
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+            JsonValue.JsonObject root = readJsonBody(exchange, (int) MAX_JSON_LOGO_BASE64_BODY_BYTES);
+            filename = reqStr(root, "filename");
+            slot = optStr(root, "slot", "logo");
+            String b64 = reqStr(root, "content_base64");
+            byte[] decoded = Base64.getDecoder().decode(b64);
+            if (decoded.length > WorkspaceStore.MAX_LOGO_UPLOAD_BYTES) {
+                throw new ApiErrorException(413, "payload_too_large", "Logo exceeds 4 MB limit");
+            }
+            Files.createDirectories(store.stagingDir());
+            tmp = store.stagingDir().resolve(".upload-logo-" + UUID.randomUUID() + ".tmp");
+            Files.write(tmp, decoded);
+        } else {
+            Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+            filename = firstNonBlank(decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Filename")), q.get("filename"));
+            slot = firstNonBlank(decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Slot")), q.get("slot"));
+            if (slot == null) slot = "logo";
+            tmp = streamBodyToTempFile(exchange, store.stagingDir(), WorkspaceStore.MAX_LOGO_UPLOAD_BYTES, "4 MB");
+        }
+        try {
+            String assetRel = store.storeBrandingImageFromFile(tmp, filename, slot);
+            String finalSlot = slot.toLowerCase(Locale.ROOT);
+            store.update(ws -> {
+                WorkspaceModels.WorkspaceBranding b = ws.branding();
+                String logo = "logo".equals(finalSlot) ? assetRel : b.logoAssetRelPath();
+                String icon = "icon".equals(finalSlot) ? assetRel : b.iconAssetRelPath();
+                List<String> slides = b.slideshowImages();
+                if ("slideshow".equals(finalSlot)) {
+                    List<String> nextSlides = new ArrayList<>(slides);
+                    nextSlides.add(assetRel);
+                    slides = nextSlides;
+                }
+                WorkspaceModels.WorkspaceBranding nextB = new WorkspaceModels.WorkspaceBranding(
+                        b.themeAccent(), logo, icon, b.backgroundMode(), slides,
+                        b.slideshowIntervalSeconds(), b.slideshowFadeMs(), b.ffmpegConfig(),
+                        b.webMode(), b.webEntry(), b.webRemoteUrl(), b.webMuted(), b.webFpsLimit(),
+                        b.mcefRuntimeConfig(), b.agreement()
+                );
+                return new WorkspaceModels.WorkspaceState(
+                        ws.schemaVersion(), ws.updatedAt(), ws.setup(), ws.pack(),
+                        ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
+                        ws.denseDirectories(), ws.ignores(), nextB
+                );
+            });
+            auditLogger.record(clientIp, "WORKBENCH_BRANDING_UPLOAD", "SUCCESS", "slot=" + finalSlot + " asset=" + assetRel);
+            sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                    "status", new JsonValue.JsonString("uploaded"),
+                    "slot", new JsonValue.JsonString(finalSlot),
+                    "asset_rel_path", new JsonValue.JsonString(assetRel)
+            )));
+        } finally {
+            AtomicFileOps.deleteQuietly(tmp);
+        }
+    }
+
+    // ==================== 8. Publish, .mrpack Export & Deploy Kit ====================
+
+    private void handleStartPublish(HttpExchange exchange, String clientIp) throws IOException {
+        String versionOverride = null;
+        Map<String, String> titles = null;
+        Map<String, String> bodies = null;
+        byte[] raw = readBoundedBytes(exchange, MAX_JSON_BODY_BYTES, "512 KB");
+        if (raw.length > 0) {
+            JsonValue.JsonObject root;
+            try {
+                root = StrictJsonParser.parseObject(raw);
+            } catch (JsonParseException e) {
+                throw new IllegalArgumentException("Request body must be valid JSON");
+            }
+            versionOverride = optStr(root, "version", null);
+            if (root.get("announcement") instanceof JsonValue.JsonObject ann) {
+                titles = WorkspaceModels.readStringMap(ann.get("title"));
+                bodies = WorkspaceModels.readStringMap(ann.get("body"));
+            }
+        }
+        WorkspacePublisher.PublishJobSnapshot job = publisher.startAsync(
+                new WorkspacePublisher.PublishRequest(versionOverride, titles, bodies)
+        );
+        auditLogger.record(clientIp, "WORKBENCH_PUBLISH_START", "SUCCESS", "job_id=" + job.jobId());
+        sendJson(exchange, 202, job.toJson());
+    }
+
+    private void handleGetPublishJob(HttpExchange exchange, String jobId) throws IOException {
+        WorkspacePublisher.PublishJobSnapshot job = publisher.getJob(jobId)
+                .orElseThrow(() -> new ApiErrorException(404, "job_not_found", "Publish job not found: " + jobId));
+        sendJson(exchange, 200, job.toJson());
+    }
+
+    private void handleExportMrpack(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        MrpackBootstrapExporter.ExportedMrpack exported = mrpackExporter.export(
+                new MrpackBootstrapExporter.ExportContext(
+                        ws,
+                        runtime.effectivePublicBaseUrl(ws),
+                        runtime.activeKeyAPublicKey(),
+                        runtime.keyBPublicKey(),
+                        runtime.configuredUpdaterModJarPath()
+                )
+        );
+        exchange.getResponseHeaders().set("Content-Type", "application/x-modrinth-modpack+zip");
+        exchange.getResponseHeaders().set("Content-Disposition",
+                "attachment; filename=\"" + exported.filename().replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
+        exchange.sendResponseHeaders(200, exported.zipBytes().length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(exported.zipBytes());
+        }
+    }
+
+    private void handleDeployKitPreview(HttpExchange exchange) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        ProductionDeployKitGenerator.DeployKitRequest req = new ProductionDeployKitGenerator.DeployKitRequest(
+                reqStr(root, "static_domain"),
+                reqStr(root, "handshake_domain"),
+                optBool(root, "use_cdn", true),
+                optStr(root, "cdn_domain", null),
+                optStr(root, "data_dir", "/srv/chiffon/server"),
+                optStr(root, "pack_dir", "/srv/chiffon/pack"),
+                (int) optLong(root, "uid", 1000L),
+                (int) optLong(root, "gid", 1000L),
+                (int) optLong(root, "handshake_port", 8765L),
+                (int) optLong(root, "admin_port", 8766L)
+        );
+        ProductionDeployKitGenerator.GeneratedDeployKit kit = ProductionDeployKitGenerator.generate(req);
+        sendJson(exchange, 200, kit.toJson());
+    }
+
+    // ==================== Streaming & HTTP Helpers ====================
+
+    private ModrinthApiClient resolveModrinthClient(WorkspaceModels.WorkspaceState ws) {
+        if (customModrinthClient != null) {
+            return customModrinthClient;
+        }
+        String mirror = ws.setup().modrinthMirrorHost();
+        if (mirror != null && !mirror.isBlank()) {
+            return new ModrinthApiClient(ModrinthClientConfig.withMirror(mirror, ws.setup().modrinthRewriteDownloads()));
+        }
+        return new ModrinthApiClient(ModrinthClientConfig.defaults());
+    }
+
+    private static Path streamBodyToTempFile(
+            HttpExchange exchange,
+            Path stagingDir,
+            long maxBytes,
+            String humanLimit
+    ) throws IOException {
+        String cl = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (cl != null && !cl.isBlank()) {
+            try {
+                if (Long.parseLong(cl.trim()) > maxBytes) {
+                    throw new ApiErrorException(413, "payload_too_large", "Upload exceeds " + humanLimit + " limit");
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        Files.createDirectories(stagingDir);
+        Path tmp = stagingDir.resolve(".upload-" + UUID.randomUUID() + ".tmp");
+        boolean ok = false;
+        try {
+            byte[] buf = new byte[16 * 1024];
+            long total = 0L;
+            try (InputStream in = exchange.getRequestBody(); OutputStream out = Files.newOutputStream(tmp)) {
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    total += n;
+                    if (total > maxBytes) {
+                        throw new ApiErrorException(413, "payload_too_large", "Upload exceeds " + humanLimit + " limit");
+                    }
+                    out.write(buf, 0, n);
+                }
+            }
+            if (total == 0L) {
+                throw new IllegalArgumentException("Uploaded file body must not be empty");
+            }
+            ok = true;
+            return tmp;
+        } finally {
+            if (!ok) {
+                AtomicFileOps.deleteQuietly(tmp);
+            }
+        }
+    }
+
+    private static byte[] readBoundedBytes(HttpExchange exchange, int maxBytes, String humanLimit) throws IOException {
+        String cl = exchange.getRequestHeaders().getFirst("Content-Length");
+        if (cl != null && !cl.isBlank()) {
+            try {
+                if (Long.parseLong(cl.trim()) > maxBytes) {
+                    throw new ApiErrorException(413, "payload_too_large", "Request body exceeds " + humanLimit + " limit");
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        try (InputStream in = exchange.getRequestBody()) {
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                total += n;
+                if (total > maxBytes) {
+                    throw new ApiErrorException(413, "payload_too_large", "Request body exceeds " + humanLimit + " limit");
+                }
+                out.write(buf, 0, n);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    private static JsonValue.JsonObject readJsonBody(HttpExchange exchange, int maxBytes) throws IOException {
+        byte[] raw = readBoundedBytes(exchange, maxBytes, (maxBytes / 1024) + " KB");
+        try {
+            return StrictJsonParser.parseObject(raw);
+        } catch (JsonParseException e) {
+            throw new IllegalArgumentException("Request body must be valid JSON: " + e.getMessage());
+        }
+    }
+
+    private static String decodeSegment(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("Missing path segment");
+        }
+        String decoded = URLDecoder.decode(raw, StandardCharsets.UTF_8);
+        if (decoded.contains("/") || decoded.contains("\\") || decoded.contains("..") || ".".equals(decoded)) {
+            throw new IllegalArgumentException("Illegal path segment: " + decoded);
+        }
+        return decoded;
+    }
+
+    private static Map<String, String> parseQueryParams(String rawQuery) {
+        Map<String, String> map = new LinkedHashMap<>();
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return map;
+        }
+        for (String pair : rawQuery.split("&")) {
+            if (pair.isEmpty()) continue;
+            int eq = pair.indexOf('=');
+            String k = eq >= 0 ? pair.substring(0, eq) : pair;
+            String v = eq >= 0 ? pair.substring(eq + 1) : "";
+            try {
+                map.put(URLDecoder.decode(k, StandardCharsets.UTF_8), URLDecoder.decode(v, StandardCharsets.UTF_8));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return map;
+    }
+
+    private static String decodeHeaderValue(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return URLDecoder.decode(raw.trim(), StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return raw.trim();
+        }
+    }
+
+    private static String firstNonBlank(String a, String b) {
+        if (a != null && !a.isBlank()) return a;
+        return (b != null && !b.isBlank()) ? b : null;
+    }
+
+    private static Set<String> readOptionalStringSet(JsonValue val) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return null;
+        }
+        return new LinkedHashSet<>(WorkspaceModels.readStringList(val));
+    }
+
+    private static String reqStr(JsonValue.JsonObject obj, String key) {
+        JsonValue v = obj.get(key);
+        if (v instanceof JsonValue.JsonString s && !s.value().isBlank()) {
+            return s.value().trim();
+        }
+        throw new IllegalArgumentException("Missing required string field '" + key + "'");
+    }
+
+    private static String optStr(JsonValue.JsonObject obj, String key, String def) {
+        JsonValue v = obj.get(key);
+        return (v instanceof JsonValue.JsonString s && !s.value().isBlank()) ? s.value().trim() : def;
+    }
+
+    private static String optStrRaw(JsonValue.JsonObject obj, String key) {
+        JsonValue v = obj.get(key);
+        return (v instanceof JsonValue.JsonString s) ? s.value() : null;
+    }
+
+    private static boolean optBool(JsonValue.JsonObject obj, String key, boolean def) {
+        JsonValue v = obj.get(key);
+        return (v instanceof JsonValue.JsonBoolean b) ? b.value() : def;
+    }
+
+    private static long optLong(JsonValue.JsonObject obj, String key, long def) {
+        JsonValue v = obj.get(key);
+        if (v instanceof JsonValue.JsonNumber n && n.isInteger()) {
+            try {
+                return n.asLongExact();
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return def;
+    }
+
+    private static int parseIntOrDefault(String raw, int def) {
+        if (raw == null || raw.isBlank()) return def;
+        try {
+            return Integer.parseInt(raw.trim());
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private static void sendJson(HttpExchange exchange, int status, JsonValue.JsonObject payload) throws IOException {
+        byte[] bytes = JsonWriter.writeCompact(payload).getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    private static void sendError(HttpExchange exchange, int status, String code, String message) throws IOException {
+        Map<String, JsonValue> obj = new LinkedHashMap<>();
+        obj.put("error", new JsonValue.JsonString(code));
+        obj.put("message", new JsonValue.JsonString(message != null ? message : code));
+        sendJson(exchange, status, new JsonValue.JsonObject(obj));
+    }
+
+    private static void sendMethodNotAllowed(HttpExchange exchange, String allowed) throws IOException {
+        exchange.getResponseHeaders().set("Allow", allowed);
+        sendError(exchange, 405, "method_not_allowed", "Allowed method: " + allowed);
+    }
+
+    private static final class ApiErrorException extends RuntimeException {
+        final int status;
+        final String code;
+
+        ApiErrorException(int status, String code, String message) {
+            super(message);
+            this.status = status;
+            this.code = code;
+        }
+    }
+}

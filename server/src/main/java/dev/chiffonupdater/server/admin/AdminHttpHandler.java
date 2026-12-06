@@ -11,6 +11,7 @@ import dev.chiffonupdater.server.DownloadAuthUpdate;
 import dev.chiffonupdater.server.UpstreamReleasePoller;
 import dev.chiffonupdater.server.security.ClientIpResolver;
 import dev.chiffonupdater.server.security.IpRateLimiter;
+import dev.chiffonupdater.server.workbench.WorkbenchApiHandler;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -111,6 +112,7 @@ public final class AdminHttpHandler {
     private final Clock clock;
     private final List<String> allowedHosts;
     private final boolean requireLoopbackPeer;
+    private final WorkbenchApiHandler workbenchHandler;
     private final SecureRandom nonceRandom = new SecureRandom();
     private final String adminHtmlTemplate;
 
@@ -121,7 +123,7 @@ public final class AdminHttpHandler {
             AdminContentStore contentStore,
             Clock clock
     ) {
-        this(bridge, ipResolver, auditLogger, contentStore, clock, List.of(), false);
+        this(bridge, ipResolver, auditLogger, contentStore, clock, List.of(), false, null);
     }
 
     public AdminHttpHandler(
@@ -132,7 +134,7 @@ public final class AdminHttpHandler {
             Clock clock,
             List<String> allowedHosts
     ) {
-        this(bridge, ipResolver, auditLogger, contentStore, clock, allowedHosts, false);
+        this(bridge, ipResolver, auditLogger, contentStore, clock, allowedHosts, false, null);
     }
 
     public AdminHttpHandler(
@@ -144,6 +146,19 @@ public final class AdminHttpHandler {
             List<String> allowedHosts,
             boolean requireLoopbackPeer
     ) {
+        this(bridge, ipResolver, auditLogger, contentStore, clock, allowedHosts, requireLoopbackPeer, null);
+    }
+
+    public AdminHttpHandler(
+            OpsBridge bridge,
+            ClientIpResolver ipResolver,
+            AdminAuditLogger auditLogger,
+            AdminContentStore contentStore,
+            Clock clock,
+            List<String> allowedHosts,
+            boolean requireLoopbackPeer,
+            WorkbenchApiHandler workbenchHandler
+    ) {
         this.bridge = Objects.requireNonNull(bridge, "bridge");
         this.ipResolver = Objects.requireNonNull(ipResolver, "ipResolver");
         this.auditLogger = Objects.requireNonNull(auditLogger, "auditLogger");
@@ -153,6 +168,7 @@ public final class AdminHttpHandler {
                 ? allowedHosts.stream().filter(Objects::nonNull).map(h -> h.trim().toLowerCase(Locale.ROOT)).filter(h -> !h.isEmpty()).toList()
                 : List.of();
         this.requireLoopbackPeer = requireLoopbackPeer;
+        this.workbenchHandler = workbenchHandler;
         this.sessionManager = new AdminSessionManager(this.clock);
         this.adminLoginLimiter = new IpRateLimiter(
                 60,
@@ -184,6 +200,19 @@ public final class AdminHttpHandler {
 
             if (path == null) {
                 sendError(exchange, 404, "not_found", "Not found");
+                return;
+            }
+
+            if (path.startsWith("/api/workbench/")) {
+                if (workbenchHandler == null) {
+                    sendError(exchange, 404, "not_found", "Workbench API is not configured");
+                    return;
+                }
+                boolean isWrite = !"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method);
+                if (!authorizeWorkbenchRequest(exchange, isWrite)) {
+                    return;
+                }
+                workbenchHandler.handle(exchange, path, method, clientIp);
                 return;
             }
 
@@ -870,6 +899,29 @@ public final class AdminHttpHandler {
             }
         }
         return true;
+    }
+
+    private boolean authorizeWorkbenchRequest(HttpExchange exchange, boolean isWrite) throws IOException {
+        String authHeader = exchange.getRequestHeaders().getFirst("Authorization");
+        if (authHeader != null && authHeader.regionMatches(true, 0, "Bearer ", 0, 7)) {
+            String token = authHeader.substring(7).trim();
+            if (!bridge.verifyAdminToken(token)) {
+                sendError(exchange, 401, "invalid_admin_token", "Invalid Bearer admin token");
+                return false;
+            }
+            if (isWrite) {
+                String csrfHdr = exchange.getRequestHeaders().getFirst(CSRF_HEADER_NAME);
+                if (!CSRF_HEADER_VALUE.equals(csrfHdr != null ? csrfHdr.trim() : null)) {
+                    sendError(exchange, 403, "csrf_header_required", "Missing or invalid " + CSRF_HEADER_NAME + ": 1 header");
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (isWrite && !verifyCsrfHeader(exchange)) {
+            return false;
+        }
+        return requireAuthenticatedSession(exchange);
     }
 
     private boolean requireAuthenticatedSession(HttpExchange exchange) throws IOException {

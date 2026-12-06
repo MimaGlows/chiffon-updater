@@ -954,58 +954,26 @@ public final class ReleaseBuilder {
             JsonValue.JsonObject environmentJson,
             JsonValue.JsonObject mcefRuntimeJson
     ) {
-        Map<String, JsonValue> root = new LinkedHashMap<>();
-        root.put("schema_version", new JsonValue.JsonNumber(Integer.toString(ReleaseManifest.CURRENT_SCHEMA_VERSION)));
-        root.put("version", new JsonValue.JsonString(version));
-        root.put("channel", new JsonValue.JsonString(channel));
-        root.put("published", new JsonValue.JsonString(publishedRaw));
-        root.put("key_id", new JsonValue.JsonString(keyId));
-
-        Map<String, JsonValue> packObj = new LinkedHashMap<>();
-        packObj.put("url", new JsonValue.JsonString(packUrl));
-        packObj.put("sha256", new JsonValue.JsonString(packSha256));
-        root.put("pack", new JsonValue.JsonObject(packObj));
-
-        Map<String, JsonValue> serverIdxObj = new LinkedHashMap<>();
-        serverIdxObj.put("url", new JsonValue.JsonString(serverIndexUrl));
-        serverIdxObj.put("sha256", new JsonValue.JsonString(serverIndexSha256));
-        serverIdxObj.put("file_count", new JsonValue.JsonNumber(Integer.toString(serverFileCount)));
-        root.put("server_index", new JsonValue.JsonObject(serverIdxObj));
-
-        if ((titles != null && !titles.isEmpty()) || (bodies != null && !bodies.isEmpty())) {
-            Map<String, JsonValue> ann = new LinkedHashMap<>();
-            ann.put("title", toStringObject(titles));
-            ann.put("body", toStringObject(bodies));
-            root.put("announcement", new JsonValue.JsonObject(ann));
-        }
-
-        if (ffmpegJson != null) {
-            root.put("ffmpeg", ffmpegJson);
-        } else {
-            root.put("ffmpeg", new JsonValue.JsonObject(Map.of()));
-        }
-
-        if (maxFileBytes.isPresent()) {
-            root.put("max_file_bytes", new JsonValue.JsonNumber(Long.toString(maxFileBytes.getAsLong())));
-        }
-
-        if (optionalGroupsJson != null && !optionalGroupsJson.isEmpty()) {
-            root.put("optional_groups", optionalGroupsJson);
-        }
-
-        if (agreementManifestJson != null) {
-            root.put("agreement", agreementManifestJson);
-        }
-
-        if (environmentJson != null && !environmentJson.members().isEmpty()) {
-            root.put("environment", environmentJson);
-        }
-
-        if (mcefRuntimeJson != null && !mcefRuntimeJson.members().isEmpty()) {
-            root.put("mcef_runtime", mcefRuntimeJson);
-        }
-
-        return new JsonValue.JsonObject(root);
+        return dev.chiffonupdater.core.manifest.ReleaseManifestWriter.buildReleaseJsonObject(
+                version,
+                channel,
+                publishedRaw,
+                keyId,
+                packUrl,
+                packSha256,
+                serverIndexUrl,
+                serverIndexSha256,
+                serverFileCount,
+                titles,
+                bodies,
+                ffmpegJson,
+                maxFileBytes,
+                optionalGroupsJson,
+                agreementManifestJson,
+                environmentJson,
+                mcefRuntimeJson,
+                null
+        );
     }
 
     private static Set<String> collectOptionalGroupIds(

@@ -286,136 +286,30 @@ public final class ModDependencyChecker {
             Map<String, ModInfo> provided,
             List<ModDependency> dependencies
     ) {
-        try (ZipFile zipFile = new ZipFile(jarPath.toFile())) {
-            String implVersion = readManifestImplVersion(zipFile);
-            byte[] tomlBytes = readEntryBytes(zipFile, "META-INF/neoforge.mods.toml");
-            boolean isNeoForgeToml = tomlBytes != null;
-            if (tomlBytes == null) {
-                tomlBytes = readEntryBytes(zipFile, "META-INF/mods.toml");
-            }
-            boolean parsedAny = false;
-            if (tomlBytes != null) {
-                parseModsToml(
-                        new String(tomlBytes, StandardCharsets.UTF_8),
-                        implVersion,
-                        sourceLabel,
-                        isNeoForgeToml,
-                        provided,
-                        dependencies,
-                        true
-                );
-                parsedAny = true;
-            }
-            // Inspect nested Jar-in-Jar modules (provides embedded library modIds without false positives)
-            byte[] jarJarBytes = readEntryBytes(zipFile, "META-INF/jarjar/metadata.json");
-            if (jarJarBytes != null) {
-                inspectJarJarMetadata(jarJarBytes, zipFile, sourceLabel, provided, 1);
-            }
-            return parsedAny;
-        } catch (IOException ignored) {
-            // Non-ZIP fixture or unreadable jar -> ignore gracefully
+        Optional<dev.chiffonupdater.core.mod.NeoForgeModMetadata> parsedOpt =
+                dev.chiffonupdater.core.mod.NeoForgeModMetadataParser.parseJar(jarPath, sourceLabel, true);
+        if (parsedOpt.isEmpty()) {
             return false;
         }
-    }
-
-    private static void inspectJarJarMetadata(
-            byte[] metadataBytes,
-            ZipFile outerZip,
-            String outerLabel,
-            Map<String, ModInfo> provided,
-            int depth
-    ) {
-        if (depth > MAX_JAR_IN_JAR_DEPTH) {
-            return;
+        dev.chiffonupdater.core.mod.NeoForgeModMetadata meta = parsedOpt.get();
+        for (dev.chiffonupdater.core.mod.NeoForgeModMetadata.ModEntry m : meta.mods()) {
+            provided.putIfAbsent(m.modId(), new ModInfo(m.modId(), m.version(), m.sourceLabel()));
         }
-        try {
-            JsonValue.JsonObject root = StrictJsonParser.parseObject(metadataBytes);
-            if (!(root.get("jars") instanceof JsonValue.JsonArray jars)) {
-                return;
-            }
-            for (int i = 0; i < jars.size(); i++) {
-                if (!(jars.get(i) instanceof JsonValue.JsonObject jarObj)) {
-                    continue;
-                }
-                String nestedPath = jarObj.get("path") instanceof JsonValue.JsonString s ? s.value() : null;
-                if (nestedPath == null || nestedPath.isBlank()) {
-                    continue;
-                }
-                byte[] nestedJarBytes = readEntryBytes(outerZip, nestedPath);
-                if (nestedJarBytes != null) {
-                    inspectNestedJarBytes(nestedJarBytes, outerLabel + "!/" + nestedPath, provided, depth);
-                }
-            }
-        } catch (RuntimeException | IOException ignored) {
+        for (dev.chiffonupdater.core.mod.NeoForgeModMetadata.ModEntry embedded : meta.embeddedJarInJarMods()) {
+            provided.putIfAbsent(embedded.modId(), new ModInfo(embedded.modId(), embedded.version(), embedded.sourceLabel()));
         }
-    }
-
-    private static void inspectNestedJarBytes(
-            byte[] jarBytes,
-            String sourceLabel,
-            Map<String, ModInfo> provided,
-            int depth
-    ) throws IOException {
-        if (depth > MAX_JAR_IN_JAR_DEPTH) {
-            return;
+        for (dev.chiffonupdater.core.mod.NeoForgeModMetadata.DependencyEntry d : meta.dependencies()) {
+            dependencies.add(new ModDependency(
+                    d.ownerModId(),
+                    d.targetModId(),
+                    d.type(),
+                    d.versionRange(),
+                    d.side(),
+                    d.sourceLabel(),
+                    d.fromLegacyModsToml()
+            ));
         }
-        String implVersion = null;
-        byte[] neoToml = null;
-        byte[] legacyToml = null;
-        byte[] nestedJarJar = null;
-        Map<String, byte[]> nestedJars = new LinkedHashMap<>();
-
-        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(jarBytes))) {
-            ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
-                if (entry.isDirectory()) {
-                    continue;
-                }
-                String name = entry.getName();
-                if ("META-INF/MANIFEST.MF".equalsIgnoreCase(name)) {
-                    implVersion = readManifestImplVersion(readAllBounded(zis, 128 * 1024));
-                } else if ("META-INF/neoforge.mods.toml".equals(name)) {
-                    neoToml = readAllBounded(zis, 512 * 1024);
-                } else if ("META-INF/mods.toml".equals(name)) {
-                    legacyToml = readAllBounded(zis, 512 * 1024);
-                } else if ("META-INF/jarjar/metadata.json".equals(name)) {
-                    nestedJarJar = readAllBounded(zis, 256 * 1024);
-                } else if (depth < MAX_JAR_IN_JAR_DEPTH && name.startsWith("META-INF/jarjar/") && name.endsWith(".jar")) {
-                    nestedJars.put(name, readAllBounded(zis, 32 * 1024 * 1024));
-                }
-            }
-        }
-
-        byte[] toml = neoToml != null ? neoToml : legacyToml;
-        if (toml != null) {
-            // Register provided modIds from Jar-in-Jar libraries (do not collect transitive deps of embedded libs)
-            parseModsToml(
-                    new String(toml, StandardCharsets.UTF_8),
-                    implVersion,
-                    sourceLabel,
-                    neoToml != null,
-                    provided,
-                    new ArrayList<>(),
-                    false
-            );
-        }
-        if (nestedJarJar != null && depth < MAX_JAR_IN_JAR_DEPTH) {
-            try {
-                JsonValue.JsonObject root = StrictJsonParser.parseObject(nestedJarJar);
-                if (root.get("jars") instanceof JsonValue.JsonArray arr) {
-                    for (int i = 0; i < arr.size(); i++) {
-                        if (arr.get(i) instanceof JsonValue.JsonObject obj
-                                && obj.get("path") instanceof JsonValue.JsonString ps) {
-                            byte[] childBytes = nestedJars.get(ps.value());
-                            if (childBytes != null) {
-                                inspectNestedJarBytes(childBytes, sourceLabel + "!/" + ps.value(), provided, depth + 1);
-                            }
-                        }
-                    }
-                }
-            } catch (RuntimeException ignored) {
-            }
-        }
+        return true;
     }
 
     static void parseModsToml(
@@ -427,121 +321,23 @@ public final class ModDependencyChecker {
             List<ModDependency> dependencies,
             boolean collectDependencies
     ) {
-        String currentSection = "";
-        String depOwner = null;
-        Map<String, String> currentMap = null;
-        List<Map<String, String>> modBlocks = new ArrayList<>();
-        List<Map<String, String>> depBlocks = new ArrayList<>();
-        List<String> depOwners = new ArrayList<>();
-
-        String multilineDelim = null;
-        String[] lines = tomlText.split("\\r?\\n", -1);
-        for (String rawLine : lines) {
-            if (multilineDelim != null) {
-                if (rawLine.contains(multilineDelim)) {
-                    multilineDelim = null;
-                }
-                continue;
-            }
-            String trimmed = stripCommentOutsideQuotes(rawLine).trim();
-            if (trimmed.isEmpty()) {
-                continue;
-            }
-            if (trimmed.startsWith("[[")) {
-                int end = trimmed.indexOf("]]");
-                if (end < 0) {
-                    continue;
-                }
-                String name = trimmed.substring(2, end).trim();
-                if ("mods".equals(name)) {
-                    currentSection = "mods";
-                    depOwner = null;
-                    currentMap = new LinkedHashMap<>();
-                    modBlocks.add(currentMap);
-                } else if (name.startsWith("dependencies.")) {
-                    currentSection = "dependencies";
-                    depOwner = unquoteSegment(name.substring("dependencies.".length()).trim());
-                    currentMap = new LinkedHashMap<>();
-                    depBlocks.add(currentMap);
-                    depOwners.add(depOwner);
-                } else {
-                    currentSection = "other";
-                    depOwner = null;
-                    currentMap = null;
-                }
-                continue;
-            }
-            if (trimmed.startsWith("[")) {
-                currentSection = "other";
-                depOwner = null;
-                currentMap = null;
-                continue;
-            }
-
-            int eq = trimmed.indexOf('=');
-            if (eq <= 0) {
-                continue;
-            }
-            String key = unquoteSegment(trimmed.substring(0, eq).trim());
-            String valRaw = trimmed.substring(eq + 1).trim();
-
-            if (valRaw.startsWith("'''")) {
-                if (valRaw.indexOf("'''", 3) < 0) {
-                    multilineDelim = "'''";
-                }
-                continue;
-            }
-            if (valRaw.startsWith("\"\"\"")) {
-                if (valRaw.indexOf("\"\"\"", 3) < 0) {
-                    multilineDelim = "\"\"\"";
-                }
-                continue;
-            }
-
-            if (currentMap != null && ("mods".equals(currentSection) || "dependencies".equals(currentSection))) {
-                currentMap.put(key, unquoteValue(valRaw));
-            }
+        dev.chiffonupdater.core.mod.NeoForgeModMetadataParser.ParsedToml parsed =
+                dev.chiffonupdater.core.mod.NeoForgeModMetadataParser.parseModsTomlText(
+                        tomlText, manifestImplVersion, sourceFile, isNeoForgeToml
+                );
+        for (dev.chiffonupdater.core.mod.NeoForgeModMetadata.ModEntry m : parsed.mods()) {
+            provided.putIfAbsent(m.modId(), new ModInfo(m.modId(), m.version(), m.sourceLabel()));
         }
-
-        for (Map<String, String> mod : modBlocks) {
-            String modId = mod.get("modId");
-            if (modId == null || modId.isBlank()) {
-                continue;
-            }
-            String version = mod.getOrDefault("version", "");
-            if ("${file.jarVersion}".equals(version) || version.isBlank()) {
-                version = manifestImplVersion != null ? manifestImplVersion : "";
-            }
-            String lowerId = modId.trim().toLowerCase(Locale.ROOT);
-            provided.putIfAbsent(lowerId, new ModInfo(lowerId, version.trim(), sourceFile));
-        }
-
         if (collectDependencies) {
-            for (int i = 0; i < depBlocks.size(); i++) {
-                Map<String, String> dep = depBlocks.get(i);
-                String targetId = dep.get("modId");
-                if (targetId == null || targetId.isBlank()) {
-                    continue;
-                }
-                String type = dep.get("type");
-                if (type == null || type.isBlank()) {
-                    String mandatory = dep.get("mandatory");
-                    if (mandatory != null && !mandatory.isBlank()) {
-                        type = "true".equalsIgnoreCase(mandatory.trim()) ? "required" : "optional";
-                    } else {
-                        type = isNeoForgeToml ? "required" : "optional";
-                    }
-                }
-                String range = dep.getOrDefault("versionRange", "*");
-                String side = dep.getOrDefault("side", "BOTH");
+            for (dev.chiffonupdater.core.mod.NeoForgeModMetadata.DependencyEntry d : parsed.dependencies()) {
                 dependencies.add(new ModDependency(
-                        depOwners.get(i),
-                        targetId.trim(),
-                        type.trim().toLowerCase(Locale.ROOT),
-                        range.trim(),
-                        side.trim().toUpperCase(Locale.ROOT),
-                        sourceFile,
-                        !isNeoForgeToml
+                        d.ownerModId(),
+                        d.targetModId(),
+                        d.type(),
+                        d.versionRange(),
+                        d.side(),
+                        d.sourceLabel(),
+                        d.fromLegacyModsToml()
                 ));
             }
         }
