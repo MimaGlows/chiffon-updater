@@ -43,6 +43,7 @@
   "chiffon_updater.status.manual_restart_after_exit": "更新已交由后台提交，游戏退出后请稍候片刻再从启动器重新启动。",
   "chiffon_updater.status.helper_in_progress": "后台更新正在应用文件，请稍候（请勿重复启动）…",
   "chiffon_updater.signature.verified": "已验签 · %s",
+  "chiffon_updater.signature.verified_signed_http": "未加密直连 · 内容已验签 · %s",
   "chiffon_updater.signature.trusted_fp": "公钥指纹 · %s",
   "chiffon_updater.passcode.title": "需要下载口令",
   "chiffon_updater.passcode.default_hint": "请输入服主提供的下载口令以继续更新。",
@@ -271,5 +272,9 @@
   "chiffon_updater.advice.sync_system_clock": "请在操作系统“日期与时间”设置中开启“自动设置时间”并同步时钟后重试。",
   "chiffon_updater.error.helper_busy.title": "后台更新仍在进行中",
   "chiffon_updater.error.helper_busy.summary": "检测到上一次退出的后台更新程序仍在应用文件，为防止文件损坏已暂缓启动。请等待数秒后点击「重试」。",
-  "chiffon_updater.advice.wait_background_helper": "等待后台更新完成（通常仅需数秒）后点击「重试」；若长时间卡住，请检查任务管理器中残留的 java/javaw 进程。"
+  "chiffon_updater.advice.wait_background_helper": "等待后台更新完成（通常仅需数秒）后点击「重试」；若长时间卡住，请检查任务管理器中残留的 java/javaw 进程。",
+  "chiffon_updater.button.enter_offline": "以本地版本进入游戏",
+  "chiffon_updater.error.offline_fallback_hint": "无法连接更新源，检测到本地已安装 %s，可暂时以本地版本进入游戏。",
+  "chiffon_updater.toast.offline_mode_entered": "已以本地版本进入游戏（离线宽容模式）",
+  "chiffon_updater.wizard.confirm.signed_http_warning": "未加密 HTTP 直连：仍强制 Ed25519 验签与 SHA-256 校验，且禁止提交明文口令。"
 }

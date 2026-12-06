@@ -9,6 +9,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.security.SignedHttpOrigin;
 
 import java.net.URI;
 import java.security.PublicKey;
@@ -49,6 +50,15 @@ public final class BootstrapManifestParser {
             PublicKey keyA,
             boolean allowLoopbackHttpForTesting
     ) {
+        return parseAndValidate(rawUtf8Bytes, keyA, allowLoopbackHttpForTesting, null);
+    }
+
+    public static BootstrapManifest parseAndValidate(
+            byte[] rawUtf8Bytes,
+            PublicKey keyA,
+            boolean allowLoopbackHttpForTesting,
+            SignedHttpOrigin signedHttpOrigin
+    ) {
         Objects.requireNonNull(rawUtf8Bytes, "rawUtf8Bytes");
         Objects.requireNonNull(keyA, "keyA");
 
@@ -62,13 +72,22 @@ public final class BootstrapManifestParser {
                     e
             );
         }
-        return parseAndValidate(root, keyA, allowLoopbackHttpForTesting);
+        return parseAndValidate(root, keyA, allowLoopbackHttpForTesting, signedHttpOrigin);
     }
 
     public static BootstrapManifest parseAndValidate(
             JsonValue.JsonObject root,
             PublicKey keyA,
             boolean allowLoopbackHttpForTesting
+    ) {
+        return parseAndValidate(root, keyA, allowLoopbackHttpForTesting, null);
+    }
+
+    public static BootstrapManifest parseAndValidate(
+            JsonValue.JsonObject root,
+            PublicKey keyA,
+            boolean allowLoopbackHttpForTesting,
+            SignedHttpOrigin signedHttpOrigin
     ) {
         Objects.requireNonNull(root, "root");
         Objects.requireNonNull(keyA, "keyA");
@@ -85,14 +104,25 @@ public final class BootstrapManifestParser {
         String packName = parsePackName(root);
         Optional<String> packId = parseOptionalIdentifier(root, "pack_id");
         Optional<String> keyId = parseOptionalIdentifier(root, "key_id");
+        boolean declaredAllowSignedHttp = parseOptionalBoolean(root, "allow_signed_http", false);
+        boolean allowOfflineFallback = parseOptionalBoolean(root, "allow_offline_fallback", false);
+        if (declaredAllowSignedHttp && signedHttpOrigin == null) {
+            throw new BootstrapException(
+                    BootstrapErrorCode.INSECURE_SCHEME,
+                    "HTTPS chiffon:// bootstrap manifest must not set allow_signed_http=true; use explicit chiffon-http://"
+            );
+        }
         List<String> allowedHosts = parseAllowedHosts(root);
         HostPolicy hostPolicy = new HostPolicy(allowedHosts);
 
         String releaseUrlRaw = requireNonBlankString(root, "release_url");
-        URI releaseUrl = validateHostAllowedUrl("release_url", releaseUrlRaw, hostPolicy, allowLoopbackHttpForTesting);
+        URI releaseUrl = validateHostAllowedUrl("release_url", releaseUrlRaw, hostPolicy, allowLoopbackHttpForTesting, signedHttpOrigin);
 
+        // Red Line 1: mirrors ALWAYS remain strictly HTTPS even under chiffon-http://
         List<MirrorSpec> mirrors = parseMirrors(root, hostPolicy, allowLoopbackHttpForTesting);
-        VerifyConfig verify = parseVerifyConfig(root, keyA, allowLoopbackHttpForTesting);
+        VerifyConfig verify = parseVerifyConfig(root, keyA, allowLoopbackHttpForTesting, signedHttpOrigin);
+
+        boolean effectiveAllowSignedHttp = signedHttpOrigin != null || declaredAllowSignedHttp;
 
         return new BootstrapManifest(
                 schemaVersion,
@@ -102,7 +132,9 @@ public final class BootstrapManifestParser {
                 mirrors,
                 allowedHosts,
                 verify,
-                packId
+                packId,
+                effectiveAllowSignedHttp,
+                allowOfflineFallback
         );
     }
 
@@ -231,7 +263,8 @@ public final class BootstrapManifestParser {
     private static VerifyConfig parseVerifyConfig(
             JsonValue.JsonObject root,
             PublicKey keyA,
-            boolean allowLoopbackHttpForTesting
+            boolean allowLoopbackHttpForTesting,
+            SignedHttpOrigin signedHttpOrigin
     ) {
         boolean verifyRequired = parseOptionalBoolean(root, "verify_required", false);
 
@@ -244,7 +277,7 @@ public final class BootstrapManifestParser {
             }
             if (!s.value().isBlank()) {
                 hasVerifyUrl = true;
-                verifyUrl = validateHttpsOrTestingLoopback("verify_url", s.value().trim(), allowLoopbackHttpForTesting);
+                verifyUrl = validateHttpsOrAllowedHttp("verify_url", s.value().trim(), allowLoopbackHttpForTesting, signedHttpOrigin);
             }
         }
 
@@ -301,7 +334,17 @@ public final class BootstrapManifestParser {
             HostPolicy hostPolicy,
             boolean allowLoopbackHttpForTesting
     ) {
-        URI uri = validateHttpsOrTestingLoopback(fieldPath, rawUrl, allowLoopbackHttpForTesting);
+        return validateHostAllowedUrl(fieldPath, rawUrl, hostPolicy, allowLoopbackHttpForTesting, null);
+    }
+
+    private static URI validateHostAllowedUrl(
+            String fieldPath,
+            String rawUrl,
+            HostPolicy hostPolicy,
+            boolean allowLoopbackHttpForTesting,
+            SignedHttpOrigin signedHttpOrigin
+    ) {
+        URI uri = validateHttpsOrAllowedHttp(fieldPath, rawUrl, allowLoopbackHttpForTesting, signedHttpOrigin);
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         if (!hostPolicy.isHostAllowed(host)) {
             throw new BootstrapException(
@@ -312,10 +355,11 @@ public final class BootstrapManifestParser {
         return uri;
     }
 
-    private static URI validateHttpsOrTestingLoopback(
+    private static URI validateHttpsOrAllowedHttp(
             String fieldPath,
             String rawUrl,
-            boolean allowLoopbackHttpForTesting
+            boolean allowLoopbackHttpForTesting,
+            SignedHttpOrigin signedHttpOrigin
     ) {
         try {
             if (allowLoopbackHttpForTesting && rawUrl.regionMatches(true, 0, "http://", 0, 7)) {
@@ -329,7 +373,7 @@ public final class BootstrapManifestParser {
                 }
                 return URI.create(rawUrl);
             }
-            return HostPolicy.validateHttpsUrl(rawUrl);
+            return HostPolicy.validateHttpOrHttpsUrl(rawUrl, signedHttpOrigin);
         } catch (SecurityPolicyException e) {
             BootstrapErrorCode code = e.getErrorCode() == SecurityErrorCode.INSECURE_SCHEME
                     ? BootstrapErrorCode.INSECURE_SCHEME

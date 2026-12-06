@@ -8,6 +8,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.security.SignedHttpOrigin;
 
 import java.io.IOException;
 import java.net.URI;
@@ -122,10 +123,16 @@ public final class UpdaterConfigLoader {
         int configVersion = validateConfigVersion(root, violations);
         String packName = validatePackName(root, violations);
         Optional<String> packId = validateOptionalPackId(root, violations);
+        boolean allowSignedHttp = validateOptionalBoolean(root, "allow_signed_http", false, violations);
+        boolean allowOfflineFallback = validateOptionalBoolean(root, "allow_offline_fallback", false, violations);
         List<String> allowedHosts = validateAllowedHosts(root, violations);
         HostPolicy hostPolicy = allowedHosts.isEmpty() ? null : new HostPolicy(allowedHosts);
-        URI releaseUrl = validateReleaseUrl(root, hostPolicy, allowLoopbackHttp, violations);
+        URI releaseUrl = validateReleaseUrl(root, hostPolicy, allowLoopbackHttp, allowSignedHttp, violations);
+        SignedHttpOrigin boundSignedOrigin = (allowSignedHttp && releaseUrl != null && "http".equalsIgnoreCase(releaseUrl.getScheme()))
+                ? SignedHttpOrigin.fromHttpUri(releaseUrl)
+                : null;
         List<TrustedKey> trustedKeys = validateTrustedKeys(root, violations);
+        // Red Line 1: mirrors ALWAYS remain HTTPS-only even when allow_signed_http = true
         List<MirrorSpec> mirrorSpecs = validateMirrors(root, hostPolicy, allowLoopbackHttp, violations);
         List<URI> mirrors = mirrorSpecs.stream().map(MirrorSpec::baseUrl).toList();
         int concurrency = validateConcurrency(root, violations);
@@ -133,7 +140,7 @@ public final class UpdaterConfigLoader {
         ThemeConfig theme = validateTheme(root, violations);
         boolean restartAfterUpdate = validateOptionalBoolean(root, "restart_after_update", true, violations);
         String channel = validateChannel(root, violations);
-        VerifyConfig verifyConfig = validateVerifyConfig(root, trustedKeys, allowLoopbackHttp, violations);
+        VerifyConfig verifyConfig = validateVerifyConfig(root, trustedKeys, allowLoopbackHttp, boundSignedOrigin, violations);
         BackgroundConfig background = validateBackgroundConfig(root, hostPolicy, allowLoopbackHttp, violations);
         BrandingConfig branding = validateBrandingConfig(root, violations);
 
@@ -157,7 +164,9 @@ public final class UpdaterConfigLoader {
                 mirrorSpecs,
                 background,
                 branding,
-                packId
+                packId,
+                allowSignedHttp,
+                allowOfflineFallback
         );
     }
 
@@ -273,6 +282,7 @@ public final class UpdaterConfigLoader {
             JsonValue.JsonObject root,
             HostPolicy hostPolicy,
             boolean allowLoopbackHttp,
+            boolean allowSignedHttp,
             List<FieldViolation> violations
     ) {
         JsonValue val = root.get("release_url");
@@ -284,7 +294,30 @@ public final class UpdaterConfigLoader {
             violations.add(new FieldViolation("release_url", ConfigErrorCode.INVALID_TYPE, "'release_url' must be an HTTPS URL string"));
             return null;
         }
-        return validateUrlField("release_url", str.value(), hostPolicy, true, allowLoopbackHttp, violations);
+        String rawUrl = str.value();
+        if (allowSignedHttp && isLoopbackHttpCandidate(rawUrl)) {
+            try {
+                URI parsed = HostPolicy.validateUrlStructure(rawUrl);
+                if (hostPolicy != null) {
+                    String host = parsed.getHost().toLowerCase(Locale.ROOT);
+                    if (!hostPolicy.isHostAllowed(host)) {
+                        throw new SecurityPolicyException(
+                                SecurityErrorCode.HOST_NOT_ALLOWED,
+                                rawUrl,
+                                "Host '" + host + "' is not in allowed_hosts: " + hostPolicy.allowedHosts()
+                        );
+                    }
+                }
+                return parsed;
+            } catch (SecurityPolicyException e) {
+                ConfigErrorCode code = e.getErrorCode() == SecurityErrorCode.HOST_NOT_ALLOWED
+                        ? ConfigErrorCode.HOST_NOT_ALLOWED
+                        : ConfigErrorCode.INVALID_URL;
+                violations.add(new FieldViolation("release_url", code, e.getMessage()));
+                return null;
+            }
+        }
+        return validateUrlField("release_url", rawUrl, hostPolicy, true, allowLoopbackHttp, null, violations);
     }
 
     private static List<TrustedKey> validateTrustedKeys(JsonValue.JsonObject root, List<FieldViolation> violations) {
@@ -500,6 +533,7 @@ public final class UpdaterConfigLoader {
             JsonValue.JsonObject root,
             List<TrustedKey> trustedKeys,
             boolean allowLoopbackHttp,
+            SignedHttpOrigin boundSignedOrigin,
             List<FieldViolation> violations
     ) {
         boolean verifyRequired = validateOptionalBoolean(root, "verify_required", false, violations);
@@ -513,8 +547,9 @@ public final class UpdaterConfigLoader {
                 violations.add(new FieldViolation("verify_url", ConfigErrorCode.INVALID_TYPE, "'verify_url' must be an HTTPS URL string"));
             } else if (!str.value().isBlank()) {
                 hasVerifyUrlField = true;
-                // Per spec §12.1, verify_url is an explicitly configured handshake endpoint: HTTPS required, host independent of CDN allowed_hosts
-                verifyUrl = validateUrlField("verify_url", str.value(), null, false, allowLoopbackHttp, violations);
+                // Per spec §12.1, verify_url is an explicitly configured handshake endpoint: HTTPS required,
+                // OR cleartext HTTP strictly matching the exact bound primary SignedHttpOrigin (Red Line 1).
+                verifyUrl = validateUrlField("verify_url", str.value(), null, false, allowLoopbackHttp, boundSignedOrigin, violations);
             }
         }
 
@@ -649,6 +684,18 @@ public final class UpdaterConfigLoader {
             boolean allowLoopbackHttp,
             List<FieldViolation> violations
     ) {
+        return validateUrlField(field, rawUrl, hostPolicy, requireAllowedHost, allowLoopbackHttp, null, violations);
+    }
+
+    private static URI validateUrlField(
+            String field,
+            String rawUrl,
+            HostPolicy hostPolicy,
+            boolean requireAllowedHost,
+            boolean allowLoopbackHttp,
+            SignedHttpOrigin boundSignedOrigin,
+            List<FieldViolation> violations
+    ) {
         try {
             if (allowLoopbackHttp && isLoopbackHttpCandidate(rawUrl)) {
                 URI uri = validateLoopbackHttpUrl(rawUrl);
@@ -665,9 +712,9 @@ public final class UpdaterConfigLoader {
                 return uri;
             }
             if (requireAllowedHost && hostPolicy != null) {
-                return hostPolicy.validateAllowedUrl(rawUrl);
+                return hostPolicy.validateAllowedUrl(rawUrl, boundSignedOrigin);
             }
-            return HostPolicy.validateHttpsUrl(rawUrl);
+            return HostPolicy.validateHttpOrHttpsUrl(rawUrl, boundSignedOrigin);
         } catch (SecurityPolicyException e) {
             ConfigErrorCode code = e.getErrorCode() == SecurityErrorCode.HOST_NOT_ALLOWED
                     ? ConfigErrorCode.HOST_NOT_ALLOWED

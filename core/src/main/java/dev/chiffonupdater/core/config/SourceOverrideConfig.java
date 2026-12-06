@@ -17,7 +17,9 @@ public record SourceOverrideConfig(
         String verifyPublicKey,
         Boolean verifyRequired,
         String confirmedSourceId,
-        String packId
+        String packId,
+        boolean allowSignedHttp,
+        boolean allowOfflineFallback
 ) {
     public record TrustedKeyEntry(String keyId, String publicKeyBase64) {
         public TrustedKeyEntry {
@@ -35,8 +37,24 @@ public record SourceOverrideConfig(
             "",
             null,
             "",
-            ""
+            "",
+            false,
+            false
     );
+
+    public SourceOverrideConfig(
+            boolean enabled,
+            String releaseUrl,
+            List<TrustedKeyEntry> trustedKeys,
+            List<String> allowedHosts,
+            String verifyUrl,
+            String verifyPublicKey,
+            Boolean verifyRequired,
+            String confirmedSourceId,
+            String packId
+    ) {
+        this(enabled, releaseUrl, trustedKeys, allowedHosts, verifyUrl, verifyPublicKey, verifyRequired, confirmedSourceId, packId, false, false);
+    }
 
     public SourceOverrideConfig(
             boolean enabled,
@@ -48,7 +66,7 @@ public record SourceOverrideConfig(
             Boolean verifyRequired,
             String confirmedSourceId
     ) {
-        this(enabled, releaseUrl, trustedKeys, allowedHosts, verifyUrl, verifyPublicKey, verifyRequired, confirmedSourceId, "");
+        this(enabled, releaseUrl, trustedKeys, allowedHosts, verifyUrl, verifyPublicKey, verifyRequired, confirmedSourceId, "", false, false);
     }
 
     public SourceOverrideConfig {
@@ -71,7 +89,9 @@ public record SourceOverrideConfig(
                 verifyPublicKey,
                 verifyRequired,
                 nextEnabled ? confirmedSourceId : "",
-                packId
+                packId,
+                allowSignedHttp,
+                allowOfflineFallback
         );
     }
 }

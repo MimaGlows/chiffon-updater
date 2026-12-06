@@ -67,6 +67,12 @@ public final class UpdaterConfigWriter {
 
         root.put("restart_after_update", new JsonValue.JsonBoolean(config.restartAfterUpdate()));
         root.put("channel", new JsonValue.JsonString(config.channel()));
+        if (config.allowSignedHttp()) {
+            root.put("allow_signed_http", new JsonValue.JsonBoolean(true));
+        }
+        if (config.allowOfflineFallback()) {
+            root.put("allow_offline_fallback", new JsonValue.JsonBoolean(true));
+        }
 
         VerifyConfig verify = config.verify();
         if (verify.isConfigured()) {

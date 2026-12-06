@@ -16,6 +16,8 @@
 *.key
 *.p12
 *.jks
+key-a.enc.json
+*.enc.json
 .env
 .env.*
 

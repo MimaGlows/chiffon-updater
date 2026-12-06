@@ -59,6 +59,7 @@ import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 import dev.chiffonupdater.core.state.LocalState;
+import dev.chiffonupdater.core.state.OfflineFallbackPolicy;
 import dev.chiffonupdater.core.state.StateLoadResult;
 import dev.chiffonupdater.core.state.StateStore;
 import dev.chiffonupdater.core.tx.BackupMove;
@@ -148,8 +149,38 @@ public final class UpdateSessionController {
             UpdaterDiagnosticFormatter.ErrorReport errorReport,
             String statusNoteKey,
             EnvironmentChecker.CheckResult environmentCheckResult,
-            MaintenanceStatus maintenanceStatus
+            MaintenanceStatus maintenanceStatus,
+            boolean signedHttpMode,
+            boolean offlineFallbackAvailable,
+            String offlineFallbackVersion
     ) {
+        public UiState(
+                GateStatus gateStatus,
+                String packName,
+                int accentArgb,
+                boolean firstInstall,
+                String currentVersion,
+                String targetVersion,
+                String verifiedKeyFingerprint,
+                String verifiedPublishedRaw,
+                AnnouncementContent announcement,
+                String liveNoticeTitle,
+                String liveNoticeBody,
+                PasscodePromptContext passcodePrompt,
+                boolean passcodeSubmitting,
+                UpdaterDiagnosticFormatter.ErrorReport errorReport,
+                String statusNoteKey,
+                EnvironmentChecker.CheckResult environmentCheckResult,
+                MaintenanceStatus maintenanceStatus
+        ) {
+            this(
+                    gateStatus, packName, accentArgb, firstInstall, currentVersion, targetVersion,
+                    verifiedKeyFingerprint, verifiedPublishedRaw, announcement, liveNoticeTitle, liveNoticeBody,
+                    passcodePrompt, passcodeSubmitting, errorReport, statusNoteKey, environmentCheckResult,
+                    maintenanceStatus, false, false, null
+            );
+        }
+
         public UiState(
                 GateStatus gateStatus,
                 String packName,
@@ -171,7 +202,8 @@ public final class UpdateSessionController {
             this(
                     gateStatus, packName, accentArgb, firstInstall, currentVersion, targetVersion,
                     verifiedKeyFingerprint, verifiedPublishedRaw, announcement, liveNoticeTitle, liveNoticeBody,
-                    passcodePrompt, passcodeSubmitting, errorReport, statusNoteKey, environmentCheckResult, null
+                    passcodePrompt, passcodeSubmitting, errorReport, statusNoteKey, environmentCheckResult, null,
+                    false, false, null
             );
         }
 
@@ -195,7 +227,8 @@ public final class UpdateSessionController {
             this(
                     gateStatus, packName, accentArgb, firstInstall, currentVersion, targetVersion,
                     verifiedKeyFingerprint, verifiedPublishedRaw, announcement, liveNoticeTitle, liveNoticeBody,
-                    passcodePrompt, passcodeSubmitting, errorReport, statusNoteKey, null, null
+                    passcodePrompt, passcodeSubmitting, errorReport, statusNoteKey, null, null,
+                    false, false, null
             );
         }
 
@@ -217,6 +250,9 @@ public final class UpdateSessionController {
                     null,
                     null,
                     null,
+                    null,
+                    false,
+                    false,
                     null
             );
         }
@@ -265,6 +301,7 @@ public final class UpdateSessionController {
     private volatile Supplier<Path> selfModJarPathSupplier = UpdateSessionController::detectSelfModJarPath;
     private volatile Function<HostPolicy, ManifestBytesFetcher> manifestFetcherFactory =
             hostPolicy -> new ManifestHttpFetcher(hostPolicy)::fetchBytes;
+    private volatile boolean customManifestFetcherFactorySet = false;
     private volatile BiFunction<dev.chiffonupdater.core.config.VerifyConfig, VerifiedRelease, HandshakeVerificationResult> handshakeVerifier = null;
     private volatile long helperLockWaitTimeoutMs = 30_000L;
     private volatile long helperLockPollMs = 500L;
@@ -393,9 +430,61 @@ public final class UpdateSessionController {
     }
 
     public void setManifestFetcherFactory(Function<HostPolicy, ManifestBytesFetcher> factory) {
+        this.customManifestFetcherFactorySet = (factory != null);
         this.manifestFetcherFactory = factory != null
                 ? factory
                 : hostPolicy -> new ManifestHttpFetcher(hostPolicy)::fetchBytes;
+    }
+
+    /**
+     * Resolves the i18n key for line 4 of the loading screen header, distinguishing standard HTTPS
+     * verification from constrained signed-HTTP direct transport.
+     */
+    public static String verifiedSignatureTranslationKey(boolean signedHttpMode) {
+        return signedHttpMode
+                ? "chiffon_updater.signature.verified_signed_http"
+                : "chiffon_updater.signature.verified";
+    }
+
+    /**
+     * Releases the startup gate using the previously verified local installation when
+     * {@code allow_offline_fallback = true} and the update server is unreachable.
+     * Refuses if offline fallback was not authorized for the current failure.
+     */
+    public boolean proceedOfflineWithLocalVersion() {
+        UiState current = uiState.get();
+        if (!current.offlineFallbackAvailable() || current.offlineFallbackVersion() == null
+                || current.offlineFallbackVersion().isBlank()) {
+            logger.warn("Rejected offline fallback request: not eligible for current error state");
+            return false;
+        }
+        String localVersion = current.offlineFallbackVersion();
+        logger.warn("Player entered game via offline fallback with local installed version " + localVersion);
+        pendingTitleToastKey.set("chiffon_updater.toast.offline_mode_entered");
+        gateCleared.set(true);
+        updateUi(prev -> new UiState(
+                GateStatus.UP_TO_DATE,
+                prev.packName(),
+                prev.accentArgb(),
+                false,
+                localVersion,
+                localVersion,
+                prev.verifiedKeyFingerprint(),
+                prev.verifiedPublishedRaw(),
+                prev.announcement(),
+                prev.liveNoticeTitle(),
+                prev.liveNoticeBody(),
+                null,
+                false,
+                null,
+                null,
+                null,
+                null,
+                prev.signedHttpMode(),
+                false,
+                null
+        ));
+        return true;
     }
 
     public void setHandshakeVerifier(
@@ -846,7 +935,12 @@ public final class UpdateSessionController {
                 prev.passcodePrompt(),
                 true,
                 prev.errorReport(),
-                prev.statusNoteKey()
+                prev.statusNoteKey(),
+                prev.environmentCheckResult(),
+                prev.maintenanceStatus(),
+                prev.signedHttpMode(),
+                false,
+                null
         ));
         future.complete(Optional.of(enteredPasscode == null ? "" : enteredPasscode));
     }
@@ -886,6 +980,10 @@ public final class UpdateSessionController {
 
     private void runWorker(boolean resetCircuitBreaker, boolean repairMode) {
         Set<String> redactKeys = Set.of();
+        UpdaterConfig activeConfig = null;
+        StateLoadResult activeLocalStateLoad = null;
+        String activeSourceId = null;
+        boolean inManifestOrHandshakeStage = false;
         try {
             logger.info("Starting Chiffon Updater check in " + instanceRoot
                     + " (Java " + System.getProperty("java.version") + ", " + PlatformDetector.detectCurrent().manifestKey() + ")");
@@ -920,9 +1018,17 @@ public final class UpdateSessionController {
                 effective = EffectiveConfigResolver.resolve(bundled, userPrefs);
             }
             UpdaterConfig config = effective.effectiveConfig();
+            activeConfig = config;
+            activeSourceId = effective.sourceId();
+            final boolean signedHttpActive = config.isSignedHttpActive();
             this.usingSourceOverride = effective.usingSourceOverride();
             int accentArgb = parseHexRgb(config.theme().accent());
             activeTrustedFingerprint = config.trustedKeys().isEmpty() ? "" : config.trustedKeys().get(0).shortFingerprint();
+            if (signedHttpActive) {
+                logger.warn("Signed-HTTP mode is ACTIVE for bound primary origin "
+                        + config.signedHttpOrigin().map(o -> o.displayAuthority()).orElse("unknown")
+                        + " (Ed25519 signature & SHA-256 verification remain strictly enforced; third-party links remain HTTPS-only)");
+            }
             if (effective.usingSourceOverride()) {
                 logger.warn("Custom receive source_override is ACTIVE (source_id=" + effective.sourceId().substring(0, 16)
                         + ", release_url=" + config.releaseUrl() + ")");
@@ -948,7 +1054,12 @@ public final class UpdateSessionController {
                         null,
                         false,
                         null,
-                        "chiffon_updater.status.helper_in_progress"
+                        "chiffon_updater.status.helper_in_progress",
+                        null,
+                        null,
+                        signedHttpActive,
+                        false,
+                        null
                 ));
                 long deadline = System.nanoTime() + (helperLockWaitTimeoutMs * 1_000_000L);
                 while (isHelperLockHeld(instanceRoot) && System.nanoTime() < deadline) {
@@ -981,6 +1092,7 @@ public final class UpdateSessionController {
             }
 
             StateLoadResult localStateLoad = StateStore.load(instanceRoot);
+            activeLocalStateLoad = localStateLoad;
             final boolean initialStateMissing = (localStateLoad.status() == StateLoadResult.Status.MISSING);
             LocalState localState = localStateLoad.state();
             String installedVersion = localState.installedVersionOptional().orElse(null);
@@ -1002,6 +1114,11 @@ public final class UpdateSessionController {
                     null,
                     false,
                     null,
+                    null,
+                    null,
+                    null,
+                    signedHttpActive,
+                    false,
                     null
             ));
 
@@ -1055,10 +1172,13 @@ public final class UpdateSessionController {
 
             // 3. Fetch & verify offline signature chain: release.json + .sig -> Key B Handshake -> Environment -> Agreement (FR-3.1~3.3, P1-1)
             progressTracker.setPhase(SyncPhase.VERIFYING_SIGNATURES, "");
-            ManifestBytesFetcher manifestFetcher = manifestFetcherFactory.apply(config.hostPolicy());
+            ManifestBytesFetcher manifestFetcher = customManifestFetcherFactorySet
+                    ? manifestFetcherFactory.apply(config.hostPolicy())
+                    : new ManifestHttpFetcher(config.createUrlValidator())::fetchBytes;
             URI releaseUrl = config.releaseUrl();
             URI sigUrl = ManifestHttpFetcher.deriveSignatureUrl(releaseUrl);
 
+            inManifestOrHandshakeStage = true;
             byte[] rawReleaseBytes = manifestFetcher.fetchBytes(releaseUrl, true, ManifestHttpFetcher.MAX_MANIFEST_BYTES);
             byte[] rawSigBytes = manifestFetcher.fetchBytes(sigUrl, true, 16 * 1024);
             String sigBase64 = new String(rawSigBytes, StandardCharsets.UTF_8).trim();
@@ -1077,7 +1197,13 @@ public final class UpdateSessionController {
             BiFunction<dev.chiffonupdater.core.config.VerifyConfig, VerifiedRelease, HandshakeVerificationResult> hsFn = this.handshakeVerifier;
             HandshakeVerificationResult handshakeResult = hsFn != null
                     ? hsFn.apply(config.verify(), verifiedRelease)
-                    : new HandshakeClient(config.hostPolicy()).verify(config.verify(), verifiedRelease);
+                    : new HandshakeClient(
+                            config.createHandshakeUrlValidator(),
+                            config.hostPolicy(),
+                            HandshakeClient.DEFAULT_TIMEOUT,
+                            java.time.Clock.systemUTC()
+                    ).verify(config.verify(), verifiedRelease);
+            inManifestOrHandshakeStage = false;
             String liveNoticeTitle = null;
             String liveNoticeBody = null;
             DownloadAuthorizer effectiveAuthorizer = customAuthorizer != null
@@ -1118,17 +1244,30 @@ public final class UpdateSessionController {
                             null,
                             null,
                             null,
-                            maint
+                            maint,
+                            signedHttpActive,
+                            false,
+                            null
                     ));
                     return;
                 }
                 if (customAuthorizer == null && config.verify().verifyUrl().isPresent()) {
                     Optional<DownloadAuthDescriptor> authOpt = handshakeResult.downloadAuth();
                     if (authOpt.isPresent()) {
-                        effectiveAuthorizer = new HandshakeDownloadAuthorizer(
-                                config.verify().verifyUrl().get(),
-                                authOpt.get()
-                        );
+                        URI verifyUri = config.verify().verifyUrl().get();
+                        if ("http".equalsIgnoreCase(verifyUri.getScheme())) {
+                            if (authOpt.get().required()) {
+                                throw DownloadAuthException.plaintextAuthForbidden(
+                                        "Server requires /pack/auth passcode over cleartext http:// ("
+                                                + verifyUri + "); plaintext credential transmission is forbidden"
+                                );
+                            }
+                        } else {
+                            effectiveAuthorizer = new HandshakeDownloadAuthorizer(
+                                    verifyUri,
+                                    authOpt.get()
+                            );
+                        }
                     }
                 }
             } else if (handshakeResult.warningMessage().isPresent()) {
@@ -1167,7 +1306,11 @@ public final class UpdateSessionController {
                         false,
                         null,
                         null,
-                        envCheck
+                        envCheck,
+                        null,
+                        signedHttpActive,
+                        false,
+                        null
                 ));
                 return;
             }
@@ -1250,7 +1393,12 @@ public final class UpdateSessionController {
                     null,
                     false,
                     null,
-                    repairMode ? "chiffon_updater.status.repairing" : null
+                    repairMode ? "chiffon_updater.status.repairing" : null,
+                    null,
+                    null,
+                    signedHttpActive,
+                    false,
+                    null
             ));
 
             byte[] rawPackBytes = manifestFetcher.fetchBytes(
@@ -1368,7 +1516,7 @@ public final class UpdateSessionController {
             };
             try (DownloadEngine downloadEngine = new DownloadEngine(
                     dlConfig,
-                    UrlValidator.fromHostPolicy(config.hostPolicy()),
+                    config.createUrlValidator(),
                     effectiveAuthorizer,
                     uiPasscodePrompt,
                     runtimeControl
@@ -1425,10 +1573,30 @@ public final class UpdateSessionController {
             }
         } catch (ConfigValidationException cve) {
             logger.error("Configuration validation failed (FR-2.2)", cve, redactKeys);
-            publishThrowableError(cve, redactKeys);
+            publishThrowableError(cve, redactKeys, false, null);
         } catch (Throwable t) {
+            int httpStatus = (t instanceof ManifestHttpFetcher.ManifestFetchException mfe) ? mfe.httpStatus() : -1;
+            boolean allowOffline = false;
+            String offlineVersion = null;
+            if (inManifestOrHandshakeStage && activeConfig != null) {
+                OfflineFallbackPolicy.Decision decision = OfflineFallbackPolicy.evaluate(
+                        activeConfig.allowOfflineFallback(),
+                        activeLocalStateLoad,
+                        activeSourceId,
+                        t,
+                        httpStatus
+                );
+                if (decision.allowed()) {
+                    allowOffline = true;
+                    offlineVersion = decision.installedVersion();
+                    logger.warn("Offline fallback eligible (" + decision.reason()
+                            + "); offering 'Enter game with local version " + offlineVersion + "'");
+                } else if (activeConfig.allowOfflineFallback()) {
+                    logger.warn("Offline fallback DENIED despite allow_offline_fallback=true: " + decision.reason());
+                }
+            }
             logger.error("Update flow failed", t, redactKeys);
-            publishThrowableError(t, redactKeys);
+            publishThrowableError(t, redactKeys, allowOffline, offlineVersion);
         } finally {
             pendingPasscodeFuture.set(null);
             pendingAgreementFuture.set(null);
@@ -1458,7 +1626,12 @@ public final class UpdateSessionController {
                 null,
                 false,
                 null,
-                prev.statusNoteKey()
+                prev.statusNoteKey(),
+                null,
+                null,
+                prev.signedHttpMode(),
+                false,
+                null
         ));
         try {
             Optional<Map<String, Boolean>> result = future.get();
@@ -1478,7 +1651,12 @@ public final class UpdateSessionController {
                         null,
                         false,
                         null,
-                        prev.statusNoteKey()
+                        prev.statusNoteKey(),
+                        null,
+                        null,
+                        prev.signedHttpMode(),
+                        false,
+                        null
                 ));
             }
             return result;
@@ -1508,7 +1686,12 @@ public final class UpdateSessionController {
                 null,
                 false,
                 null,
-                prev.statusNoteKey()
+                prev.statusNoteKey(),
+                null,
+                null,
+                prev.signedHttpMode(),
+                false,
+                null
         ));
         try {
             Boolean confirmed = future.get();
@@ -1528,7 +1711,12 @@ public final class UpdateSessionController {
                         null,
                         false,
                         null,
-                        prev.statusNoteKey()
+                        prev.statusNoteKey(),
+                        null,
+                        null,
+                        prev.signedHttpMode(),
+                        false,
+                        null
                 ));
                 return true;
             }
@@ -1565,6 +1753,11 @@ public final class UpdateSessionController {
                 null,
                 false,
                 null,
+                null,
+                null,
+                null,
+                config.isSignedHttpActive(),
+                false,
                 null
         ));
         try {
@@ -1585,7 +1778,12 @@ public final class UpdateSessionController {
                         null,
                         false,
                         null,
-                        prev.statusNoteKey()
+                        prev.statusNoteKey(),
+                        null,
+                        null,
+                        prev.signedHttpMode(),
+                        false,
+                        null
                 ));
                 return true;
             }
@@ -1615,6 +1813,11 @@ public final class UpdateSessionController {
                 context,
                 false,
                 null,
+                null,
+                null,
+                null,
+                prev.signedHttpMode(),
+                false,
                 null
         ));
         try {
@@ -1634,6 +1837,11 @@ public final class UpdateSessionController {
                     null,
                     false,
                     null,
+                    null,
+                    null,
+                    null,
+                    prev.signedHttpMode(),
+                    false,
                     null
             ));
             return result;
@@ -1818,7 +2026,12 @@ public final class UpdateSessionController {
                 null,
                 false,
                 null,
-                noteKey
+                noteKey,
+                null,
+                null,
+                prev.signedHttpMode(),
+                false,
+                null
         ));
     }
 
@@ -1839,7 +2052,12 @@ public final class UpdateSessionController {
                 null,
                 false,
                 null,
-                noteKey
+                noteKey,
+                null,
+                null,
+                prev.signedHttpMode(),
+                false,
+                null
         ));
         if (scheduleShutdown) {
             Thread stopThread = new Thread(() -> {
@@ -1890,6 +2108,15 @@ public final class UpdateSessionController {
     }
 
     private void publishThrowableError(Throwable t, Set<String> extraRedactKeys) {
+        publishThrowableError(t, extraRedactKeys, false, null);
+    }
+
+    private void publishThrowableError(
+            Throwable t,
+            Set<String> extraRedactKeys,
+            boolean offlineFallbackAvailable,
+            String offlineFallbackVersion
+    ) {
         UpdaterDiagnosticFormatter.ErrorReport report = UpdaterDiagnosticFormatter.fromThrowable(
                 t,
                 instanceRoot,
@@ -1911,7 +2138,12 @@ public final class UpdateSessionController {
                 null,
                 false,
                 report,
-                null
+                null,
+                null,
+                null,
+                prev.signedHttpMode(),
+                offlineFallbackAvailable,
+                offlineFallbackVersion
         ));
     }
 

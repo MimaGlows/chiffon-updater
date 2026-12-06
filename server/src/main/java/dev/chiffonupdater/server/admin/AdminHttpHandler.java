@@ -110,6 +110,7 @@ public final class AdminHttpHandler {
     private final AdminContentStore contentStore;
     private final Clock clock;
     private final List<String> allowedHosts;
+    private final boolean requireLoopbackPeer;
     private final SecureRandom nonceRandom = new SecureRandom();
     private final String adminHtmlTemplate;
 
@@ -120,7 +121,7 @@ public final class AdminHttpHandler {
             AdminContentStore contentStore,
             Clock clock
     ) {
-        this(bridge, ipResolver, auditLogger, contentStore, clock, List.of());
+        this(bridge, ipResolver, auditLogger, contentStore, clock, List.of(), false);
     }
 
     public AdminHttpHandler(
@@ -131,6 +132,18 @@ public final class AdminHttpHandler {
             Clock clock,
             List<String> allowedHosts
     ) {
+        this(bridge, ipResolver, auditLogger, contentStore, clock, allowedHosts, false);
+    }
+
+    public AdminHttpHandler(
+            OpsBridge bridge,
+            ClientIpResolver ipResolver,
+            AdminAuditLogger auditLogger,
+            AdminContentStore contentStore,
+            Clock clock,
+            List<String> allowedHosts,
+            boolean requireLoopbackPeer
+    ) {
         this.bridge = Objects.requireNonNull(bridge, "bridge");
         this.ipResolver = Objects.requireNonNull(ipResolver, "ipResolver");
         this.auditLogger = Objects.requireNonNull(auditLogger, "auditLogger");
@@ -139,6 +152,7 @@ public final class AdminHttpHandler {
         this.allowedHosts = allowedHosts != null
                 ? allowedHosts.stream().filter(Objects::nonNull).map(h -> h.trim().toLowerCase(Locale.ROOT)).filter(h -> !h.isEmpty()).toList()
                 : List.of();
+        this.requireLoopbackPeer = requireLoopbackPeer;
         this.sessionManager = new AdminSessionManager(this.clock);
         this.adminLoginLimiter = new IpRateLimiter(
                 60,
@@ -157,6 +171,10 @@ public final class AdminHttpHandler {
     public void handle(HttpExchange exchange) throws IOException {
         try {
             applySecurityHeaders(exchange);
+            if (requireLoopbackPeer && !isDirectLoopbackPeer(exchange)) {
+                sendError(exchange, 403, "loopback_only", "Admin interface is strictly restricted to loopback connections");
+                return;
+            }
             if (!verifyHostHeaderAgainstDnsRebinding(exchange)) {
                 return;
             }
@@ -791,6 +809,11 @@ public final class AdminHttpHandler {
     }
 
     // ==================== Security & HTTP Helpers ====================
+
+    private static boolean isDirectLoopbackPeer(HttpExchange exchange) {
+        java.net.InetSocketAddress remote = exchange.getRemoteAddress();
+        return remote != null && remote.getAddress() != null && remote.getAddress().isLoopbackAddress();
+    }
 
     private boolean verifyHostHeaderAgainstDnsRebinding(HttpExchange exchange) throws IOException {
         String hostHeader = exchange.getRequestHeaders().getFirst("Host");

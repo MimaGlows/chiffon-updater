@@ -3,6 +3,7 @@ package dev.chiffonupdater.core.bootstrap;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.security.SignedHttpOrigin;
 
 import java.net.Inet4Address;
 import java.net.Inet6Address;
@@ -38,6 +39,24 @@ public final class SsrfGuard {
             boolean allowPrivateAndLoopbackHttp,
             DnsResolver dnsResolver
     ) {
+        return validateTargetUrl(uri, allowPrivateAndLoopbackHttp, null, dnsResolver);
+    }
+
+    /**
+     * Validates a target URL with optional constrained {@link SignedHttpOrigin} binding.
+     *
+     * <p>Cleartext {@code http://} is permitted ONLY when {@code allowPrivateAndLoopbackHttp} is {@code true}
+     * OR when {@code signedHttpOrigin} is non-null AND matches the exact {@code (host, effectivePort)}.
+     * Private/loopback IP targets are permitted ONLY when {@code allowPrivateAndLoopbackHttp} is {@code true}
+     * OR when {@code signedHttpOrigin.allowsPrivateTarget(uri)} is {@code true} (explicit LAN/loopback direct binding);
+     * cross-host or cross-port private targets are ALWAYS blocked with {@link BootstrapErrorCode#SSRF_BLOCKED}.
+     */
+    public static URI validateTargetUrl(
+            URI uri,
+            boolean allowPrivateAndLoopbackHttp,
+            SignedHttpOrigin signedHttpOrigin,
+            DnsResolver dnsResolver
+    ) {
         Objects.requireNonNull(uri, "uri");
         DnsResolver resolver = dnsResolver != null ? dnsResolver : SYSTEM_DNS;
         String raw = uri.toASCIIString();
@@ -49,12 +68,15 @@ public final class SsrfGuard {
         boolean isHttps = "https".equalsIgnoreCase(scheme);
         boolean isHttp = "http".equalsIgnoreCase(scheme);
         if (!isHttps) {
-            if (isHttp && allowPrivateAndLoopbackHttp) {
+            boolean allowedSignedHttp = isHttp && signedHttpOrigin != null && signedHttpOrigin.matchesHttpUri(uri);
+            if (isHttp && (allowPrivateAndLoopbackHttp || allowedSignedHttp)) {
                 validateStructureAllowingHttp(raw);
             } else {
                 throw new BootstrapException(
                         BootstrapErrorCode.INSECURE_SCHEME,
-                        "Only https:// is allowed for bootstrap requests, got scheme '" + scheme + "'"
+                        "Only https:// is allowed for bootstrap requests"
+                                + (signedHttpOrigin != null ? " (except bound signed-HTTP origin " + signedHttpOrigin.displayAuthority() + ")" : "")
+                                + ", got scheme '" + scheme + "'"
                 );
             }
         } else {
@@ -76,9 +98,28 @@ public final class SsrfGuard {
         if (allowPrivateAndLoopbackHttp) {
             return uri;
         }
+        if (signedHttpOrigin != null && signedHttpOrigin.allowsPrivateTarget(uri)) {
+            return uri;
+        }
 
         validateHostAndDns(host, resolver);
         return uri;
+    }
+
+    /**
+     * Validates host/DNS against SSRF ranges with optional {@link SignedHttpOrigin} explicit-LAN pin.
+     * Any cross-host or cross-port private/loopback target is ALWAYS rejected with {@link SecurityErrorCode#SSRF_BLOCKED}.
+     */
+    public static void validateHostAndDnsAsSecurityPolicy(
+            URI uri,
+            SignedHttpOrigin signedHttpOrigin,
+            DnsResolver dnsResolver
+    ) {
+        Objects.requireNonNull(uri, "uri");
+        if (signedHttpOrigin != null && signedHttpOrigin.allowsPrivateTarget(uri)) {
+            return;
+        }
+        validateHostAndDnsAsSecurityPolicy(uri.getHost(), uri.toASCIIString(), dnsResolver);
     }
 
     /**

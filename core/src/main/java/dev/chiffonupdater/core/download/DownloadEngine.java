@@ -699,6 +699,18 @@ public final class DownloadEngine implements AutoCloseable {
                 URI wireUri = redirectCount == 0
                         ? SensitiveDataRedactor.appendOpaqueQueryParams(currentUri, material.queryParams())
                         : currentUri;
+                // Red Line 3: Never transmit auth headers or credential query parameters over cleartext HTTP
+                if ("http".equalsIgnoreCase(wireUri.getScheme())
+                        && urlValidator.forbidsPlaintextCredentials()
+                        && (!material.headers().isEmpty() || !material.queryParams().isEmpty())) {
+                    return AttemptOutcome.fail(
+                            DownloadFailureReason.HOST_NOT_ALLOWED,
+                            status,
+                            null,
+                            "Plaintext credential headers or auth parameters are forbidden over http:// transport",
+                            null
+                    );
+                }
                 HttpRequest.Builder reqBuilder = HttpRequest.newBuilder(wireUri)
                         .GET()
                         .timeout(config.requestTimeout())
@@ -779,6 +791,8 @@ public final class DownloadEngine implements AutoCloseable {
                         );
                     }
                     try {
+                        // Red Line 4: Strictly forbid https:// -> http:// redirect protocol downgrade
+                        UrlValidator.rejectHttpsToHttpDowngrade(currentUri, nextUri);
                         currentUri = urlValidator.validate(nextUri.toASCIIString());
                     } catch (SecurityPolicyException spe) {
                         return AttemptOutcome.fail(

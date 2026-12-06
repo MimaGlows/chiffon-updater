@@ -21,6 +21,7 @@ public final class DownloadAuthException extends IOException {
         RATE_LIMITED_429,
         GLOBAL_RATE_LIMITED_429,
         MAINTENANCE_MODE_503,
+        PLAINTEXT_AUTH_FORBIDDEN,
         AUTH_FAILED
     }
 
@@ -79,6 +80,10 @@ public final class DownloadAuthException extends IOException {
     public static DownloadAuthException maintenanceMode(String message, MaintenanceStatus maintenanceStatus) {
         MaintenanceStatus effective = maintenanceStatus != null ? maintenanceStatus : MaintenanceStatus.of(true, Map.of(), null);
         return new DownloadAuthException(ErrorCode.MAINTENANCE_MODE_503, message, -1, -1, Map.of(), effective, null);
+    }
+
+    public static DownloadAuthException plaintextAuthForbidden(String message) {
+        return new DownloadAuthException(ErrorCode.PLAINTEXT_AUTH_FORBIDDEN, message, -1, -1, Map.of(), null, null);
     }
 
     public static DownloadAuthException authFailed(String message, Throwable cause) {

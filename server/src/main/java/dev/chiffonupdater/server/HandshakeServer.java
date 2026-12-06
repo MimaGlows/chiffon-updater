@@ -5,6 +5,7 @@ import com.sun.net.httpserver.HttpServer;
 import dev.chiffonupdater.core.auth.PathAuthMaterial;
 import dev.chiffonupdater.core.auth.SensitiveDataRedactor;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
+import dev.chiffonupdater.core.crypto.EncryptedKeyStore;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.crypto.SignatureVerificationResult;
 import dev.chiffonupdater.core.crypto.TrustedKeyRing;
@@ -75,14 +76,17 @@ public final class HandshakeServer implements AutoCloseable {
     public static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
     public static final String ROUTE_HEALTHZ = "/healthz";
     public static final String ROUTE_HANDSHAKE = "/pack/handshake";
+    public static final String ROUTE_STATUS = "/pack/status";
     public static final String ROUTE_AUTH = "/pack/auth";
     public static final String ROUTE_POLICY = "/pack/policy";
+    public static final String ROUTE_PACK_PREFIX = "/pack/";
     public static final String ROUTE_WELL_KNOWN_BOOTSTRAP = "/.well-known/chiffon.json";
     public static final String ROUTE_WELL_KNOWN_BOOTSTRAP_SIG = "/.well-known/chiffon.json.sig";
     public static final String ROUTE_PUBLISH = "/api/publish";
     public static final String ROUTE_RELEASE = "/api/release";
     public static final String ROUTE_NOTICE = "/api/notice";
     public static final String ROUTE_AUTH_CONFIG = "/api/auth-config";
+    public static final String DEFAULT_KEY_A_STORE_FILENAME = "key-a.enc.json";
 
     private static final long MAX_STATIC_BOOTSTRAP_JSON_BYTES = 256L * 1024L;
     private static final long MAX_STATIC_BOOTSTRAP_SIG_BYTES = 4L * 1024L;
@@ -113,6 +117,7 @@ public final class HandshakeServer implements AutoCloseable {
     private final IpRateLimiter rateLimiter;
     private final AdminAuditLogger adminAuditLogger;
     private final AdminContentStore adminContentStore;
+    private final StaticPackHttpHandler staticPackHandler;
     private final Clock clock;
     private final PrintStream bootstrapOut;
 
@@ -125,6 +130,7 @@ public final class HandshakeServer implements AutoCloseable {
     private ServerStateStore.PersistedState currentState = ServerStateStore.PersistedState.EMPTY;
     private byte[] cachedHandshakeJsonBytes;
     private long cachedHandshakeRefreshAfterEpochSec;
+    private EncryptedKeyStore.UnlockedKeyHandle standaloneKeyAHandle;
 
     private HttpServer httpServer;
     private ExecutorService executor;
@@ -153,10 +159,11 @@ public final class HandshakeServer implements AutoCloseable {
                 config.trustCfConnectingIp(),
                 bootstrapOut != null ? bootstrapOut::println : System.err::println
         );
+        boolean adminTrustProxy = !config.isStandalone() && config.trustProxyHeaders();
         this.adminIpResolver = new ClientIpResolver(
-                config.trustProxyHeaders(),
+                adminTrustProxy,
                 config.trustedProxyCidrs(),
-                config.trustCfConnectingIp(),
+                !config.isStandalone() && config.trustCfConnectingIp(),
                 bootstrapOut != null ? bootstrapOut::println : System.err::println
         );
         this.rateLimiter = new IpRateLimiter(
@@ -167,6 +174,9 @@ public final class HandshakeServer implements AutoCloseable {
         );
         this.adminAuditLogger = new AdminAuditLogger(config.dataDir(), this.clock);
         this.adminContentStore = new AdminContentStore(config.dataDir(), this.clock);
+        this.staticPackHandler = (config.isStandalone() && config.staticPackDir() != null)
+                ? new StaticPackHttpHandler(config.staticPackDir())
+                : null;
     }
 
     /**
@@ -177,9 +187,11 @@ public final class HandshakeServer implements AutoCloseable {
         if (running) {
             return;
         }
+        validateStartupSecurityBoundaries();
         acquireDataDirExclusiveLock();
         try {
             initializeStateLocked();
+            validateLoadedStateSecurityBoundariesLocked();
         } catch (IOException | RuntimeException e) {
             releaseDataDirExclusiveLock();
             throw e;
@@ -213,7 +225,8 @@ public final class HandshakeServer implements AutoCloseable {
                         adminAuditLogger,
                         adminContentStore,
                         clock,
-                        config.adminAllowedHosts()
+                        config.isStandalone() ? List.of() : config.adminAllowedHosts(),
+                        config.isStandalone()
                 );
                 adminServer = HttpServer.create(
                         new InetSocketAddress(config.adminBindHost(), config.adminBindPort()),
@@ -269,13 +282,30 @@ public final class HandshakeServer implements AutoCloseable {
             InetSocketAddress addr = server.getAddress();
             bootstrapOut.println("[Chiffon HandshakeServer] Listening on http://"
                     + addr.getHostString() + ":" + addr.getPort()
-                    + " (cdn_signer=" + cdnSigner.type() + ")");
+                    + " (mode=" + config.mode().jsonValue()
+                    + ", cdn_signer=" + cdnSigner.type() + ")");
+            if (config.isStandalone()) {
+                if (config.staticPackDir() != null) {
+                    bootstrapOut.println("[Chiffon Standalone] Static pack serving enabled: /pack/* -> " + config.staticPackDir());
+                }
+                config.effectivePackBaseUrl().ifPresent(packUrl ->
+                        bootstrapOut.println("[Chiffon Standalone] Public pack_base_url : " + packUrl));
+                if (!config.trustedKeys().isEmpty()) {
+                    config.effectiveBootstrapUri(config.trustedKeys().get(0).publicKey()).ifPresent(uri ->
+                            bootstrapOut.println("[Chiffon Standalone] Client bootstrap URI : " + uri));
+                }
+                if (config.isPlaintextStandalone()) {
+                    bootstrapOut.println("[Chiffon Standalone] Plaintext HTTP mode active: /pack/auth passcode authentication is disabled; all releases remain Ed25519-signed.");
+                }
+            }
             if (adminServer != null) {
                 InetSocketAddress adminAddr = adminServer.getAddress();
                 bootstrapOut.println("[Chiffon Admin WebUI] Listening on http://"
                         + adminAddr.getHostString() + ":" + adminAddr.getPort()
-                        + " (trust_proxy_headers=" + config.trustProxyHeaders() + ")");
-                if (config.trustProxyHeaders() && config.adminAllowedHosts().isEmpty()) {
+                        + (config.isStandalone()
+                        ? " (standalone loopback-only isolation)"
+                        : " (trust_proxy_headers=" + config.trustProxyHeaders() + ")"));
+                if (!config.isStandalone() && config.trustProxyHeaders() && config.adminAllowedHosts().isEmpty()) {
                     bootstrapOut.println("[WARN] [Chiffon Admin WebUI] trust_proxy_headers=true without admin_allowed_hosts; "
                             + "configure admin_allowed_hosts to enforce Host allowlisting behind your reverse proxy.");
                 }
@@ -329,10 +359,121 @@ public final class HandshakeServer implements AutoCloseable {
             upstreamPoller.stop();
             upstreamPoller = null;
         }
-        // 4. Flush persisted state to disk
+        // 4. Lock & clear any in-memory standalone Key A handle
+        lockStandaloneKeyA();
+        // 5. Flush persisted state to disk
         flushStateOnShutdown();
-        // 5. Release exclusive data_dir lock (§5.1(5))
+        // 6. Release exclusive data_dir lock (§5.1(5))
         releaseDataDirExclusiveLock();
+    }
+
+    private void validateStartupSecurityBoundaries() throws IOException {
+        ServerConfig.assertNoDirectoryOverlap(config.dataDir(), config.staticPackDir(), config.keyAStorePath());
+        // Repeat overlap check on canonical real paths if directories/files already exist (guards symlink aliases)
+        Path realData = Files.exists(config.dataDir()) ? config.dataDir().toRealPath() : config.dataDir();
+        Path realStatic = (config.staticPackDir() != null && Files.exists(config.staticPackDir()))
+                ? config.staticPackDir().toRealPath()
+                : config.staticPackDir();
+        Path realKeyA = (config.keyAStorePath() != null && Files.exists(config.keyAStorePath()))
+                ? config.keyAStorePath().toRealPath()
+                : config.keyAStorePath();
+        ServerConfig.assertNoDirectoryOverlap(realData, realStatic, realKeyA);
+
+        if (!config.isStandalone()) {
+            // Production Key A isolation red line: Key A keystore MUST NEVER be mounted in production mode
+            if (config.keyAStorePath() != null) {
+                throw new IllegalStateException(
+                        "Security violation: key_a_store_path is strictly forbidden in production mode"
+                );
+            }
+            Path strayKeyA = config.dataDir().resolve(DEFAULT_KEY_A_STORE_FILENAME);
+            if (Files.exists(strayKeyA, LinkOption.NOFOLLOW_LINKS)) {
+                throw new IllegalStateException(
+                        "Security violation: detected Key A keystore '" + strayKeyA
+                                + "' inside data_dir while running in production mode; remove Key A from server immediately"
+                );
+            }
+        }
+    }
+
+    private void validateLoadedStateSecurityBoundariesLocked() throws IOException {
+        if (config.isPlaintextStandalone() && currentState.downloadAuthRequired()) {
+            throw new IllegalStateException(
+                    "Security violation: plaintext HTTP standalone mode forbids download_auth.required=true "
+                            + "(passcodes must never be transmitted over cleartext HTTP); disable download auth or terminate HTTPS"
+            );
+        }
+        if (config.isStandalone() && config.keyAStorePath() != null
+                && Files.exists(config.keyAStorePath(), LinkOption.NOFOLLOW_LINKS)) {
+            EncryptedKeyStore.KeyStoreMetadata meta = EncryptedKeyStore.loadMetadata(config.keyAStorePath());
+            if (Ed25519Keys.samePublicKey(meta.publicKey(), keyB.getPublic())) {
+                throw new IllegalStateException(
+                        "Security violation: standalone Key A keystore public key collides with Key B (FR-3.13)"
+                );
+            }
+        }
+    }
+
+    /**
+     * Unlocks the configured encrypted Key A keystore into memory for Ed25519 signing.
+     * Strictly permitted ONLY in {@link ServerMode#STANDALONE}.
+     */
+    public EncryptedKeyStore.KeyStoreMetadata unlockStandaloneKeyA(char[] password)
+            throws IOException, EncryptedKeyStore.KeyStoreUnlockException {
+        if (!config.isStandalone()) {
+            throw new IllegalStateException("Key A keystore operations are strictly forbidden in production mode");
+        }
+        Path storePath = config.keyAStorePath();
+        if (storePath == null) {
+            throw new IllegalStateException("No key_a_store_path is configured in standalone server config");
+        }
+        EncryptedKeyStore.KeyStoreMetadata meta = EncryptedKeyStore.loadMetadata(storePath);
+        EncryptedKeyStore.UnlockedKeyHandle handle = EncryptedKeyStore.unlock(storePath, password);
+        synchronized (stateLock) {
+            ensureInitializedForRead();
+            if (Ed25519Keys.samePublicKey(handle.publicKey(), keyB.getPublic())) {
+                handle.close();
+                throw new IllegalStateException("Standalone Key A must not equal Key B (FR-3.13)");
+            }
+            if (this.standaloneKeyAHandle != null) {
+                this.standaloneKeyAHandle.close();
+            }
+            this.standaloneKeyAHandle = handle;
+        }
+        return meta;
+    }
+
+    /**
+     * Locks and clears the in-memory standalone Key A signing handle.
+     */
+    public void lockStandaloneKeyA() {
+        synchronized (stateLock) {
+            if (this.standaloneKeyAHandle != null) {
+                this.standaloneKeyAHandle.close();
+                this.standaloneKeyAHandle = null;
+            }
+        }
+    }
+
+    public boolean isStandaloneKeyAUnlocked() {
+        synchronized (stateLock) {
+            return this.standaloneKeyAHandle != null && this.standaloneKeyAHandle.isUnlocked();
+        }
+    }
+
+    /**
+     * Signs raw untouched bytes with the unlocked in-memory standalone Key A private key.
+     */
+    public String signWithStandaloneKeyABase64(byte[] rawBytes) {
+        if (!config.isStandalone()) {
+            throw new IllegalStateException("Key A signing is strictly forbidden in production mode");
+        }
+        synchronized (stateLock) {
+            if (this.standaloneKeyAHandle == null || !this.standaloneKeyAHandle.isUnlocked()) {
+                throw new IllegalStateException("Standalone Key A keystore is locked");
+            }
+            return this.standaloneKeyAHandle.signBase64(rawBytes);
+        }
     }
 
     private void acquireDataDirExclusiveLock() throws IOException {
@@ -730,6 +871,11 @@ public final class HandshakeServer implements AutoCloseable {
      */
     public Optional<HandshakeEnvelope> updateDownloadAuth(DownloadAuthUpdate update) throws IOException {
         Objects.requireNonNull(update, "update");
+        if (config.isPlaintextStandalone() && update.required()) {
+            throw new IllegalArgumentException(
+                    "Plaintext HTTP standalone mode forbids enabling download passcode authentication (download_auth.required=true)"
+            );
+        }
         synchronized (stateLock) {
             initializeStateLocked();
             Optional<SaltedSecretHash> nextHash = currentState.passcodeHash();
@@ -898,6 +1044,36 @@ public final class HandshakeServer implements AutoCloseable {
                 return;
             }
 
+            if (path == null) {
+                sendErrorJson(exchange, 404, "not_found", "Not found", Map.of());
+                return;
+            }
+
+            // Standalone physical isolation red line: public business port strictly rejects all /api/* & admin pages
+            if (config.isStandalone()
+                    && (path.equals("/api") || path.startsWith("/api/") || path.equals("/admin.html"))) {
+                sendErrorJson(
+                        exchange,
+                        403,
+                        "admin_route_forbidden",
+                        "Admin and /api/* routes are physically isolated to loopback admin port in standalone mode",
+                        Map.of()
+                );
+                return;
+            }
+
+            // Standalone static pack files (/pack/* other than dynamic control endpoints) bypass control-plane 120/min quota
+            if (config.isStandalone()
+                    && staticPackHandler != null
+                    && path.startsWith(ROUTE_PACK_PREFIX)
+                    && !ROUTE_HANDSHAKE.equals(path)
+                    && !ROUTE_STATUS.equals(path)
+                    && !ROUTE_AUTH.equals(path)
+                    && !ROUTE_POLICY.equals(path)) {
+                staticPackHandler.handlePackRequest(exchange, path);
+                return;
+            }
+
             String clientIp = ipResolver.resolve(exchange);
 
             // Global per-IP rate limit (FR-3.19a, §1.7(3))
@@ -911,11 +1087,6 @@ public final class HandshakeServer implements AutoCloseable {
                 return;
             }
 
-            if (path == null) {
-                sendErrorJson(exchange, 404, "not_found", "Not found", Map.of());
-                return;
-            }
-
             switch (path) {
                 case ROUTE_HANDSHAKE -> {
                     if (!"GET".equalsIgnoreCase(method)) {
@@ -924,9 +1095,26 @@ public final class HandshakeServer implements AutoCloseable {
                     }
                     handleGetHandshake(exchange);
                 }
+                case ROUTE_STATUS -> {
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
+                        return;
+                    }
+                    handleGetStatus(exchange, method);
+                }
                 case ROUTE_AUTH -> {
                     if (!"POST".equalsIgnoreCase(method)) {
                         sendMethodNotAllowed(exchange, "POST");
+                        return;
+                    }
+                    if (config.isPlaintextStandalone() && !ipResolver.isHttpsViaTrustedProxy(exchange)) {
+                        sendErrorJson(
+                                exchange,
+                                403,
+                                "plaintext_auth_forbidden",
+                                "Plaintext HTTP standalone mode forbids /pack/auth passcode or credential submission",
+                                Map.of()
+                        );
                         return;
                     }
                     handlePostAuth(exchange, clientIp);
@@ -939,15 +1127,15 @@ public final class HandshakeServer implements AutoCloseable {
                     handleGetPolicy(exchange);
                 }
                 case ROUTE_WELL_KNOWN_BOOTSTRAP -> {
-                    if (!"GET".equalsIgnoreCase(method)) {
-                        sendMethodNotAllowed(exchange, "GET");
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
                         return;
                     }
                     handleGetStaticBootstrap(exchange, false);
                 }
                 case ROUTE_WELL_KNOWN_BOOTSTRAP_SIG -> {
-                    if (!"GET".equalsIgnoreCase(method)) {
-                        sendMethodNotAllowed(exchange, "GET");
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
                         return;
                     }
                     handleGetStaticBootstrap(exchange, true);
@@ -1068,6 +1256,42 @@ public final class HandshakeServer implements AutoCloseable {
         return Optional.empty();
     }
 
+    private void handleGetStatus(HttpExchange exchange, String method) throws IOException {
+        ServerStateStore.PersistedState snap;
+        synchronized (stateLock) {
+            expireNoticeIfNeededLocked();
+            snap = currentState;
+        }
+        Map<String, JsonValue> obj = new LinkedHashMap<>();
+        obj.put("status", new JsonValue.JsonString("ok"));
+        obj.put("mode", new JsonValue.JsonString(config.mode().jsonValue()));
+        obj.put("version", snap.version() != null ? new JsonValue.JsonString(snap.version()) : JsonValue.JsonNull.INSTANCE);
+        obj.put("channel", snap.channel() != null ? new JsonValue.JsonString(snap.channel()) : JsonValue.JsonNull.INSTANCE);
+        obj.put("published", snap.publishedRaw() != null ? new JsonValue.JsonString(snap.publishedRaw()) : JsonValue.JsonNull.INSTANCE);
+        obj.put("maintenance", snap.maintenance().toJson());
+        obj.put("static_pack_enabled", new JsonValue.JsonBoolean(staticPackHandler != null));
+        config.effectivePackBaseUrl().ifPresent(uri ->
+                obj.put("pack_base_url", new JsonValue.JsonString(uri.toASCIIString())));
+        if (!config.trustedKeys().isEmpty()) {
+            config.effectiveBootstrapUri(config.trustedKeys().get(0).publicKey()).ifPresent(uri ->
+                    obj.put("bootstrap_uri", new JsonValue.JsonString(uri)));
+        }
+
+        byte[] bytes = JsonWriter.writeCompact(new JsonValue.JsonObject(obj)).getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        if ("HEAD".equalsIgnoreCase(method)) {
+            exchange.getResponseHeaders().set("Content-Length", Integer.toString(bytes.length));
+            exchange.sendResponseHeaders(200, -1);
+            return;
+        }
+        exchange.sendResponseHeaders(200, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
     private void handleGetPolicy(HttpExchange exchange) throws IOException {
         Optional<AdminContentStore.PolicyDocument> opt = adminContentStore.getPolicy();
         if (opt.isEmpty() || !opt.get().input().publicEnabled()) {
@@ -1093,6 +1317,10 @@ public final class HandshakeServer implements AutoCloseable {
         }
         Path configuredJsonPath = config.bootstrapFilePath();
         if (configuredJsonPath == null) {
+            if (config.isStandalone() && staticPackHandler != null) {
+                staticPackHandler.handleWellKnownBootstrap(exchange, signatureFile);
+                return;
+            }
             sendErrorJson(exchange, 404, "not_found", "Bootstrap static hosting is not configured", Map.of());
             return;
         }
@@ -1122,6 +1350,11 @@ public final class HandshakeServer implements AutoCloseable {
         exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
         exchange.getResponseHeaders().set("Content-Security-Policy", "default-src 'none'");
         exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+        if ("HEAD".equalsIgnoreCase(exchange.getRequestMethod())) {
+            exchange.getResponseHeaders().set("Content-Length", Integer.toString(bytes.length));
+            exchange.sendResponseHeaders(200, -1);
+            return;
+        }
         exchange.sendResponseHeaders(200, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);

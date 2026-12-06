@@ -32,7 +32,9 @@ public record BootstrapManifest(
         List<MirrorSpec> mirrors,
         List<String> allowedHosts,
         VerifyConfig verify,
-        Optional<String> packId
+        Optional<String> packId,
+        boolean allowSignedHttp,
+        boolean allowOfflineFallback
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
 
@@ -43,9 +45,22 @@ public record BootstrapManifest(
             URI releaseUrl,
             List<MirrorSpec> mirrors,
             List<String> allowedHosts,
+            VerifyConfig verify,
+            Optional<String> packId
+    ) {
+        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, packId, false, false);
+    }
+
+    public BootstrapManifest(
+            int schemaVersion,
+            String packName,
+            Optional<String> keyId,
+            URI releaseUrl,
+            List<MirrorSpec> mirrors,
+            List<String> allowedHosts,
             VerifyConfig verify
     ) {
-        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, Optional.empty());
+        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, Optional.empty(), false, false);
     }
 
     public BootstrapManifest {
@@ -91,7 +106,9 @@ public record BootstrapManifest(
                 mirrors,
                 BackgroundConfig.EMPTY,
                 BrandingConfig.EMPTY,
-                packId
+                packId,
+                allowSignedHttp,
+                allowOfflineFallback
         );
     }
 
@@ -144,6 +161,12 @@ public record BootstrapManifest(
                     Ed25519Keys.encodePublicKeyBase64(verify.verifyPublicKey().orElseThrow())
             ));
             root.put("verify_required", new JsonValue.JsonBoolean(verify.verifyRequired()));
+        }
+        if (allowSignedHttp) {
+            root.put("allow_signed_http", new JsonValue.JsonBoolean(true));
+        }
+        if (allowOfflineFallback) {
+            root.put("allow_offline_fallback", new JsonValue.JsonBoolean(true));
         }
         return new JsonValue.JsonObject(root);
     }

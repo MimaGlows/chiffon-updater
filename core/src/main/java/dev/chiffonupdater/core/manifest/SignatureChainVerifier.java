@@ -43,7 +43,7 @@ public final class SignatureChainVerifier {
                 rawReleaseBytes,
                 signatureBase64,
                 config.trustedKeyRing(),
-                UrlValidator.fromHostPolicy(config.hostPolicy()),
+                config.createUrlValidator(),
                 config.channel(),
                 config.packId().orElse(null)
         );

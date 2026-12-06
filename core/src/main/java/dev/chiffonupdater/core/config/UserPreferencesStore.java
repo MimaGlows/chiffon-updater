@@ -280,6 +280,12 @@ public final class UserPreferencesStore {
         if (!so.packId().isEmpty()) {
             soObj.put("pack_id", new JsonValue.JsonString(so.packId()));
         }
+        if (so.allowSignedHttp()) {
+            soObj.put("allow_signed_http", new JsonValue.JsonBoolean(true));
+        }
+        if (so.allowOfflineFallback()) {
+            soObj.put("allow_offline_fallback", new JsonValue.JsonBoolean(true));
+        }
         root.put("source_override", new JsonValue.JsonObject(soObj));
         return new JsonValue.JsonObject(root);
     }
@@ -341,6 +347,20 @@ public final class UserPreferencesStore {
         }
         String confirmedSourceId = optString(obj, "confirmed_source_id");
         String packId = optString(obj, "pack_id");
+        boolean allowSignedHttp = false;
+        JsonValue ashVal = obj.get("allow_signed_http");
+        if (ashVal instanceof JsonValue.JsonBoolean b) {
+            allowSignedHttp = b.value();
+        } else if (ashVal != null && !(ashVal instanceof JsonValue.JsonNull)) {
+            warnings.add("'source_override.allow_signed_http' must be a boolean; defaulting to false");
+        }
+        boolean allowOfflineFallback = false;
+        JsonValue aofVal = obj.get("allow_offline_fallback");
+        if (aofVal instanceof JsonValue.JsonBoolean b) {
+            allowOfflineFallback = b.value();
+        } else if (aofVal != null && !(aofVal instanceof JsonValue.JsonNull)) {
+            warnings.add("'source_override.allow_offline_fallback' must be a boolean; defaulting to false");
+        }
 
         return new SourceOverrideConfig(
                 enabled,
@@ -351,7 +371,9 @@ public final class UserPreferencesStore {
                 verifyPubKey,
                 verifyRequired,
                 confirmedSourceId,
-                packId
+                packId,
+                allowSignedHttp,
+                allowOfflineFallback
         );
     }
 

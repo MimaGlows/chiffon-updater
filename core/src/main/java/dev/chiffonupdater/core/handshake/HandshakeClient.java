@@ -260,6 +260,15 @@ public final class HandshakeClient {
                                 e
                         );
                     }
+                    try {
+                        UrlValidator.rejectHttpsToHttpDowngrade(currentUri, next);
+                    } catch (SecurityPolicyException e) {
+                        throw new HandshakeVerificationException(
+                                HandshakeVerificationException.ErrorCode.TIMEOUT_OR_UNREACHABLE,
+                                "Handshake redirect downgrade blocked: " + e.getMessage(),
+                                e
+                        );
+                    }
                     URI validatedNext = validateHandshakeUri(next, "Handshake redirect target rejected: ");
                     String nextHost = normalizeHost(validatedNext.getHost());
                     boolean sameOriginalHost = initialHost != null && initialHost.equals(nextHost);

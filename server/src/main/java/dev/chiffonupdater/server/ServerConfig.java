@@ -1,14 +1,17 @@
 package dev.chiffonupdater.server;
 
+import dev.chiffonupdater.core.bootstrap.ChiffonUriResolver;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.crypto.TrustedKeyRing;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.server.cdn.CdnSignerConfig;
 import dev.chiffonupdater.server.security.ClientIpResolver;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.PublicKey;
@@ -16,7 +19,9 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -48,10 +53,16 @@ public record ServerConfig(
         int authSignPathsPerMinute,
         List<String> adminAllowedHosts,
         boolean trustCfConnectingIp,
-        int maxPublishBodyBytes
+        int maxPublishBodyBytes,
+        ServerMode mode,
+        Path staticPackDir,
+        URI publicBaseUrl,
+        Path keyAStorePath
 ) {
     public static final String DEFAULT_BIND_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 8080;
+    public static final String DEFAULT_STANDALONE_BIND_HOST = "0.0.0.0";
+    public static final int DEFAULT_STANDALONE_PORT = 8765;
     public static final String DEFAULT_ADMIN_BIND_HOST = "127.0.0.1";
     public static final int DEFAULT_ADMIN_BIND_PORT = 8766;
     public static final int DEFAULT_GLOBAL_RATE_LIMIT_PER_MINUTE = 120;
@@ -63,6 +74,47 @@ public record ServerConfig(
     public static final int DEFAULT_MAX_PUBLISH_BODY_BYTES = 1024 * 1024;
     public static final int MIN_MAX_PUBLISH_BODY_BYTES = 64 * 1024;
     public static final int MAX_MAX_PUBLISH_BODY_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * Backward-compatible 24-arg constructor defaulting to {@link ServerMode#PRODUCTION} with no standalone fields.
+     */
+    public ServerConfig(
+            String bindHost,
+            int port,
+            Path dataDir,
+            List<TrustedKey> trustedKeys,
+            String expectedChannel,
+            Set<String> trustedProxies,
+            int globalRateLimitPerMinute,
+            int authMaxFailedAttempts,
+            Duration authLockoutDuration,
+            CdnSignerConfig cdnSignerConfig,
+            boolean adminUiEnabled,
+            String adminBindHost,
+            int adminBindPort,
+            boolean trustProxyHeaders,
+            List<String> trustedProxyCidrs,
+            boolean playerTrustProxyHeaders,
+            Path bootstrapFilePath,
+            UpstreamConfig upstream,
+            boolean emitPreviousRelease,
+            long releaseGraceWindowSeconds,
+            int authSignPathsPerMinute,
+            List<String> adminAllowedHosts,
+            boolean trustCfConnectingIp,
+            int maxPublishBodyBytes
+    ) {
+        this(
+                bindHost, port, dataDir, trustedKeys, expectedChannel, trustedProxies,
+                globalRateLimitPerMinute, authMaxFailedAttempts, authLockoutDuration, cdnSignerConfig,
+                adminUiEnabled, adminBindHost, adminBindPort, trustProxyHeaders, trustedProxyCidrs,
+                playerTrustProxyHeaders, bootstrapFilePath, upstream,
+                emitPreviousRelease, releaseGraceWindowSeconds,
+                authSignPathsPerMinute, adminAllowedHosts, trustCfConnectingIp,
+                maxPublishBodyBytes,
+                ServerMode.PRODUCTION, null, null, null
+        );
+    }
 
     /**
      * Backward-compatible 23-arg constructor defaulting {@code maxPublishBodyBytes} to 1 MiB.
@@ -260,7 +312,9 @@ public record ServerConfig(
     }
 
     public ServerConfig {
-        bindHost = (bindHost == null || bindHost.isBlank()) ? DEFAULT_BIND_HOST : bindHost.trim();
+        mode = mode != null ? mode : ServerMode.PRODUCTION;
+        String defaultHost = mode == ServerMode.STANDALONE ? DEFAULT_STANDALONE_BIND_HOST : DEFAULT_BIND_HOST;
+        bindHost = (bindHost == null || bindHost.isBlank()) ? defaultHost : bindHost.trim();
         if (port < 0 || port > 65535) {
             throw new IllegalArgumentException("port must be in [0, 65535], got " + port);
         }
@@ -308,7 +362,7 @@ public record ServerConfig(
             List<String> normalizedAdminHosts = new ArrayList<>();
             for (String h : adminAllowedHosts) {
                 if (h != null && !h.isBlank()) {
-                    normalizedAdminHosts.add(h.trim().toLowerCase(java.util.Locale.ROOT));
+                    normalizedAdminHosts.add(h.trim().toLowerCase(Locale.ROOT));
                 }
             }
             adminAllowedHosts = List.copyOf(normalizedAdminHosts);
@@ -319,6 +373,118 @@ public record ServerConfig(
                             + ", " + MAX_MAX_PUBLISH_BODY_BYTES + "], got " + maxPublishBodyBytes
             );
         }
+
+        staticPackDir = staticPackDir != null ? staticPackDir.toAbsolutePath().normalize() : null;
+        keyAStorePath = keyAStorePath != null ? keyAStorePath.toAbsolutePath().normalize() : null;
+        publicBaseUrl = normalizePublicBaseUrl(publicBaseUrl);
+
+        if (mode == ServerMode.PRODUCTION) {
+            if (keyAStorePath != null) {
+                throw new IllegalArgumentException(
+                        "Security violation: key_a_store_path is strictly forbidden in production mode (Key A must remain offline)"
+                );
+            }
+            if (staticPackDir != null) {
+                throw new IllegalArgumentException(
+                        "static_pack_dir is only supported in standalone mode (set \"mode\": \"standalone\")"
+                );
+            }
+        } else {
+            // Standalone physical isolation red line: admin panel & /api/* MUST stay locked to loopback
+            if (!isLoopbackBindHost(adminBindHost)) {
+                throw new IllegalArgumentException(
+                        "Security violation: standalone mode requires admin_bind_host to be a loopback address (127.0.0.1 / ::1 / localhost), got '"
+                                + adminBindHost + "'"
+                );
+            }
+        }
+
+        assertNoDirectoryOverlap(dataDir, staticPackDir, keyAStorePath);
+    }
+
+    public boolean isStandalone() {
+        return mode == ServerMode.STANDALONE;
+    }
+
+    public boolean isPlaintextStandalone() {
+        return mode == ServerMode.STANDALONE
+                && (publicBaseUrl == null || "http".equalsIgnoreCase(publicBaseUrl.getScheme()));
+    }
+
+    public Optional<URI> effectivePackBaseUrl() {
+        if (publicBaseUrl == null) {
+            return Optional.empty();
+        }
+        return Optional.of(URI.create(publicBaseUrl.toASCIIString() + "/pack"));
+    }
+
+    public Optional<String> effectiveBootstrapUri(PublicKey keyA) {
+        if (publicBaseUrl == null || keyA == null) {
+            return Optional.empty();
+        }
+        String host = publicBaseUrl.getHost();
+        int effectivePort = publicBaseUrl.getPort();
+        if ("http".equalsIgnoreCase(publicBaseUrl.getScheme())) {
+            return Optional.of(ChiffonUriResolver.buildSignedHttpUri(host, effectivePort, null, keyA));
+        }
+        return Optional.of(ChiffonUriResolver.buildUri(host, effectivePort, null, keyA));
+    }
+
+    public static boolean isLoopbackBindHost(String host) {
+        if (host == null || host.isBlank()) {
+            return false;
+        }
+        String lower = host.trim().toLowerCase(Locale.ROOT);
+        return "127.0.0.1".equals(lower)
+                || "localhost".equals(lower)
+                || "::1".equals(lower)
+                || "[::1]".equals(lower)
+                || "0:0:0:0:0:0:0:1".equals(lower);
+    }
+
+    /**
+     * Hard directory-overlap guard (does not rely on filename blacklists):
+     * <ul>
+     *   <li>{@code static_pack_dir} and {@code data_dir} MUST NOT be equal or nested inside each other</li>
+     *   <li>{@code key_a_store_path} MUST NOT reside inside {@code static_pack_dir}</li>
+     * </ul>
+     */
+    public static void assertNoDirectoryOverlap(Path dataDir, Path staticPackDir, Path keyAStorePath) {
+        if (staticPackDir == null) {
+            return;
+        }
+        Path normData = dataDir.toAbsolutePath().normalize();
+        Path normStatic = staticPackDir.toAbsolutePath().normalize();
+        if (normStatic.equals(normData) || normStatic.startsWith(normData) || normData.startsWith(normStatic)) {
+            throw new IllegalArgumentException(
+                    "Security violation: static_pack_dir (" + normStatic
+                            + ") and data_dir (" + normData + ") must not be equal or nested inside each other"
+            );
+        }
+        if (keyAStorePath != null) {
+            Path normKeyA = keyAStorePath.toAbsolutePath().normalize();
+            if (normKeyA.equals(normStatic) || normKeyA.startsWith(normStatic)) {
+                throw new IllegalArgumentException(
+                        "Security violation: key_a_store_path (" + normKeyA
+                                + ") must NEVER be located inside static_pack_dir (" + normStatic + ")"
+                );
+            }
+        }
+    }
+
+    private static URI normalizePublicBaseUrl(URI raw) {
+        if (raw == null) {
+            return null;
+        }
+        String text = raw.toASCIIString().trim();
+        while (text.endsWith("/") && text.length() > "http://a".length()) {
+            text = text.substring(0, text.length() - 1);
+        }
+        URI validated = HostPolicy.validateUrlStructure(text);
+        if (validated.getRawQuery() != null || validated.getRawFragment() != null) {
+            throw new IllegalArgumentException("public_base_url must not contain query parameters or fragment: " + text);
+        }
+        return validated;
     }
 
     public TrustedKeyRing trustedKeyRing() {
@@ -339,8 +505,11 @@ public record ServerConfig(
         JsonValue.JsonObject root = StrictJsonParser.parseObject(raw);
         Path baseDir = configFile.toAbsolutePath().normalize().getParent();
 
-        String bindHost = optString(root, "bind_host", DEFAULT_BIND_HOST);
-        int port = (int) optLong(root, "port", DEFAULT_PORT);
+        ServerMode mode = ServerMode.parse(optString(root, "mode", ServerMode.PRODUCTION.jsonValue()));
+        String defaultBindHost = mode == ServerMode.STANDALONE ? DEFAULT_STANDALONE_BIND_HOST : DEFAULT_BIND_HOST;
+        int defaultPort = mode == ServerMode.STANDALONE ? DEFAULT_STANDALONE_PORT : DEFAULT_PORT;
+        String bindHost = optString(root, "bind_host", defaultBindHost);
+        int port = (int) optLong(root, "port", defaultPort);
         String dataDirRaw = optString(root, "data_dir", "./server-data");
         Path dataDir = Path.of(dataDirRaw);
         if (!dataDir.isAbsolute() && baseDir != null) {
@@ -453,6 +622,32 @@ public record ServerConfig(
             }
         }
 
+        Path staticPackDir = null;
+        String staticPackRaw = optString(root, "static_pack_dir", null);
+        if (staticPackRaw != null && !staticPackRaw.isBlank()) {
+            Path p = Path.of(staticPackRaw.trim());
+            if (!p.isAbsolute() && baseDir != null) {
+                p = baseDir.resolve(p);
+            }
+            staticPackDir = p.toAbsolutePath().normalize();
+        }
+
+        URI publicBaseUrl = null;
+        String publicBaseRaw = optString(root, "public_base_url", null);
+        if (publicBaseRaw != null && !publicBaseRaw.isBlank()) {
+            publicBaseUrl = URI.create(publicBaseRaw.trim());
+        }
+
+        Path keyAStorePath = null;
+        String keyAStoreRaw = optString(root, "key_a_store_path", null);
+        if (keyAStoreRaw != null && !keyAStoreRaw.isBlank()) {
+            Path p = Path.of(keyAStoreRaw.trim());
+            if (!p.isAbsolute() && baseDir != null) {
+                p = baseDir.resolve(p);
+            }
+            keyAStorePath = p.toAbsolutePath().normalize();
+        }
+
         return new ServerConfig(
                 bindHost,
                 port,
@@ -477,7 +672,11 @@ public record ServerConfig(
                 authSignPathsPerMin,
                 adminAllowedHosts,
                 trustCfConnectingIp,
-                maxPublishBodyBytes
+                maxPublishBodyBytes,
+                mode,
+                staticPackDir,
+                publicBaseUrl,
+                keyAStorePath
         );
     }
 
@@ -487,7 +686,9 @@ public record ServerConfig(
 
     public static final class Builder {
         private String bindHost = DEFAULT_BIND_HOST;
+        private boolean bindHostSet = false;
         private int port = DEFAULT_PORT;
+        private boolean portSet = false;
         private final Path dataDir;
         private final List<TrustedKey> trustedKeys;
         private String expectedChannel;
@@ -512,6 +713,10 @@ public record ServerConfig(
         private List<String> adminAllowedHosts = List.of();
         private boolean trustCfConnectingIp = false;
         private int maxPublishBodyBytes = DEFAULT_MAX_PUBLISH_BODY_BYTES;
+        private ServerMode mode = ServerMode.PRODUCTION;
+        private Path staticPackDir;
+        private URI publicBaseUrl;
+        private Path keyAStorePath;
 
         private Builder(Path dataDir, List<TrustedKey> trustedKeys) {
             this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
@@ -520,11 +725,13 @@ public record ServerConfig(
 
         public Builder bindHost(String bindHost) {
             this.bindHost = bindHost;
+            this.bindHostSet = true;
             return this;
         }
 
         public Builder port(int port) {
             this.port = port;
+            this.portSet = true;
             return this;
         }
 
@@ -626,7 +833,33 @@ public record ServerConfig(
             return this;
         }
 
+        public Builder mode(ServerMode mode) {
+            this.mode = mode != null ? mode : ServerMode.PRODUCTION;
+            return this;
+        }
+
+        public Builder staticPackDir(Path staticPackDir) {
+            this.staticPackDir = staticPackDir;
+            return this;
+        }
+
+        public Builder publicBaseUrl(URI publicBaseUrl) {
+            this.publicBaseUrl = publicBaseUrl;
+            return this;
+        }
+
+        public Builder keyAStorePath(Path keyAStorePath) {
+            this.keyAStorePath = keyAStorePath;
+            return this;
+        }
+
         public ServerConfig build() {
+            String effectiveBindHost = bindHostSet
+                    ? bindHost
+                    : (mode == ServerMode.STANDALONE ? DEFAULT_STANDALONE_BIND_HOST : DEFAULT_BIND_HOST);
+            int effectivePort = portSet
+                    ? port
+                    : (mode == ServerMode.STANDALONE ? DEFAULT_STANDALONE_PORT : DEFAULT_PORT);
             boolean playerTrust = explicitTrustProxySet ? trustProxyHeaders : legacyProxiesSet;
             List<String> effectiveCidrs;
             if (explicitCidrsSet && trustedProxyCidrs != null && !trustedProxyCidrs.isEmpty()) {
@@ -637,8 +870,8 @@ public record ServerConfig(
                 effectiveCidrs = ClientIpResolver.DEFAULT_TRUSTED_PROXY_CIDRS;
             }
             return new ServerConfig(
-                    bindHost,
-                    port,
+                    effectiveBindHost,
+                    effectivePort,
                     dataDir,
                     trustedKeys,
                     expectedChannel,
@@ -660,7 +893,11 @@ public record ServerConfig(
                     authSignPathsPerMinute,
                     adminAllowedHosts,
                     trustCfConnectingIp,
-                    maxPublishBodyBytes
+                    maxPublishBodyBytes,
+                    mode,
+                    staticPackDir,
+                    publicBaseUrl,
+                    keyAStorePath
             );
         }
     }

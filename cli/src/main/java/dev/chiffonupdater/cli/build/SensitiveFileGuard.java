@@ -27,6 +27,7 @@ public final class SensitiveFileGuard {
     public static final String SERVER_CONFIG_FILENAME = "chiffon-updater-server.json";
     public static final String SERVER_DIR_NAME = "chiffon-server";
     public static final String PRIVATE_KEY_SUFFIX = ".priv";
+    public static final String ENCRYPTED_KEY_STORE_SUFFIX = ".enc.json";
 
     private SensitiveFileGuard() {
     }
@@ -135,6 +136,9 @@ public final class SensitiveFileGuard {
         }
         if (lower.endsWith(PRIVATE_KEY_SUFFIX)) {
             return "forbidden private key file '*" + PRIVATE_KEY_SUFFIX + "'";
+        }
+        if (lower.endsWith(ENCRYPTED_KEY_STORE_SUFFIX)) {
+            return "forbidden encrypted key store file '*" + ENCRYPTED_KEY_STORE_SUFFIX + "'";
         }
         return null;
     }

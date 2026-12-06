@@ -163,11 +163,26 @@ public final class HandshakeDownloadAuthorizer implements DownloadAuthorizer {
             return AuthorizationGrant.EMPTY;
         }
 
+        // Red Line 3: Strictly forbid submitting passcodes or auth requests over cleartext http://
+        if ("http".equalsIgnoreCase(authEndpoint.getScheme())
+                && (urlValidator.forbidsPlaintextCredentials() || !isLoopbackHost(authEndpoint.getHost()))) {
+            throw DownloadAuthException.plaintextAuthForbidden(
+                    "Refusing to submit /pack/auth credentials or passcode over cleartext http:// ("
+                            + SensitiveDataRedactor.redactUrl(authEndpoint, Set.of()) + "); HTTPS is mandatory for download auth"
+            );
+        }
+
         URI validatedEndpoint;
         try {
             validatedEndpoint = urlValidator.validate(authEndpoint.toASCIIString());
         } catch (SecurityPolicyException e) {
             throw DownloadAuthException.authFailed("Auth endpoint rejected by URL policy: " + e.getMessage(), e);
+        }
+        if ("http".equalsIgnoreCase(validatedEndpoint.getScheme())
+                && (urlValidator.forbidsPlaintextCredentials() || !isLoopbackHost(validatedEndpoint.getHost()))) {
+            throw DownloadAuthException.plaintextAuthForbidden(
+                    "Refusing to submit /pack/auth credentials or passcode over cleartext http://"
+            );
         }
 
         Map<String, PathAuthMaterial> mergedGrants = new LinkedHashMap<>();
@@ -488,5 +503,13 @@ public final class HandshakeDownloadAuthorizer implements DownloadAuthorizer {
 
     private static Map<String, String> mergeHints(Map<String, String> primary, Map<String, String> fallback) {
         return !primary.isEmpty() ? primary : fallback;
+    }
+
+    private static boolean isLoopbackHost(String host) {
+        if (host == null || host.isBlank()) {
+            return false;
+        }
+        String lower = host.trim().toLowerCase(Locale.ROOT);
+        return "127.0.0.1".equals(lower) || "localhost".equals(lower) || "::1".equals(lower) || "[::1]".equals(lower);
     }
 }

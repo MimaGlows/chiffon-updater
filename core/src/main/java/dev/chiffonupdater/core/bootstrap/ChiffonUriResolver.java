@@ -3,8 +3,10 @@ package dev.chiffonupdater.core.bootstrap;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.Ed25519Verifier;
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.security.HostPolicy;
+import dev.chiffonupdater.core.security.SignedHttpOrigin;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -28,6 +30,7 @@ import java.util.Objects;
  */
 public final class ChiffonUriResolver {
     public static final String SCHEME = "chiffon";
+    public static final String SCHEME_SIGNED_HTTP = "chiffon-http";
     public static final String DEFAULT_WELL_KNOWN_PATH = "/.well-known/chiffon.json";
     public static final int MAX_BOOTSTRAP_JSON_BYTES = 256 * 1024;
     public static final int MAX_SIGNATURE_BYTES = 4 * 1024;
@@ -106,17 +109,52 @@ public final class ChiffonUriResolver {
      * Builds a canonical shareable {@code chiffon://} URI from host, optional JSON path, and Key A public key.
      */
     public static String buildUri(String host, String optionalJsonPath, PublicKey keyA) {
+        return buildUriWithScheme(SCHEME, host, -1, optionalJsonPath, keyA);
+    }
+
+    /**
+     * Builds a canonical shareable {@code chiffon-http://} URI for signed-HTTP tunnel/LAN deployments.
+     */
+    public static String buildSignedHttpUri(String host, int port, String optionalJsonPath, PublicKey keyA) {
+        return buildUriWithScheme(SCHEME_SIGNED_HTTP, host, port, optionalJsonPath, keyA);
+    }
+
+    /**
+     * Builds a canonical {@code chiffon://} URI with an optional non-default port.
+     */
+    public static String buildUri(String host, int port, String optionalJsonPath, PublicKey keyA) {
+        return buildUriWithScheme(SCHEME, host, port, optionalJsonPath, keyA);
+    }
+
+    private static String buildUriWithScheme(
+            String scheme,
+            String host,
+            int port,
+            String optionalJsonPath,
+            PublicKey keyA
+    ) {
         Objects.requireNonNull(keyA, "keyA");
-        String normalizedHost = HostPolicy.normalizeAndValidateHost(host);
+        String normalizedHost;
+        if (host != null && host.trim().startsWith("[") && host.trim().endsWith("]")) {
+            normalizedHost = host.trim().toLowerCase(Locale.ROOT);
+        } else {
+            normalizedHost = HostPolicy.normalizeAndValidateHost(host);
+        }
+        if (port == 0 || port > 65535 || port < -1) {
+            throw new IllegalArgumentException("Invalid port for bootstrap URI: " + port);
+        }
+        boolean omitDefaultPort = (SCHEME.equals(scheme) && port == 443)
+                || (SCHEME_SIGNED_HTTP.equals(scheme) && port == 80);
+        String authority = (port > 0 && !omitDefaultPort) ? (normalizedHost + ":" + port) : normalizedHost;
         String k = Ed25519Keys.encodeRawPublicKeyBase64Url(keyA);
         if (optionalJsonPath == null || optionalJsonPath.isBlank() || "/".equals(optionalJsonPath.trim())) {
-            return SCHEME + "://" + normalizedHost + "?k=" + k;
+            return scheme + "://" + authority + "?k=" + k;
         }
         String path = normalizeAndValidateJsonPath(optionalJsonPath.trim());
         if (DEFAULT_WELL_KNOWN_PATH.equals(path)) {
-            return SCHEME + "://" + normalizedHost + "?k=" + k;
+            return scheme + "://" + authority + "?k=" + k;
         }
-        return SCHEME + "://" + normalizedHost + path + "?k=" + k;
+        return scheme + "://" + authority + path + "?k=" + k;
     }
 
     /**
@@ -153,10 +191,11 @@ public final class ChiffonUriResolver {
         }
 
         String scheme = uri.getScheme();
-        if (scheme == null || !SCHEME.equalsIgnoreCase(scheme)) {
+        boolean signedHttp = SCHEME_SIGNED_HTTP.equalsIgnoreCase(scheme);
+        if (scheme == null || (!SCHEME.equalsIgnoreCase(scheme) && !signedHttp)) {
             throw new BootstrapException(
                     BootstrapErrorCode.INVALID_URI,
-                    "Bootstrap URI must start with 'chiffon://', got '" + scheme + "'"
+                    "Bootstrap URI must start with 'chiffon://' or 'chiffon-http://', got '" + scheme + "'"
             );
         }
         if (uri.getRawFragment() != null) {
@@ -210,7 +249,7 @@ public final class ChiffonUriResolver {
             );
         }
 
-        String transportScheme = useHttpForLocalTesting ? "http" : "https";
+        String transportScheme = (signedHttp || useHttpForLocalTesting) ? "http" : "https";
         String authority = port > 0 ? (normalizedHost + ":" + port) : normalizedHost;
         URI manifestUrl = URI.create(transportScheme + "://" + authority + mappedPath);
         URI signatureUrl = URI.create(transportScheme + "://" + authority + mappedPath + ".sig");
@@ -228,7 +267,8 @@ public final class ChiffonUriResolver {
                 keyA,
                 kParam,
                 fullFp,
-                shortFp
+                shortFp,
+                signedHttp
         );
     }
 
@@ -240,6 +280,7 @@ public final class ChiffonUriResolver {
     public ResolvedBootstrap resolve(String rawUri) {
         boolean allowTestHttp = options.allowPrivateAndLoopbackHttpForTesting();
         ParsedChiffonUri parsed = parseUri(rawUri, allowTestHttp);
+        SignedHttpOrigin signedHttpOrigin = parsed.signedHttpOrigin();
 
         HttpClient client = options.customHttpClient() != null
                 ? options.customHttpClient()
@@ -248,8 +289,8 @@ public final class ChiffonUriResolver {
                         .followRedirects(HttpClient.Redirect.NEVER)
                         .build();
 
-        byte[] rawJsonBytes = fetchBoundedBytes(client, parsed.manifestUrl(), MAX_BOOTSTRAP_JSON_BYTES, "chiffon.json");
-        byte[] rawSigBytes = fetchBoundedBytes(client, parsed.signatureUrl(), MAX_SIGNATURE_BYTES, "chiffon.json.sig");
+        byte[] rawJsonBytes = fetchBoundedBytes(client, parsed.manifestUrl(), MAX_BOOTSTRAP_JSON_BYTES, "chiffon.json", signedHttpOrigin);
+        byte[] rawSigBytes = fetchBoundedBytes(client, parsed.signatureUrl(), MAX_SIGNATURE_BYTES, "chiffon.json.sig", signedHttpOrigin);
         String sigBase64 = new String(rawSigBytes, StandardCharsets.UTF_8).trim();
 
         return verifyAndBuild(parsed, rawJsonBytes, sigBase64, allowTestHttp);
@@ -276,7 +317,7 @@ public final class ChiffonUriResolver {
             );
         }
 
-        // 3. Raw-byte offline Ed25519 verification strictly using 'k' from the chiffon:// link
+        // 3. Raw-byte offline Ed25519 verification strictly using 'k' from the bootstrap link (Red Line 2)
         if (!Ed25519Verifier.verifyBase64(rawJsonBytes, signatureBase64, parsed.keyA())) {
             throw new BootstrapException(
                     BootstrapErrorCode.INVALID_SIGNATURE,
@@ -289,20 +330,27 @@ public final class ChiffonUriResolver {
         BootstrapManifest manifest = BootstrapManifestParser.parseAndValidate(
                 rawJsonBytes,
                 parsed.keyA(),
-                allowLoopbackHttpForTesting
+                allowLoopbackHttpForTesting,
+                parsed.signedHttpOrigin()
         );
         UpdaterConfig updaterConfig = manifest.toUpdaterConfig(parsed.keyA());
 
         return new ResolvedBootstrap(parsed, manifest, updaterConfig, rawJsonBytes, signatureBase64.trim());
     }
 
-    private byte[] fetchBoundedBytes(HttpClient client, URI initialUri, int maxBytes, String label) {
+    private byte[] fetchBoundedBytes(
+            HttpClient client,
+            URI initialUri,
+            int maxBytes,
+            String label,
+            SignedHttpOrigin signedHttpOrigin
+    ) {
         boolean allowTestHttp = options.allowPrivateAndLoopbackHttpForTesting();
         URI currentUri = initialUri;
 
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            // Re-validate immediately before every hop request (strict HTTPS + SsrfGuard, minimal TOCTOU gap)
-            currentUri = SsrfGuard.validateTargetUrl(currentUri, allowTestHttp, options.dnsResolver());
+            // Re-validate immediately before every hop request (strict HTTPS or exact signed-HTTP origin + SsrfGuard)
+            currentUri = SsrfGuard.validateTargetUrl(currentUri, allowTestHttp, signedHttpOrigin, options.dnsResolver());
             HttpRequest req = HttpRequest.newBuilder(currentUri)
                     .GET()
                     .timeout(options.timeout())
@@ -358,7 +406,9 @@ public final class ChiffonUriResolver {
                     );
                 }
                 try {
-                    currentUri = SsrfGuard.validateTargetUrl(nextUri, allowTestHttp, options.dnsResolver());
+                    // Red Line 4: NEVER allow https:// -> http:// redirect downgrade
+                    UrlValidator.rejectHttpsToHttpDowngradeForBootstrap(currentUri, nextUri);
+                    currentUri = SsrfGuard.validateTargetUrl(nextUri, allowTestHttp, signedHttpOrigin, options.dnsResolver());
                 } catch (BootstrapException e) {
                     BootstrapErrorCode redirectCode = (e.errorCode() == BootstrapErrorCode.INSECURE_SCHEME
                             || e.errorCode() == BootstrapErrorCode.SSRF_BLOCKED)

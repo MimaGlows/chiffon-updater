@@ -516,7 +516,7 @@ public final class UpdaterLoadingScreen extends Screen {
         );
         for (LoadingHeaderLayoutHelper.HeaderLine line : headerLayout.lines()) {
             int color = line.role() == LoadingHeaderLayoutHelper.LineRole.VERIFIED_SIGNATURE
-                    ? COLOR_BOTTOM_META
+                    ? (state.signedHttpMode() ? COLOR_WARN : COLOR_BOTTOM_META)
                     : COLOR_SECONDARY;
             graphics.drawString(this.font, line.text(), x, line.y(), color, true);
         }
@@ -883,7 +883,8 @@ public final class UpdaterLoadingScreen extends Screen {
         if (fp == null || fp.isBlank()) {
             return "";
         }
-        return Component.translatable("chiffon_updater.signature.verified", fp).getString();
+        String key = UpdateSessionController.verifiedSignatureTranslationKey(state.signedHttpMode());
+        return Component.translatable(key, fp).getString();
     }
 
     private String buildLeftStatusText(UpdateSessionController.UiState state, ProgressSnapshot progress) {

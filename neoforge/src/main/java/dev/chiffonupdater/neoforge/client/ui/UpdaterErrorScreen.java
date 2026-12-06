@@ -53,6 +53,7 @@ public final class UpdaterErrorScreen extends Screen {
     private int scrollW;
     private int scrollH;
     private int topRightBtnW = 0;
+    private int topRightBtnH = 0;
 
     private String toastMessage;
     private long toastExpireMs;
@@ -178,17 +179,50 @@ public final class UpdaterErrorScreen extends Screen {
                 }
         ));
 
-        UpdaterDiagnosticFormatter.ErrorReport report = controller.uiState().errorReport();
+        UpdateSessionController.UiState state = controller.uiState();
+        UpdaterDiagnosticFormatter.ErrorReport report = state.errorReport();
+        boolean offlineAvailable = state.offlineFallbackAvailable();
         boolean usingOverride = controller.isUsingSourceOverride();
+        boolean showReconfigure = !usingOverride && shouldShowReconfigureSourceButton(report, false);
         topRightBtnW = 0;
+        topRightBtnH = 0;
+
+        int topBtnY = panelY + pad;
+        if (offlineAvailable) {
+            int desiredW = usingOverride
+                    ? (narrow ? 132 : 172)
+                    : (narrow ? 124 : 152);
+            topRightBtnW = Math.min(desiredW, Math.max(100, (panelW - pad * 2) / 2));
+            addRenderableWidget(new FlatButton(
+                    panelX + panelW - pad - topRightBtnW,
+                    topBtnY,
+                    topRightBtnW,
+                    TOP_ACTION_BTN_H,
+                    Component.translatable("chiffon_updater.button.enter_offline"),
+                    btn -> {
+                        if (controller.proceedOfflineWithLocalVersion()) {
+                            if (backgroundManager != null) {
+                                backgroundManager.close();
+                            }
+                            Minecraft.getInstance().setScreen(parentTitleScreen);
+                        }
+                    },
+                    true
+            ));
+            topRightBtnH = TOP_ACTION_BTN_H;
+            topBtnY += TOP_ACTION_BTN_H + 3;
+        }
 
         // Anti-brick fallback: when a custom source_override is active, offer one-click restore to bundled default & retry
         if (usingOverride) {
-            topRightBtnW = Math.min(narrow ? 132 : 172, Math.max(100, (panelW - pad * 2) / 2));
+            int btnWidth = topRightBtnW > 0
+                    ? topRightBtnW
+                    : Math.min(narrow ? 132 : 172, Math.max(100, (panelW - pad * 2) / 2));
+            topRightBtnW = btnWidth;
             addRenderableWidget(new FlatButton(
-                    panelX + panelW - pad - topRightBtnW,
-                    panelY + pad,
-                    topRightBtnW,
+                    panelX + panelW - pad - btnWidth,
+                    topBtnY,
+                    btnWidth,
                     TOP_ACTION_BTN_H,
                     Component.translatable("chiffon_updater.button.restore_default_and_retry"),
                     btn -> {
@@ -196,19 +230,24 @@ public final class UpdaterErrorScreen extends Screen {
                         Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
                     }
             ));
-        } else if (shouldShowReconfigureSourceButton(report, false)) {
+            topRightBtnH = (topBtnY - (panelY + pad)) + TOP_ACTION_BTN_H;
+        } else if (showReconfigure) {
             // Escape hatch for broken bundled config or unreachable endpoint -> open Setup Wizard
-            topRightBtnW = Math.min(narrow ? 112 : 136, Math.max(92, (panelW - pad * 2) / 2));
+            int btnWidth = topRightBtnW > 0
+                    ? topRightBtnW
+                    : Math.min(narrow ? 112 : 136, Math.max(92, (panelW - pad * 2) / 2));
+            topRightBtnW = btnWidth;
             addRenderableWidget(new FlatButton(
-                    panelX + panelW - pad - topRightBtnW,
-                    panelY + pad,
-                    topRightBtnW,
+                    panelX + panelW - pad - btnWidth,
+                    topBtnY,
+                    btnWidth,
                     TOP_ACTION_BTN_H,
                     Component.translatable("chiffon_updater.button.reconfigure_source"),
                     btn -> Minecraft.getInstance().setScreen(
                             new ChiffonSetupWizardScreen(this, parentTitleScreen, controller, true)
                     )
             ));
+            topRightBtnH = (topBtnY - (panelY + pad)) + TOP_ACTION_BTN_H;
         }
 
         rebuildLines(panelW - pad * 2 - 8);
@@ -252,13 +291,14 @@ public final class UpdaterErrorScreen extends Screen {
         graphics.fill(panelX, panelY, panelX + panelW, panelY + panelH, 0xE60E0E10);
         graphics.renderOutline(panelX, panelY, panelW, panelH, 0x3DFFFFFF);
 
-        UpdaterDiagnosticFormatter.ErrorReport report = controller.uiState().errorReport();
+        UpdateSessionController.UiState state = controller.uiState();
+        UpdaterDiagnosticFormatter.ErrorReport report = state.errorReport();
         String titleText = report != null
                 ? Component.translatable(report.titleKey()).getString()
                 : Component.translatable("chiffon_updater.screen.error.title").getString();
         String summaryText = report != null ? resolveSummary(report) : "";
 
-        // Reserve space for top-right button so title & custom-source warning NEVER collide with it (P1-6b)
+        // Reserve space for top-right button(s) so title & hints NEVER collide with them (P1-6b)
         int fullTextW = panelW - pad * 2;
         int headerWrapW = topRightBtnW > 0
                 ? Math.max(72, fullTextW - topRightBtnW - 8)
@@ -273,6 +313,18 @@ public final class UpdaterErrorScreen extends Screen {
         }
         cursorY += 1;
 
+        if (state.offlineFallbackAvailable() && state.offlineFallbackVersion() != null) {
+            Component offlineHint = Component.translatable(
+                    "chiffon_updater.error.offline_fallback_hint",
+                    state.offlineFallbackVersion()
+            );
+            List<FormattedCharSequence> hintLines = this.font.split(offlineHint, headerWrapW);
+            for (int i = 0; i < Math.min(2, hintLines.size()); i++) {
+                graphics.drawString(this.font, hintLines.get(i), panelX + pad, cursorY, COLOR_WARN, true);
+                cursorY += LINE_STEP;
+            }
+        }
+
         if (controller.isUsingSourceOverride()) {
             Component customSrcWarn = Component.translatable("chiffon_updater.error.custom_source_active");
             List<FormattedCharSequence> warnLines = this.font.split(customSrcWarn, headerWrapW);
@@ -282,8 +334,8 @@ public final class UpdaterErrorScreen extends Screen {
             }
         }
 
-        if (topRightBtnW > 0) {
-            cursorY = Math.max(cursorY, panelY + pad + TOP_ACTION_BTN_H + 4);
+        if (topRightBtnH > 0) {
+            cursorY = Math.max(cursorY, panelY + pad + topRightBtnH + 4);
         }
 
         List<FormattedCharSequence> summaryLines = this.font.split(Component.literal(summaryText), fullTextW);

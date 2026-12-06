@@ -6,6 +6,7 @@ import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.security.SignedHttpOrigin;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -80,7 +81,10 @@ public final class EffectiveConfigResolver {
         boolean autoRestart = effectivePrefs.autoRestartAfterUpdate();
 
         List<FieldViolation> violations = new ArrayList<>();
-        URI overrideReleaseUrl = validateUrl("source_override.release_url", so.releaseUrl(), allowLoopbackHttp, violations);
+        URI overrideReleaseUrl = validateReleaseUrl("source_override.release_url", so.releaseUrl(), allowLoopbackHttp, so.allowSignedHttp(), violations);
+        SignedHttpOrigin boundOrigin = (so.allowSignedHttp() && overrideReleaseUrl != null && "http".equalsIgnoreCase(overrideReleaseUrl.getScheme()))
+                ? SignedHttpOrigin.fromHttpUri(overrideReleaseUrl)
+                : null;
         List<TrustedKey> overrideKeys = validateOverrideKeys(so.trustedKeys(), violations);
 
         Set<String> effectiveAllowedHosts = new LinkedHashSet<>();
@@ -107,7 +111,7 @@ public final class EffectiveConfigResolver {
             effectiveAllowedHosts.add(HostPolicy.normalizeAndValidateHost(overrideReleaseUrl.getHost()));
         }
 
-        VerifyConfig overrideVerify = validateOverrideVerify(so, overrideKeys, allowLoopbackHttp, violations);
+        VerifyConfig overrideVerify = validateOverrideVerify(so, overrideKeys, allowLoopbackHttp, boundOrigin, violations);
         Optional<String> overridePackId = so.packId().isEmpty() ? Optional.empty() : Optional.of(so.packId());
         if (overridePackId.isPresent() && !KEY_ID_PATTERN.matcher(overridePackId.get()).matches()) {
             violations.add(new FieldViolation("source_override.pack_id", ConfigErrorCode.INVALID_VALUE,
@@ -138,7 +142,9 @@ public final class EffectiveConfigResolver {
                 List.of(),
                 BackgroundConfig.EMPTY,
                 BrandingConfig.EMPTY,
-                overridePackId
+                overridePackId,
+                so.allowSignedHttp(),
+                so.allowOfflineFallback()
         );
 
         return new EffectiveUpdaterConfig(
@@ -190,7 +196,9 @@ public final class EffectiveConfigResolver {
                     bundled.mirrorSpecs(),
                     bundled.background(),
                     bundled.branding(),
-                    bundled.packId()
+                    bundled.packId(),
+                    bundled.allowSignedHttp(),
+                    bundled.allowOfflineFallback()
             );
             // Switching back to bundled default source after restoring from an override is always allowed
             boolean restoreConfirmed = true;
@@ -211,7 +219,10 @@ public final class EffectiveConfigResolver {
         // High-risk source_override.enabled == true: strict validation (NEVER skip Ed25519 verification!)
         List<FieldViolation> violations = new ArrayList<>();
 
-        URI overrideReleaseUrl = validateUrl("source_override.release_url", so.releaseUrl(), allowLoopbackHttp, violations);
+        URI overrideReleaseUrl = validateReleaseUrl("source_override.release_url", so.releaseUrl(), allowLoopbackHttp, so.allowSignedHttp(), violations);
+        SignedHttpOrigin boundOrigin = (so.allowSignedHttp() && overrideReleaseUrl != null && "http".equalsIgnoreCase(overrideReleaseUrl.getScheme()))
+                ? SignedHttpOrigin.fromHttpUri(overrideReleaseUrl)
+                : null;
         List<TrustedKey> overrideKeys = validateOverrideKeys(so.trustedKeys(), violations);
 
         Set<String> effectiveAllowedHosts = new LinkedHashSet<>();
@@ -239,7 +250,7 @@ public final class EffectiveConfigResolver {
             effectiveAllowedHosts.add(HostPolicy.normalizeAndValidateHost(overrideReleaseUrl.getHost()));
         }
 
-        VerifyConfig overrideVerify = validateOverrideVerify(so, overrideKeys, allowLoopbackHttp, violations);
+        VerifyConfig overrideVerify = validateOverrideVerify(so, overrideKeys, allowLoopbackHttp, boundOrigin, violations);
 
         Optional<String> overridePackId = so.packId().isEmpty() ? Optional.empty() : Optional.of(so.packId());
         if (overridePackId.isPresent() && !KEY_ID_PATTERN.matcher(overridePackId.get()).matches()) {
@@ -271,7 +282,9 @@ public final class EffectiveConfigResolver {
                 List.of(),
                 bundled.background(),
                 bundled.branding(),
-                overridePackId
+                overridePackId,
+                so.allowSignedHttp(),
+                so.allowOfflineFallback()
         );
 
         return new EffectiveUpdaterConfig(
@@ -310,9 +323,12 @@ public final class EffectiveConfigResolver {
      */
     public static String computeSourceIdFromOverride(SourceOverrideConfig override, boolean allowLoopbackHttp) {
         List<FieldViolation> violations = new ArrayList<>();
-        URI url = validateUrl("source_override.release_url", override.releaseUrl(), allowLoopbackHttp, violations);
+        URI url = validateReleaseUrl("source_override.release_url", override.releaseUrl(), allowLoopbackHttp, override.allowSignedHttp(), violations);
+        SignedHttpOrigin boundOrigin = (override.allowSignedHttp() && url != null && "http".equalsIgnoreCase(url.getScheme()))
+                ? SignedHttpOrigin.fromHttpUri(url)
+                : null;
         List<TrustedKey> keys = validateOverrideKeys(override.trustedKeys(), violations);
-        validateOverrideVerify(override, keys, allowLoopbackHttp, violations);
+        validateOverrideVerify(override, keys, allowLoopbackHttp, boundOrigin, violations);
         if (!violations.isEmpty()) {
             throw new ConfigValidationException(violations);
         }
@@ -374,6 +390,7 @@ public final class EffectiveConfigResolver {
             SourceOverrideConfig so,
             List<TrustedKey> overrideKeys,
             boolean allowLoopbackHttp,
+            SignedHttpOrigin boundOrigin,
             List<FieldViolation> violations
     ) {
         boolean hasUrl = !so.verifyUrl().isEmpty();
@@ -386,7 +403,7 @@ public final class EffectiveConfigResolver {
 
         URI verifyUri = null;
         if (hasUrl) {
-            verifyUri = validateUrl("source_override.verify_url", so.verifyUrl(), allowLoopbackHttp, violations);
+            verifyUri = validateUrl("source_override.verify_url", so.verifyUrl(), allowLoopbackHttp, boundOrigin, violations);
         } else {
             violations.add(new FieldViolation("source_override.verify_url", ConfigErrorCode.INCOMPLETE_VERIFY_CONFIG,
                     "'source_override.verify_url' is required when handshake verification is configured"));
@@ -425,10 +442,33 @@ public final class EffectiveConfigResolver {
         return VerifyConfig.DISABLED;
     }
 
+    private static URI validateReleaseUrl(
+            String field,
+            String rawUrl,
+            boolean allowLoopbackHttp,
+            boolean allowSignedHttp,
+            List<FieldViolation> violations
+    ) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            violations.add(new FieldViolation(field, ConfigErrorCode.MISSING_FIELD, "Missing required URL field '" + field + "'"));
+            return null;
+        }
+        try {
+            if (allowSignedHttp && rawUrl.regionMatches(true, 0, "http://", 0, 7)) {
+                return HostPolicy.validateUrlStructure(rawUrl);
+            }
+            return validateUrl(field, rawUrl, allowLoopbackHttp, null, violations);
+        } catch (SecurityPolicyException e) {
+            violations.add(new FieldViolation(field, ConfigErrorCode.INVALID_URL, e.getMessage()));
+            return null;
+        }
+    }
+
     private static URI validateUrl(
             String field,
             String rawUrl,
             boolean allowLoopbackHttp,
+            SignedHttpOrigin boundOrigin,
             List<FieldViolation> violations
     ) {
         if (rawUrl == null || rawUrl.isBlank()) {
@@ -448,7 +488,7 @@ public final class EffectiveConfigResolver {
                 }
                 return URI.create(rawUrl);
             }
-            return HostPolicy.validateHttpsUrl(rawUrl);
+            return HostPolicy.validateHttpOrHttpsUrl(rawUrl, boundOrigin);
         } catch (SecurityPolicyException e) {
             violations.add(new FieldViolation(field, ConfigErrorCode.INVALID_URL, e.getMessage()));
             return null;

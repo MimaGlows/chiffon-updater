@@ -43,6 +43,7 @@
   "chiffon_updater.status.manual_restart_after_exit": "Update handed off to background committer. After exit, wait a moment and relaunch from your launcher.",
   "chiffon_updater.status.helper_in_progress": "Background update is applying files, please wait (do not launch twice)...",
   "chiffon_updater.signature.verified": "Verified · %s",
+  "chiffon_updater.signature.verified_signed_http": "Signed HTTP · Verified · %s",
   "chiffon_updater.signature.trusted_fp": "Key FP · %s",
   "chiffon_updater.passcode.title": "Download Passcode Required",
   "chiffon_updater.passcode.default_hint": "Enter the download passcode provided by the pack maintainer.",
@@ -271,5 +272,9 @@
   "chiffon_updater.advice.sync_system_clock": "Enable automatic time synchronization in your operating system Date & Time settings, then retry.",
   "chiffon_updater.error.helper_busy.title": "Background Update Still in Progress",
   "chiffon_updater.error.helper_busy.summary": "A previous background update helper is still applying files. Startup is paused to prevent corruption—please wait a few seconds and click Retry.",
-  "chiffon_updater.advice.wait_background_helper": "Wait for the background update to finish (usually a few seconds) and click Retry; if stuck, check Task Manager for leftover java/javaw processes."
+  "chiffon_updater.advice.wait_background_helper": "Wait for the background update to finish (usually a few seconds) and click Retry; if stuck, check Task Manager for leftover java/javaw processes.",
+  "chiffon_updater.button.enter_offline": "Play Local Version",
+  "chiffon_updater.error.offline_fallback_hint": "Update server unreachable. Local version %s is installed; you may enter the game offline.",
+  "chiffon_updater.toast.offline_mode_entered": "Entered game with local version (offline fallback)",
+  "chiffon_updater.wizard.confirm.signed_http_warning": "Signed HTTP (unencrypted): Ed25519 & SHA-256 verification stay mandatory; plaintext passcodes disabled."
 }

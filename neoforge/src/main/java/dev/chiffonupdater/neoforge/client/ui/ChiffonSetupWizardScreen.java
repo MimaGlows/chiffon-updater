@@ -236,7 +236,7 @@ public final class ChiffonSetupWizardScreen extends Screen {
         );
         uriEditBox.setMaxLength(1024);
         uriEditBox.setValue(uriInputText);
-        uriEditBox.setHint(Component.literal("chiffon://example.com?k=..."));
+        uriEditBox.setHint(Component.literal("chiffon://... / chiffon-http://..."));
         uriEditBox.setResponder(v -> uriInputText = v);
         uriEditBox.setEditable(!resolving);
         addRenderableWidget(uriEditBox);
@@ -750,9 +750,12 @@ public final class ChiffonSetupWizardScreen extends Screen {
 
         // Prominent security warning above Trust & Import button (zero left vertical bar)
         int warnY = panelY + panelH - pad - (narrow ? 48 : 52);
+        boolean signedHttpImport = pendingImport != null && pendingImport.config().isSignedHttpActive();
         Component warnText = feedbackMessage != null && !feedbackMessage.isBlank()
                 ? Component.literal(feedbackMessage)
-                : Component.translatable("chiffon_updater.wizard.confirm.security_warning");
+                : Component.translatable(signedHttpImport
+                        ? "chiffon_updater.wizard.confirm.signed_http_warning"
+                        : "chiffon_updater.wizard.confirm.security_warning");
         int warnColor = (feedbackMessage != null && !feedbackMessage.isBlank()) ? feedbackColor : COLOR_WARN;
         List<FormattedCharSequence> warnLines = this.font.split(warnText, panelW - pad * 2);
         for (int i = 0; i < Math.min(2, warnLines.size()); i++) {

@@ -109,6 +109,8 @@ public final class ManifestHttpFetcher {
                         );
                     }
                     try {
+                        // Red Line 4: Strictly forbid https:// -> http:// redirect downgrade
+                        UrlValidator.rejectHttpsToHttpDowngrade(currentUri, next);
                         currentUri = urlValidator.validate(next.toASCIIString());
                     } catch (SecurityPolicyException e) {
                         throw new ManifestFetchException(

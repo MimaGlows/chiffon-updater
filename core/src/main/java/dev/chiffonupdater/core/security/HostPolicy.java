@@ -42,7 +42,16 @@ public final class HostPolicy {
      * Validates that {@code rawUrl} is a well-formed HTTPS URL whose host is in {@code allowed_hosts}.
      */
     public URI validateAllowedUrl(String rawUrl) {
-        URI uri = validateHttpsUrl(rawUrl);
+        return validateAllowedUrl(rawUrl, null);
+    }
+
+    /**
+     * Validates that {@code rawUrl} is a well-formed URL whose host is in {@code allowed_hosts}.
+     * Only permits {@code http://} when {@code signedHttpOrigin} is non-null AND matches the exact
+     * {@code (host, effectivePort)} of the URL; all other hosts and ports remain strictly HTTPS-only.
+     */
+    public URI validateAllowedUrl(String rawUrl, SignedHttpOrigin signedHttpOrigin) {
+        URI uri = validateHttpOrHttpsUrl(rawUrl, signedHttpOrigin);
         String normalizedHost = uri.getHost().toLowerCase(Locale.ROOT);
         if (!allowedHosts.contains(normalizedHost)) {
             throw new SecurityPolicyException(
@@ -55,9 +64,39 @@ public final class HostPolicy {
     }
 
     /**
+     * Validates a URL allowing {@code http://} ONLY if {@code signedHttpOrigin} is non-null and
+     * matches the exact bound {@code (host, effectivePort)}; otherwise strictly enforces {@code https://}.
+     */
+    public static URI validateHttpOrHttpsUrl(String rawUrl, SignedHttpOrigin signedHttpOrigin) {
+        URI uri = validateUrlStructure(rawUrl);
+        String scheme = uri.getScheme();
+        if ("https".equalsIgnoreCase(scheme)) {
+            return uri;
+        }
+        if ("http".equalsIgnoreCase(scheme) && signedHttpOrigin != null && signedHttpOrigin.matchesHttpUri(uri)) {
+            return uri;
+        }
+        throw new SecurityPolicyException(
+                SecurityErrorCode.INSECURE_SCHEME,
+                rawUrl,
+                "Only HTTPS URLs are permitted"
+                        + (signedHttpOrigin != null ? " (except bound signed-HTTP origin " + signedHttpOrigin.displayAuthority() + ")" : "")
+                        + ", got scheme '" + scheme + "'"
+        );
+    }
+
+    /**
      * Validates that {@code rawUrl} is a strict, well-formed HTTPS URL without userinfo or backslash tricks.
      */
     public static URI validateHttpsUrl(String rawUrl) {
+        return validateHttpOrHttpsUrl(rawUrl, null);
+    }
+
+    /**
+     * Validates URL syntax, scheme presence, userinfo absence, hostname validity, and port bounds
+     * for {@code http://} or {@code https://} URLs without relaxing scheme policy.
+     */
+    public static URI validateUrlStructure(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             throw new SecurityPolicyException(SecurityErrorCode.INVALID_URL, rawUrl, "URL must not be blank");
         }
@@ -83,7 +122,7 @@ public final class HostPolicy {
         if (scheme == null) {
             throw new SecurityPolicyException(SecurityErrorCode.INVALID_URL, rawUrl, "URL is missing scheme");
         }
-        if (!"https".equalsIgnoreCase(scheme)) {
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) {
             throw new SecurityPolicyException(
                     SecurityErrorCode.INSECURE_SCHEME,
                     rawUrl,

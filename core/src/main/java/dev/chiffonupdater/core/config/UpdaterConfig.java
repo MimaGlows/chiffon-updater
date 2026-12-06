@@ -2,7 +2,9 @@ package dev.chiffonupdater.core.config;
 
 import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.crypto.TrustedKeyRing;
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.security.HostPolicy;
+import dev.chiffonupdater.core.security.SignedHttpOrigin;
 
 import java.net.URI;
 import java.util.LinkedHashSet;
@@ -30,13 +32,58 @@ public record UpdaterConfig(
         List<MirrorSpec> mirrorSpecs,
         BackgroundConfig background,
         BrandingConfig branding,
-        Optional<String> packId
+        Optional<String> packId,
+        boolean allowSignedHttp,
+        boolean allowOfflineFallback
 ) {
     public static final int CURRENT_CONFIG_VERSION = 1;
     public static final int DEFAULT_CONCURRENCY = 4;
     public static final int MIN_CONCURRENCY = 1;
     public static final int MAX_CONCURRENCY = 8;
     public static final String DEFAULT_CHANNEL = "stable";
+
+    /**
+     * Backward-compatible 16-arg constructor defaulting {@code allowSignedHttp} and {@code allowOfflineFallback} to {@code false}.
+     */
+    public UpdaterConfig(
+            int configVersion,
+            String packName,
+            URI releaseUrl,
+            List<TrustedKey> trustedKeys,
+            List<String> allowedHosts,
+            List<URI> mirrors,
+            int concurrency,
+            boolean optionalGroups,
+            ThemeConfig theme,
+            boolean restartAfterUpdate,
+            String channel,
+            VerifyConfig verify,
+            List<MirrorSpec> mirrorSpecs,
+            BackgroundConfig background,
+            BrandingConfig branding,
+            Optional<String> packId
+    ) {
+        this(
+                configVersion,
+                packName,
+                releaseUrl,
+                trustedKeys,
+                allowedHosts,
+                mirrors,
+                concurrency,
+                optionalGroups,
+                theme,
+                restartAfterUpdate,
+                channel,
+                verify,
+                mirrorSpecs,
+                background,
+                branding,
+                packId,
+                false,
+                false
+        );
+    }
 
     /**
      * Backward-compatible 15-arg constructor defaulting {@code packId} to empty.
@@ -185,6 +232,29 @@ public record UpdaterConfig(
             }
         }
         return new HostPolicy(effectiveHosts);
+    }
+
+    /**
+     * Returns the bound primary {@link SignedHttpOrigin} ONLY when {@code allow_signed_http == true}
+     * AND {@code release_url} uses {@code http://}; otherwise empty (strict HTTPS mode).
+     */
+    public Optional<SignedHttpOrigin> signedHttpOrigin() {
+        if (!allowSignedHttp || releaseUrl == null || !"http".equalsIgnoreCase(releaseUrl.getScheme())) {
+            return Optional.empty();
+        }
+        return Optional.of(SignedHttpOrigin.fromHttpUri(releaseUrl));
+    }
+
+    public boolean isSignedHttpActive() {
+        return signedHttpOrigin().isPresent();
+    }
+
+    public UrlValidator createUrlValidator() {
+        return UrlValidator.fromUpdaterConfig(this);
+    }
+
+    public UrlValidator createHandshakeUrlValidator() {
+        return UrlValidator.forHandshake(this);
     }
 
     public Optional<MirrorSpec> findMirrorById(String mirrorId) {
