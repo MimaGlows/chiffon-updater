@@ -55,8 +55,19 @@ public final class ModDependencyChecker {
             String type,
             String versionRange,
             String side,
-            String sourceFile
+            String sourceFile,
+            boolean fromLegacyModsToml
     ) {
+        public ModDependency(
+                String ownerModId,
+                String targetModId,
+                String type,
+                String versionRange,
+                String side,
+                String sourceFile
+        ) {
+            this(ownerModId, targetModId, type, versionRange, side, sourceFile, false);
+        }
     }
 
     public record CheckReport(
@@ -144,6 +155,7 @@ public final class ModDependencyChecker {
 
         Set<String> seenErrors = new LinkedHashSet<>();
         Set<String> seenWarnings = new LinkedHashSet<>();
+        boolean neoForge205OrNewer = isNeoForge205OrNewer(provided);
 
         for (ModDependency dep : dependencies) {
             // Only enforce dependencies applicable to CLIENT (BOTH or CLIENT)
@@ -153,6 +165,7 @@ public final class ModDependencyChecker {
             String reqId = dep.targetModId().toLowerCase(Locale.ROOT);
             String depType = dep.type().toLowerCase(Locale.ROOT);
             ModInfo actual = provided.get(reqId);
+            boolean legacyIgnoredByLoader = dep.fromLegacyModsToml() && neoForge205OrNewer;
 
             if ("required".equals(depType)) {
                 if (actual == null) {
@@ -160,7 +173,11 @@ public final class ModDependencyChecker {
                         // Built-in version not declared in pack.toml/environment -> skip rather than false-positive
                         continue;
                     }
-                    if (externalMetafileMods > 0) {
+                    if (legacyIgnoredByLoader) {
+                        seenWarnings.add("Legacy META-INF/mods.toml in '" + dep.ownerModId() + "' (" + dep.sourceFile()
+                                + ") requires '" + reqId + "' " + formatRange(dep.versionRange())
+                                + ", not found in local JARs (ignored by NeoForge 20.5+ which uses neoforge.mods.toml)");
+                    } else if (externalMetafileMods > 0) {
                         seenWarnings.add("Mod '" + dep.ownerModId() + "' (" + dep.sourceFile()
                                 + ") requires '" + reqId + "' " + formatRange(dep.versionRange())
                                 + ", not found in local JARs (may be provided by one of "
@@ -171,11 +188,35 @@ public final class ModDependencyChecker {
                                 + "), expected " + formatRange(dep.versionRange()));
                     }
                 } else if (actual.version() != null && !actual.version().isBlank() && !"*".equals(actual.version())) {
-                    if (!matchesVersionRange(actual.version(), dep.versionRange())) {
-                        seenErrors.add("Unsupported dependency version: mod '" + reqId
-                                + "' requested by '" + dep.ownerModId() + "' (" + dep.sourceFile()
-                                + "), expected " + formatRange(dep.versionRange())
-                                + ", actual " + actual.version() + " (" + actual.sourceFile() + ")");
+                    String rangeSpec = dep.versionRange();
+                    if (isUnexpandedPlaceholder(rangeSpec)) {
+                        seenWarnings.add("Unexpanded versionRange placeholder '" + rangeSpec
+                                + "' in '" + dep.ownerModId() + "' (" + dep.sourceFile()
+                                + ") for dependency '" + reqId + "' (actual " + actual.version() + "); skipping strict check");
+                    } else if (isMalformedBracketRange(rangeSpec)) {
+                        seenWarnings.add("Malformed Maven versionRange '" + rangeSpec
+                                + "' in '" + dep.ownerModId() + "' (" + dep.sourceFile()
+                                + ") for dependency '" + reqId + "' (actual " + actual.version() + "); skipping strict check");
+                    } else if (!matchesVersionRangeForMod(reqId, actual.version(), rangeSpec)) {
+                        if (legacyIgnoredByLoader) {
+                            seenWarnings.add("Legacy META-INF/mods.toml version mismatch in '" + dep.ownerModId()
+                                    + "' (" + dep.sourceFile() + ") for '" + reqId + "': declared "
+                                    + formatRange(rangeSpec) + ", actual " + actual.version()
+                                    + " (ignored by NeoForge 20.5+)");
+                        } else if (isBareSoftVersion(rangeSpec)) {
+                            seenWarnings.add("Soft Maven version recommendation in '" + dep.ownerModId()
+                                    + "' (" + dep.sourceFile() + ") for '" + reqId + "': recommends "
+                                    + formatRange(rangeSpec) + ", actual " + actual.version());
+                        } else if (isLooseSemVerComparator(rangeSpec)) {
+                            seenWarnings.add("Non-Maven versionRange syntax '" + rangeSpec
+                                    + "' in '" + dep.ownerModId() + "' (" + dep.sourceFile()
+                                    + ") for '" + reqId + "', actual " + actual.version());
+                        } else {
+                            seenErrors.add("Unsupported dependency version: mod '" + reqId
+                                    + "' requested by '" + dep.ownerModId() + "' (" + dep.sourceFile()
+                                    + "), expected " + formatRange(rangeSpec)
+                                    + ", actual " + actual.version() + " (" + actual.sourceFile() + ")");
+                        }
                     }
                 }
             } else if ("incompatible".equals(depType)) {
@@ -183,9 +224,15 @@ public final class ModDependencyChecker {
                     boolean rangeUnspecified = dep.versionRange() == null || dep.versionRange().isBlank()
                             || "*".equals(dep.versionRange().trim());
                     if (rangeUnspecified || matchesVersionRange(actual.version(), dep.versionRange())) {
-                        seenErrors.add("Incompatible mods: '" + dep.ownerModId() + "' (" + dep.sourceFile()
-                                + ") is incompatible with '" + reqId + "' " + formatRange(dep.versionRange())
-                                + ", actual " + actual.version() + " (" + actual.sourceFile() + ")");
+                        if (legacyIgnoredByLoader) {
+                            seenWarnings.add("Legacy META-INF/mods.toml incompatibility in '" + dep.ownerModId()
+                                    + "' (" + dep.sourceFile() + ") with '" + reqId + "' " + formatRange(dep.versionRange())
+                                    + ", actual " + actual.version() + " (ignored by NeoForge 20.5+)");
+                        } else {
+                            seenErrors.add("Incompatible mods: '" + dep.ownerModId() + "' (" + dep.sourceFile()
+                                    + ") is incompatible with '" + reqId + "' " + formatRange(dep.versionRange())
+                                    + ", actual " + actual.version() + " (" + actual.sourceFile() + ")");
+                        }
                     }
                 }
             } else if ("optional".equals(depType) || "discouraged".equals(depType)) {
@@ -194,7 +241,7 @@ public final class ModDependencyChecker {
                         seenWarnings.add("Discouraged mod combination: '" + dep.ownerModId()
                                 + "' discourages '" + reqId + "' " + formatRange(dep.versionRange())
                                 + " (actual " + actual.version() + ")");
-                    } else if ("optional".equals(depType) && !matchesVersionRange(actual.version(), dep.versionRange())) {
+                    } else if ("optional".equals(depType) && !matchesVersionRangeForMod(reqId, actual.version(), dep.versionRange())) {
                         seenWarnings.add("Optional dependency version mismatch: '" + dep.ownerModId()
                                 + "' recommends '" + reqId + "' " + formatRange(dep.versionRange())
                                 + ", actual " + actual.version());
@@ -493,17 +540,116 @@ public final class ModDependencyChecker {
                         type.trim().toLowerCase(Locale.ROOT),
                         range.trim(),
                         side.trim().toUpperCase(Locale.ROOT),
-                        sourceFile
+                        sourceFile,
+                        !isNeoForgeToml
                 ));
             }
         }
     }
 
     /**
+     * Evaluates a version range against a specific {@code modId}, applying NeoForge's official
+     * {@code VersionSupportMatrix} backward-compatibility rules strictly to built-in {@code minecraft}
+     * and {@code neoforge} dependencies only. Third-party mod dependencies are ALWAYS checked strictly
+     * against their exact actual version without patch-compatibility fallback.
+     */
+    public static boolean matchesVersionRangeForMod(String modId, String actualVersion, String rangeSpec) {
+        if (actualVersion == null || actualVersion.isBlank()) {
+            return true;
+        }
+        String normalizedId = modId == null ? "" : modId.trim().toLowerCase(Locale.ROOT);
+        for (String candidate : compatibleVersionsForBuiltin(normalizedId, actualVersion.trim())) {
+            if (matchesVersionRange(candidate, rangeSpec)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns compatible runtime versions aligned with NeoForge's {@code VersionSupportMatrix}.
+     * Scoped strictly to {@code minecraft} and {@code neoforge}; all other mod IDs return only
+     * {@code List.of(actualVersion)}.
+     */
+    static List<String> compatibleVersionsForBuiltin(String modId, String actualVersion) {
+        if ("minecraft".equals(modId)) {
+            return switch (actualVersion) {
+                case "1.21.1" -> List.of("1.21.1", "1.21", "1.21.0");
+                case "1.20.4" -> List.of("1.20.4", "1.20.3");
+                case "1.20.6" -> List.of("1.20.6", "1.20.5");
+                case "1.21.3" -> List.of("1.21.3", "1.21.2");
+                default -> List.of(actualVersion);
+            };
+        }
+        if ("neoforge".equals(modId)) {
+            if (actualVersion.equals("21.1") || actualVersion.startsWith("21.1.")) {
+                return List.of(actualVersion, "21.0", "21.0.167");
+            }
+            if (actualVersion.equals("20.6") || actualVersion.startsWith("20.6.")) {
+                return List.of(actualVersion, "20.5", "20.5.21");
+            }
+            if (actualVersion.equals("21.3") || actualVersion.startsWith("21.3.")) {
+                return List.of(actualVersion, "21.2", "21.2.1");
+            }
+            return List.of(actualVersion);
+        }
+        return List.of(actualVersion);
+    }
+
+    private static boolean isNeoForge205OrNewer(Map<String, ModInfo> provided) {
+        ModInfo nf = provided.get("neoforge");
+        if (nf != null && nf.version() != null && !nf.version().isBlank() && !"*".equals(nf.version())) {
+            if (compareVersions(nf.version(), "20.5") >= 0) {
+                return true;
+            }
+        }
+        ModInfo mc = provided.get("minecraft");
+        if (mc != null && mc.version() != null && !mc.version().isBlank() && !"*".equals(mc.version())) {
+            return compareVersions(mc.version(), "1.20.5") >= 0;
+        }
+        return false;
+    }
+
+    private static boolean isUnexpandedPlaceholder(String rangeSpec) {
+        return rangeSpec != null && rangeSpec.contains("${");
+    }
+
+    private static boolean isLooseSemVerComparator(String rangeSpec) {
+        if (rangeSpec == null) {
+            return false;
+        }
+        String t = rangeSpec.trim();
+        return t.startsWith(">=") || t.startsWith("<=") || t.startsWith(">")
+                || t.startsWith("<") || t.startsWith("~") || t.startsWith("^");
+    }
+
+    private static boolean isBareSoftVersion(String rangeSpec) {
+        if (rangeSpec == null || rangeSpec.isBlank()) {
+            return false;
+        }
+        String t = rangeSpec.trim();
+        if ("*".equals(t) || isUnexpandedPlaceholder(t) || isLooseSemVerComparator(t)) {
+            return false;
+        }
+        return !t.startsWith("[") && !t.startsWith("(");
+    }
+
+    private static boolean isMalformedBracketRange(String rangeSpec) {
+        if (rangeSpec == null || rangeSpec.isBlank()) {
+            return false;
+        }
+        String t = rangeSpec.trim();
+        if (!t.startsWith("[") && !t.startsWith("(")) {
+            return false;
+        }
+        return splitIntervals(t).isEmpty();
+    }
+
+    /**
      * Evaluates Maven / NeoForge {@code VersionRange} specifications against an actual version string.
      * Supports single intervals ({@code [3.1.7,)}, {@code [1.47.0,1.47.0]}, {@code (1.0,2.0]}),
      * comma-separated unions ({@code [1.0,2.0),[3.0,)}), exact brackets ({@code [1.47.0]}),
-     * wildcard ({@code *}), and bare soft versions.
+     * wildcard ({@code *}), loose SemVer comparators ({@code >=1.21}), and bare soft versions.
      */
     public static boolean matchesVersionRange(String actualVersion, String rangeSpec) {
         if (rangeSpec == null || rangeSpec.isBlank() || "*".equals(rangeSpec.trim())) {
@@ -513,6 +659,25 @@ public final class ModDependencyChecker {
             return true;
         }
         String trimmed = rangeSpec.trim();
+        if (isUnexpandedPlaceholder(trimmed)) {
+            return true;
+        }
+        if (trimmed.startsWith(">=")) {
+            String bound = trimmed.substring(2).trim();
+            return bound.isEmpty() || compareVersions(actualVersion, bound) >= 0;
+        }
+        if (trimmed.startsWith("<=")) {
+            String bound = trimmed.substring(2).trim();
+            return bound.isEmpty() || compareVersions(actualVersion, bound) <= 0;
+        }
+        if (trimmed.startsWith(">")) {
+            String bound = trimmed.substring(1).trim();
+            return bound.isEmpty() || compareVersions(actualVersion, bound) > 0;
+        }
+        if (trimmed.startsWith("<")) {
+            String bound = trimmed.substring(1).trim();
+            return bound.isEmpty() || compareVersions(actualVersion, bound) < 0;
+        }
         if (!trimmed.startsWith("[") && !trimmed.startsWith("(")) {
             // Bare soft version requirement in Maven means >= version (or match)
             return compareVersions(actualVersion, trimmed) >= 0;
@@ -620,10 +785,13 @@ public final class ModDependencyChecker {
         return compareTokenLists(tokenize(parts1[1]), tokenize(parts2[1]));
     }
 
+    private static final Pattern LOADER_SUFFIX_PATTERN = Pattern.compile("(?i)-(?:neoforge|forge|fabric|quilt)$");
+
     private static String stripBuildMetadata(String v) {
         String trimmed = v == null ? "" : v.trim();
         int plus = trimmed.indexOf('+');
-        return plus >= 0 ? trimmed.substring(0, plus) : trimmed;
+        String noMeta = plus >= 0 ? trimmed.substring(0, plus) : trimmed;
+        return LOADER_SUFFIX_PATTERN.matcher(noMeta).replaceFirst("");
     }
 
     private static String[] splitMainAndQualifier(String v) {
@@ -635,12 +803,15 @@ public final class ModDependencyChecker {
     }
 
     private static boolean isPreReleaseQualifier(String q) {
-        String lower = q.toLowerCase(Locale.ROOT);
-        return lower.startsWith("alpha") || lower.startsWith("a")
-                || lower.startsWith("beta") || lower.startsWith("b")
-                || lower.startsWith("rc") || lower.startsWith("cr")
-                || lower.startsWith("pre") || lower.startsWith("snapshot")
-                || lower.startsWith("dev") || lower.startsWith("milestone") || lower.startsWith("m");
+        List<String> tokens = tokenize(q);
+        if (tokens.isEmpty()) {
+            return false;
+        }
+        String first = tokens.get(0).toLowerCase(Locale.ROOT);
+        return switch (first) {
+            case "alpha", "a", "beta", "b", "rc", "cr", "pre", "snapshot", "dev", "milestone", "m" -> true;
+            default -> false;
+        };
     }
 
     private static List<String> tokenize(String s) {

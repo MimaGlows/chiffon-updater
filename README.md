@@ -1,7 +1,7 @@
 # Chiffon Updater
 
 > [!WARNING]
-> **Early Preview (`v0.1.0`) 现状与局限声明**
+> **Early Preview (`v0.1.1`) 现状与局限声明**
 >
 > 当前版本为早期公开预览版，在正式用于生产环境前请注意以下局限：
 > 1. **平台与版本限定**：目前仅支持 **Minecraft `1.21.1` + NeoForge (`21.1.0+`)**，暂不支持 Fabric、旧版 Forge 或其他 Minecraft 版本。
@@ -33,14 +33,14 @@
 
 ## 构建与交付产物说明（请勿混用）
 
-推荐使用 `./gradlew clean test dist` 生成干净的发布目录 `build/dist/chiffon-updater-0.1.0/`，并附带 `SHA256SUMS.txt` 校验和清单：
+推荐使用 `./gradlew clean test dist` 生成干净的发布目录 `build/dist/chiffon-updater-0.1.1/`，并附带 `SHA256SUMS.txt` 校验和清单：
 
 ```text
-build/dist/chiffon-updater-0.1.0/
+build/dist/chiffon-updater-0.1.1/
 ├── README.md
 ├── SHA256SUMS.txt
 ├── player/                                    ← 发给玩家 / 放进整合包
-│   ├── chiffon-updater-1.21.1-0.1.0.jar       ← 放入游戏实例 mods/（内嵌 core + chiffon-helper.jar，无 CLI/服务端）
+│   ├── chiffon-updater-1.21.1-0.1.1.jar       ← 放入游戏实例 mods/（内嵌 core + chiffon-helper.jar，无 CLI/服务端）
 │   ├── player-guide.md                        ← 玩家使用与排障指南
 │   └── chiffon-updater.example.json           ← config/chiffon-updater.json 配置模板
 └── admin/                                     ← 服主自留（严禁放进玩家整合包）
@@ -53,10 +53,10 @@ build/dist/chiffon-updater-0.1.0/
 
 | 交付对象 | 文件路径 | 说明 |
 |---|---|---|
-| **发给玩家** | `neoforge/build/libs/chiffon-updater-1.21.1-0.1.0.jar` | 客户端 NeoForge Mod JAR，放入游戏实例的 `mods/` 目录。已自动内嵌 `core` 与 `META-INF/chiffon/chiffon-helper.jar`，**不含**任何 CLI 或服务端代码。 |
+| **发给玩家** | `neoforge/build/libs/chiffon-updater-1.21.1-0.1.1.jar` | 客户端 NeoForge Mod JAR，放入游戏实例的 `mods/` 目录。已自动内嵌 `core` 与 `META-INF/chiffon/chiffon-helper.jar`，**不含**任何 CLI 或服务端代码。 |
 | **服主自留（CLI 工具）** | `cli/build/libs/chiffon-updater-tools.jar` | 独立可执行的服主工具与握手服务合一 JAR（`java -jar` 直接运行，零 MC/NeoForge 依赖），提供 `keygen / build / sign / export-bootstrap / verify / sync-server / push / serve` **八个子命令**。 |
 | **服主自留（独立精简服务端）** | `server/build/libs/chiffon-server.jar` | 独立可执行的 Key B 握手与运维服务端 JAR（`java -jar chiffon-server.jar --config <chiffon-updater-server.json>`），仅含 `:server` + `:core`、**零 `:cli`/MC 依赖**，支持维护模式、通用 HTTPS 上游同步与运维 WebUI（也可继续用 `chiffon-updater-tools.jar serve` 启动）。 |
-| 内部子模块（**无需单独分发**） | `helper/build/libs/chiffon-helper.jar`<br>`core/build/libs/core-0.1.0.jar`<br>`server/build/libs/server-0.1.0.jar`<br>`cli/build/libs/cli-0.1.0.jar` | 构建中间库或已打包进上述主产物中的组件，**不可**替代 `chiffon-updater-tools.jar` 或 `chiffon-server.jar`。 |
+| 内部子模块（**无需单独分发**） | `helper/build/libs/chiffon-helper.jar`<br>`core/build/libs/core-0.1.1.jar`<br>`server/build/libs/server-0.1.1.jar`<br>`cli/build/libs/cli-0.1.1.jar` | 构建中间库或已打包进上述主产物中的组件，**不可**替代 `chiffon-updater-tools.jar` 或 `chiffon-server.jar`。 |
 
 ---
 

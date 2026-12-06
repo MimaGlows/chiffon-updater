@@ -734,4 +734,165 @@ class HelperCommitAcceptanceTest {
         );
         JournalStore.save(instanceRoot, journal);
     }
+
+    @Test
+    void helperCommitsMcefRuntimeInstallAndTransactionalRemovalCleanly(@TempDir Path tempDir) throws Exception {
+        Path instanceRoot = tempDir.resolve("instance-mcef");
+        Files.createDirectories(instanceRoot.resolve("mods"));
+        RuntimePlatform platform = PlatformDetector.detectCurrent();
+        String targetDir = dev.chiffonupdater.core.mcef.McefPlatformSpec.defaultTargetDir(platform);
+        String checksumFile = dev.chiffonupdater.core.mcef.McefPlatformSpec.defaultChecksumFile(platform);
+
+        // 1. Stage MCEF install journal (REPLACE_MCEF_DIR + UPDATE_MCEF_PROPERTIES)
+        String stagingRel = TransactionStager.STAGING_ROOT_DIR + "/5.4.0";
+        byte[] dllBytes = "HELPER-MCEF-DLL-BYTES".getBytes(StandardCharsets.UTF_8);
+        String dllSha = HashUtil.sha256Hex(dllBytes);
+        byte[] csBytes = "HELPER-CHECKSUM-OK\n".getBytes(StandardCharsets.UTF_8);
+        String csSha = HashUtil.sha256Hex(csBytes);
+        byte[] propsBytes = dev.chiffonupdater.core.mcef.McefPropertiesEditor.renderManagedInstallBytes(null, Optional.empty());
+        String propsSha = HashUtil.sha256Hex(propsBytes);
+
+        stageFile(instanceRoot, stagingRel + "/mcef/runtime/d3dcompiler_47.dll", dllBytes);
+        stageFile(instanceRoot, stagingRel + "/mcef/checksum.sha256", csBytes);
+        stageFile(instanceRoot, stagingRel + "/mcef/mcef.properties", propsBytes);
+
+        var installManifest = new dev.chiffonupdater.core.tx.McefRuntimeCommitManifest(
+                dev.chiffonupdater.core.tx.McefRuntimeCommitManifest.Action.INSTALL,
+                "2.1.6",
+                platform.manifestKey(),
+                "web_background",
+                targetDir,
+                checksumFile,
+                stagingRel + "/mcef/checksum.sha256",
+                csSha,
+                dllSha,
+                Map.of("d3dcompiler_47.dll", dllSha),
+                List.of(new dev.chiffonupdater.core.tx.McefRuntimeCommitManifest.FileEntry(
+                        "d3dcompiler_47.dll",
+                        targetDir + "/d3dcompiler_47.dll",
+                        dllSha,
+                        dllBytes.length,
+                        false
+                )),
+                List.of(),
+                true,
+                null
+        );
+        byte[] installManifestBytes = installManifest.toJsonBytes();
+        stageFile(instanceRoot, stagingRel + "/mcef/commit-manifest.json", installManifestBytes);
+
+        List<JournalOperation> installOps = List.of(
+                new JournalOperation(
+                        JournalOperation.Type.REPLACE_MCEF_DIR,
+                        targetDir,
+                        stagingRel + "/mcef/runtime",
+                        HashAlgorithm.SHA256,
+                        HashUtil.sha256Hex(installManifestBytes),
+                        dllBytes.length,
+                        null,
+                        stagingRel + "/mcef/commit-manifest.json"
+                ),
+                new JournalOperation(
+                        JournalOperation.Type.UPDATE_MCEF_PROPERTIES,
+                        dev.chiffonupdater.core.mcef.McefPlatformSpec.MCEF_PROPERTIES_PATH,
+                        stagingRel + "/mcef/mcef.properties",
+                        HashAlgorithm.SHA256,
+                        propsSha,
+                        propsBytes.length,
+                        null
+                )
+        );
+        saveJournal(instanceRoot, "5.4.0", stagingRel, installOps, Map.of());
+
+        HelperRunner runner = new HelperRunner(
+                new TransactionCommitter(),
+                new ProcessExitWaiter(),
+                cmd -> 0L,
+                Clock.fixed(Instant.parse("2026-12-02T12:00:00Z"), ZoneOffset.UTC),
+                HelperProgressUi.NO_OP
+        );
+        HelperExecutionResult installRes = runner.execute(new HelperArgs(
+                JournalStore.journalFilePath(instanceRoot),
+                null,
+                null,
+                5_000L,
+                50L,
+                0L,
+                true
+        ));
+        assertEquals(HelperExecutionResult.Status.SUCCEEDED, installRes.status());
+        assertArrayEquals(dllBytes, Files.readAllBytes(instanceRoot.resolve(targetDir + "/d3dcompiler_47.dll")));
+        assertArrayEquals(csBytes, Files.readAllBytes(instanceRoot.resolve(checksumFile)));
+        assertTrue(dev.chiffonupdater.core.mcef.McefPropertiesEditor.readIfExists(
+                instanceRoot.resolve(dev.chiffonupdater.core.mcef.McefPlatformSpec.MCEF_PROPERTIES_PATH)
+        ).orElseThrow().isSkipDownloadTrue());
+        assertTrue(StateStore.load(instanceRoot).state().mcefRuntime().isPresent());
+
+        // 2. Stage MCEF removal journal (DELETE_MCEF_RUNTIME + reset mcef.properties)
+        String stagingRel2 = TransactionStager.STAGING_ROOT_DIR + "/5.4.1";
+        var removeManifest = new dev.chiffonupdater.core.tx.McefRuntimeCommitManifest(
+                dev.chiffonupdater.core.tx.McefRuntimeCommitManifest.Action.REMOVE,
+                "2.1.6",
+                platform.manifestKey(),
+                "web_background",
+                targetDir,
+                checksumFile,
+                null,
+                null,
+                dllSha,
+                Map.of("d3dcompiler_47.dll", dllSha),
+                List.of(),
+                List.of(targetDir + "/d3dcompiler_47.dll"),
+                true,
+                null
+        );
+        byte[] removeManifestBytes = removeManifest.toJsonBytes();
+        stageFile(instanceRoot, stagingRel2 + "/mcef/remove-manifest.json", removeManifestBytes);
+
+        byte[] resetPropsBytes = dev.chiffonupdater.core.mcef.McefPropertiesEditor.renderResetSkipDownloadBytes(
+                instanceRoot.resolve(dev.chiffonupdater.core.mcef.McefPlatformSpec.MCEF_PROPERTIES_PATH),
+                Optional.empty()
+        ).orElseThrow();
+        stageFile(instanceRoot, stagingRel2 + "/mcef/mcef-reset.properties", resetPropsBytes);
+
+        List<JournalOperation> removeOps = List.of(
+                new JournalOperation(
+                        JournalOperation.Type.DELETE_MCEF_RUNTIME,
+                        targetDir,
+                        null,
+                        HashAlgorithm.SHA256,
+                        HashUtil.sha256Hex(removeManifestBytes),
+                        0L,
+                        null,
+                        stagingRel2 + "/mcef/remove-manifest.json"
+                ),
+                new JournalOperation(
+                        JournalOperation.Type.UPDATE_MCEF_PROPERTIES,
+                        dev.chiffonupdater.core.mcef.McefPlatformSpec.MCEF_PROPERTIES_PATH,
+                        stagingRel2 + "/mcef/mcef-reset.properties",
+                        HashAlgorithm.SHA256,
+                        HashUtil.sha256Hex(resetPropsBytes),
+                        resetPropsBytes.length,
+                        null
+                )
+        );
+        saveJournal(instanceRoot, "5.4.1", stagingRel2, removeOps, Map.of());
+
+        HelperExecutionResult removeRes = runner.execute(new HelperArgs(
+                JournalStore.journalFilePath(instanceRoot),
+                null,
+                null,
+                5_000L,
+                50L,
+                0L,
+                true
+        ));
+        assertEquals(HelperExecutionResult.Status.SUCCEEDED, removeRes.status());
+        assertFalse(Files.exists(instanceRoot.resolve(targetDir + "/d3dcompiler_47.dll")));
+        assertFalse(Files.exists(instanceRoot.resolve(checksumFile)));
+        assertFalse(dev.chiffonupdater.core.mcef.McefPropertiesEditor.readIfExists(
+                instanceRoot.resolve(dev.chiffonupdater.core.mcef.McefPlatformSpec.MCEF_PROPERTIES_PATH)
+        ).orElseThrow().isSkipDownloadTrue());
+        assertTrue(StateStore.load(instanceRoot).state().mcefRuntime().isEmpty());
+    }
 }

@@ -13,6 +13,8 @@ import net.minecraft.util.FormattedCharSequence;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiFunction;
+import java.util.function.ToIntFunction;
 
 /**
  * Renders {@link AnnouncementDocument} strictly using native 1x Minecraft {@link Font} with
@@ -32,7 +34,22 @@ public final class MarkdownTextRenderer {
     private static final int BULLET_INDENT_X = 8;
     private static final int ORDERED_INDENT_X = 10;
 
-    private record WrappedLine(FormattedCharSequence text, int indentX, int extraTopGap) {
+    private record WrappedLine(
+            FormattedCharSequence prefixMarker,
+            FormattedCharSequence text,
+            int indentX,
+            int extraTopGap
+    ) {
+        private WrappedLine(FormattedCharSequence text, int indentX, int extraTopGap) {
+            this(null, text, indentX, extraTopGap);
+        }
+    }
+
+    /**
+     * Pure-Java representation of wrapped list item lines used for deterministic unit testing
+     * without requiring a live Minecraft {@link Font} instance.
+     */
+    public record RenderedListLine(String prefixMarker, int bodyIndentX, String bodyText) {
     }
 
     private String lastSourceKey = "";
@@ -115,28 +132,24 @@ public final class MarkdownTextRenderer {
                 }
                 firstBlock = false;
             } else if (block instanceof MarkdownBlock.BulletListItem bullet) {
-                MutableComponent comp = Component.literal("- ")
-                        .withStyle(Style.EMPTY.withColor(COLOR_SECONDARY & 0x00FFFFFF))
-                        .append(spansToComponent(bullet.spans(), COLOR_SECONDARY, false));
-                int listWrapWidth = Math.max(32, effectiveWidth - BULLET_INDENT_X);
-                boolean firstLine = true;
-                for (FormattedCharSequence seq : font.split(comp, listWrapWidth)) {
-                    lines.add(new WrappedLine(seq, firstLine ? 0 : BULLET_INDENT_X, 0));
-                    height += LINE_STEP;
-                    firstLine = false;
-                }
+                height += appendListItemLines(
+                        font,
+                        "- ",
+                        BULLET_INDENT_X,
+                        bullet.spans(),
+                        effectiveWidth,
+                        lines
+                );
                 firstBlock = false;
             } else if (block instanceof MarkdownBlock.OrderedListItem ordered) {
-                MutableComponent comp = Component.literal(ordered.number() + ". ")
-                        .withStyle(Style.EMPTY.withColor(COLOR_SECONDARY & 0x00FFFFFF))
-                        .append(spansToComponent(ordered.spans(), COLOR_SECONDARY, false));
-                int listWrapWidth = Math.max(32, effectiveWidth - ORDERED_INDENT_X);
-                boolean firstLine = true;
-                for (FormattedCharSequence seq : font.split(comp, listWrapWidth)) {
-                    lines.add(new WrappedLine(seq, firstLine ? 0 : ORDERED_INDENT_X, 0));
-                    height += LINE_STEP;
-                    firstLine = false;
-                }
+                height += appendListItemLines(
+                        font,
+                        ordered.number() + ". ",
+                        ORDERED_INDENT_X,
+                        ordered.spans(),
+                        effectiveWidth,
+                        lines
+                );
                 firstBlock = false;
             } else if (block instanceof MarkdownBlock.ParagraphBlock paragraph) {
                 MutableComponent comp = spansToComponent(paragraph.spans(), COLOR_SECONDARY, false);
@@ -166,6 +179,75 @@ public final class MarkdownTextRenderer {
         clampScroll(1);
     }
 
+    /**
+     * Renders a list item with a true hanging indent: the prefix marker ({@code "- "} or {@code "1. "})
+     * is drawn independently at {@code x} on the first line while the body spans are wrapped on their
+     * own within {@code effectiveWidth - prefixIndentX}. This prevents Minecraft's {@code Font.split}
+     * from breaking at the space inside {@code "- "} when a bullet starts with bold or CJK text.
+     */
+    private static int appendListItemLines(
+            Font font,
+            String markerText,
+            int minIndentX,
+            List<InlineSpan> spans,
+            int effectiveWidth,
+            List<WrappedLine> outLines
+    ) {
+        MutableComponent markerComp = Component.literal(markerText)
+                .withStyle(Style.EMPTY.withColor(COLOR_SECONDARY & 0x00FFFFFF));
+        FormattedCharSequence markerSeq = markerComp.getVisualOrderText();
+        int prefixIndentX = Math.max(minIndentX, font.width(markerComp));
+        int bodyWrapWidth = Math.max(32, effectiveWidth - prefixIndentX);
+
+        MutableComponent bodyComp = spansToComponent(spans, COLOR_SECONDARY, false);
+        List<FormattedCharSequence> bodyLines = font.split(bodyComp, bodyWrapWidth);
+        if (bodyLines.isEmpty()) {
+            outLines.add(new WrappedLine(markerSeq, FormattedCharSequence.EMPTY, prefixIndentX, 0));
+            return LINE_STEP;
+        }
+        int addedHeight = 0;
+        for (int i = 0; i < bodyLines.size(); i++) {
+            outLines.add(new WrappedLine(i == 0 ? markerSeq : null, bodyLines.get(i), prefixIndentX, 0));
+            addedHeight += LINE_STEP;
+        }
+        return addedHeight;
+    }
+
+    /**
+     * Pure-Java counterpart of {@link #appendListItemLines} verifying that the list marker and the
+     * first wrapped body line are ALWAYS co-located on line 0 (never orphaning {@code "-"} alone).
+     */
+    public static List<RenderedListLine> layoutListItemForTest(
+            String markerText,
+            int minIndentX,
+            List<InlineSpan> spans,
+            int effectiveWidth,
+            ToIntFunction<String> widthMeasurer,
+            BiFunction<String, Integer, List<String>> lineSplitter
+    ) {
+        int prefixIndentX = Math.max(minIndentX, widthMeasurer.applyAsInt(markerText));
+        int bodyWrapWidth = Math.max(32, effectiveWidth - prefixIndentX);
+        StringBuilder bodyBuilder = new StringBuilder();
+        for (InlineSpan span : spans) {
+            if (span instanceof InlineSpan.BoldSpan b) {
+                bodyBuilder.append(b.text());
+            } else if (span instanceof InlineSpan.CodeSpan c) {
+                bodyBuilder.append(c.text());
+            } else if (span instanceof InlineSpan.TextSpan t) {
+                bodyBuilder.append(t.text());
+            }
+        }
+        List<String> split = lineSplitter.apply(bodyBuilder.toString(), bodyWrapWidth);
+        if (split.isEmpty()) {
+            return List.of(new RenderedListLine(markerText, prefixIndentX, ""));
+        }
+        List<RenderedListLine> out = new ArrayList<>(split.size());
+        for (int i = 0; i < split.size(); i++) {
+            out.add(new RenderedListLine(i == 0 ? markerText : null, prefixIndentX, split.get(i)));
+        }
+        return List.copyOf(out);
+    }
+
     public boolean mouseScrolled(int x, int y, int width, int height, double mouseX, double mouseY, double scrollY) {
         if (mouseX < x || mouseX > x + width || mouseY < y || mouseY > y + height) {
             return false;
@@ -191,6 +273,9 @@ public final class MarkdownTextRenderer {
         for (WrappedLine line : wrappedLines) {
             cursorY += line.extraTopGap();
             if (cursorY + LINE_STEP >= y && cursorY <= y + height) {
+                if (line.prefixMarker() != null) {
+                    graphics.drawString(font, line.prefixMarker(), x, cursorY, COLOR_SECONDARY, true);
+                }
                 if (line.text() != FormattedCharSequence.EMPTY) {
                     graphics.drawString(font, line.text(), x + line.indentX(), cursorY, COLOR_SECONDARY, true);
                 }

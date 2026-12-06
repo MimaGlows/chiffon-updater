@@ -133,6 +133,7 @@ public final class StateStore {
         Optional<InstalledFfmpegRecord> ffmpeg = parseFfmpeg(root.get("ffmpeg"));
         Optional<RestartAttemptRecord> restartAttempts = parseRestartAttempts(root.get("restart_attempts"));
         Optional<SameVersionLoopRecord> sameVersionLoop = parseSameVersionLoop(root.get("same_version_loop"));
+        Optional<InstalledMcefRuntimeRecord> mcefRuntime = parseMcefRuntime(root.get("mcef_runtime"));
 
         return new LocalState(
                 schemaVersion,
@@ -145,7 +146,8 @@ public final class StateStore {
                 restartAttempts,
                 sameVersionLoop,
                 sourceId,
-                acceptedAgreementSha256
+                acceptedAgreementSha256,
+                mcefRuntime
         );
     }
 
@@ -188,6 +190,94 @@ public final class StateStore {
                 requireInt(obj, "mtime_nano"),
                 requireString(obj, "binary_sha256")
         ));
+    }
+
+    public static Optional<InstalledMcefRuntimeRecord> parseMcefRuntime(JsonValue val) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw new IllegalArgumentException("'mcef_runtime' must be a JSON object");
+        }
+        String version = requireString(obj, "version");
+        String platform = requireString(obj, "platform");
+        String groupId = optionalString(obj, "group_id");
+        String targetDir = requireString(obj, "target_dir");
+        String checksumFile = optionalString(obj, "checksum_file");
+        String archiveSha256 = requireString(obj, "archive_sha256");
+
+        Map<String, String> requiredFiles = new LinkedHashMap<>();
+        JsonValue reqVal = obj.get("required_files");
+        if (reqVal instanceof JsonValue.JsonObject reqObj) {
+            for (Map.Entry<String, JsonValue> entry : reqObj.members().entrySet()) {
+                if (entry.getValue() instanceof JsonValue.JsonString hs) {
+                    requiredFiles.put(entry.getKey(), hs.value());
+                } else {
+                    throw new IllegalArgumentException("mcef_runtime.required_files['" + entry.getKey() + "'] must be a string");
+                }
+            }
+        } else if (reqVal != null && !(reqVal instanceof JsonValue.JsonNull)) {
+            throw new IllegalArgumentException("'mcef_runtime.required_files' must be a JSON object");
+        }
+
+        java.util.List<String> managedFiles = new java.util.ArrayList<>();
+        JsonValue mfVal = obj.get("managed_files");
+        if (mfVal instanceof JsonValue.JsonArray arr) {
+            for (int i = 0; i < arr.size(); i++) {
+                if (arr.get(i) instanceof JsonValue.JsonString ms && !ms.value().isBlank()) {
+                    managedFiles.add(ms.value());
+                } else {
+                    throw new IllegalArgumentException("mcef_runtime.managed_files[" + i + "] must be a non-blank string");
+                }
+            }
+        } else if (mfVal != null && !(mfVal instanceof JsonValue.JsonNull)) {
+            throw new IllegalArgumentException("'mcef_runtime.managed_files' must be a JSON array");
+        }
+
+        boolean managedProperties = false;
+        JsonValue mpVal = obj.get("managed_properties");
+        if (mpVal instanceof JsonValue.JsonBoolean b) {
+            managedProperties = b.value();
+        } else if (mpVal != null && !(mpVal instanceof JsonValue.JsonNull)) {
+            throw new IllegalArgumentException("'mcef_runtime.managed_properties' must be a boolean");
+        }
+
+        String fallbackMirror = optionalString(obj, "fallback_mirror");
+        return Optional.of(new InstalledMcefRuntimeRecord(
+                version,
+                platform,
+                groupId,
+                targetDir,
+                checksumFile,
+                archiveSha256,
+                requiredFiles,
+                managedFiles,
+                managedProperties,
+                fallbackMirror
+        ));
+    }
+
+    public static JsonValue.JsonObject mcefRuntimeToJson(InstalledMcefRuntimeRecord rec) {
+        Map<String, JsonValue> obj = new LinkedHashMap<>();
+        obj.put("version", new JsonValue.JsonString(rec.version()));
+        obj.put("platform", new JsonValue.JsonString(rec.platform()));
+        putNullableString(obj, "group_id", rec.groupId());
+        obj.put("target_dir", new JsonValue.JsonString(rec.targetDir()));
+        putNullableString(obj, "checksum_file", rec.checksumFile());
+        obj.put("archive_sha256", new JsonValue.JsonString(rec.archiveSha256()));
+        Map<String, JsonValue> reqMap = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : rec.requiredFiles().entrySet()) {
+            reqMap.put(entry.getKey(), new JsonValue.JsonString(entry.getValue()));
+        }
+        obj.put("required_files", new JsonValue.JsonObject(reqMap));
+        java.util.List<JsonValue> mfArr = new java.util.ArrayList<>(rec.managedFiles().size());
+        for (String mf : rec.managedFiles()) {
+            mfArr.add(new JsonValue.JsonString(mf));
+        }
+        obj.put("managed_files", new JsonValue.JsonArray(mfArr));
+        obj.put("managed_properties", JsonValue.JsonBoolean.of(rec.managedProperties()));
+        putNullableString(obj, "fallback_mirror", rec.fallbackMirror());
+        return new JsonValue.JsonObject(obj);
     }
 
     private static Optional<RestartAttemptRecord> parseRestartAttempts(JsonValue val) {
@@ -233,7 +323,12 @@ public final class StateStore {
                 }
             }
         }
-        return Optional.of(new SameVersionLoopRecord(version, cycles, firstAt, lastAt, paths));
+        int totalOffendingCount = paths.size();
+        JsonValue totalVal = obj.get("total_offending_count");
+        if (totalVal instanceof JsonValue.JsonNumber n) {
+            totalOffendingCount = Math.max(n.asIntExact(), paths.size());
+        }
+        return Optional.of(new SameVersionLoopRecord(version, cycles, firstAt, lastAt, paths, totalOffendingCount));
     }
 
     private static JsonValue.JsonObject toJson(LocalState state) {
@@ -245,7 +340,8 @@ public final class StateStore {
                 || state.indexHash() != null
                 || state.lastKeyId() != null
                 || !state.managedFiles().isEmpty()
-                || state.ffmpeg().isPresent();
+                || state.ffmpeg().isPresent()
+                || state.mcefRuntime().isPresent();
 
         if (hasInstallMetadata) {
             putNullableString(root, "installed_version", state.installedVersion());
@@ -288,6 +384,9 @@ public final class StateStore {
             } else {
                 root.put("ffmpeg", JsonValue.JsonNull.INSTANCE);
             }
+            if (state.mcefRuntime().isPresent()) {
+                root.put("mcef_runtime", mcefRuntimeToJson(state.mcefRuntime().get()));
+            }
         }
 
         if (state.restartAttempts().isPresent()) {
@@ -316,6 +415,7 @@ public final class StateStore {
                 pathVals.add(new JsonValue.JsonString(p));
             }
             loopObj.put("offending_paths", new JsonValue.JsonArray(pathVals));
+            loopObj.put("total_offending_count", new JsonValue.JsonNumber(Integer.toString(loop.totalOffendingCount())));
             root.put("same_version_loop", new JsonValue.JsonObject(loopObj));
         } else if (hasInstallMetadata) {
             root.put("same_version_loop", JsonValue.JsonNull.INSTANCE);

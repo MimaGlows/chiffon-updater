@@ -21,6 +21,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.security.PackVersion;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 import dev.chiffonupdater.server.HandshakeServer;
+import dev.chiffonupdater.server.ServerConfig;
 
 import java.io.IOException;
 import java.io.PrintStream;
@@ -128,10 +129,26 @@ public final class PushCommand {
 
         // Exact raw untouched bytes of release.json (FR-3.2, FR-3.17)
         byte[] rawReleaseBytes = Files.readAllBytes(releasePath);
+        if (rawReleaseBytes.length == 0) {
+            throw CliException.failure("release.json is empty: " + releasePath);
+        }
+        if (rawReleaseBytes.length > ServerConfig.MAX_MAX_PUBLISH_BODY_BYTES) {
+            throw CliException.failure("release.json size (" + rawReleaseBytes.length
+                    + " bytes) exceeds maximum supported publish limit ("
+                    + ServerConfig.MAX_MAX_PUBLISH_BODY_BYTES + " bytes)");
+        }
         String sigBase64 = Files.readString(sigPath, StandardCharsets.UTF_8).trim();
         URI targetUri = resolveApiEndpoint(baseUri, HandshakeServer.ROUTE_PUBLISH);
 
         HttpResponse<String> response = sendSignedAdminPost(targetUri, rawReleaseBytes, sigBase64, null, null, adminToken);
+        if (response.statusCode() == 413) {
+            String serverLimitText = extractServerMaxBytesHint(response.body());
+            throw CliException.failure("HandshakeServer rejected publish (HTTP 413 Payload Too Large): "
+                    + "release.json size is " + rawReleaseBytes.length + " bytes"
+                    + serverLimitText
+                    + "; increase 'max_publish_body_bytes' in chiffon-updater-server.json (default 1048576 / 1 MB) if needed. "
+                    + "Server response: " + SensitiveDataRedactor.redactText(response.body(), Set.of()));
+        }
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
             throw CliException.failure("HandshakeServer rejected publish (HTTP " + response.statusCode() + "): "
                     + SensitiveDataRedactor.redactText(response.body(), Set.of()));
@@ -325,9 +342,25 @@ public final class PushCommand {
         }
     }
 
+    private static String extractServerMaxBytesHint(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return "";
+        }
+        try {
+            JsonValue.JsonObject obj = StrictJsonParser.parseObject(responseBody.getBytes(StandardCharsets.UTF_8));
+            JsonValue maxVal = obj.get("max_bytes");
+            if (maxVal instanceof JsonValue.JsonNumber n && n.isInteger()) {
+                return " (server limit: " + n.asLongExact() + " bytes)";
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return "";
+    }
+
     private static URI resolveApiEndpoint(URI baseUri, String route) {
         String rawPath = baseUri.getRawPath();
         if (rawPath != null && (rawPath.endsWith(HandshakeServer.ROUTE_PUBLISH)
+                || rawPath.endsWith(HandshakeServer.ROUTE_RELEASE)
                 || rawPath.endsWith(HandshakeServer.ROUTE_NOTICE)
                 || rawPath.endsWith(HandshakeServer.ROUTE_AUTH_CONFIG))) {
             return baseUri;

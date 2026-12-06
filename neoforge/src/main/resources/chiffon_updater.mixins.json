@@ -1,0 +1,9 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.chiffonupdater.neoforge.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "plugin": "dev.chiffonupdater.neoforge.mixin.ChiffonMixinConfigPlugin",
+  "mixins": [],
+  "client": []
+}

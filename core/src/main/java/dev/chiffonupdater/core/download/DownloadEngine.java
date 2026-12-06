@@ -453,7 +453,7 @@ public final class DownloadEngine implements AutoCloseable {
                     }
 
                     if (attempt + 1 < maxAttemptsForCandidate) {
-                        sleepBackoff(attempt, mirrorGen);
+                        sleepBackoff(attempt, mirrorGen, outcome.retryAfterMillis());
                         if (runtimeControl.mirrorGeneration() != mirrorGen) {
                             restartedForMirrorSwitch = true;
                             break candidateLoop;
@@ -766,7 +766,18 @@ public final class DownloadEngine implements AutoCloseable {
                                 null
                         );
                     }
-                    URI nextUri = currentUri.resolve(location);
+                    URI nextUri;
+                    try {
+                        nextUri = PackUrlEncoder.resolveRedirectLocation(currentUri, location);
+                    } catch (IllegalArgumentException iae) {
+                        return AttemptOutcome.fail(
+                                DownloadFailureReason.HTTP_ERROR,
+                                status,
+                                null,
+                                "HTTP " + status + " redirect has invalid Location header: " + iae.getMessage(),
+                                iae
+                        );
+                    }
                     try {
                         currentUri = urlValidator.validate(nextUri.toASCIIString());
                     } catch (SecurityPolicyException spe) {
@@ -825,13 +836,17 @@ public final class DownloadEngine implements AutoCloseable {
             }
 
             if (status < 200 || status >= 300) {
+                long retryAfterMs = (status == 429 || status == 503)
+                        ? parseRetryAfterMillis(response.headers().firstValue("Retry-After").orElse(null))
+                        : 0L;
                 closeQuietly(response.body());
                 return AttemptOutcome.fail(
                         DownloadFailureReason.HTTP_ERROR,
                         status,
                         null,
                         "Unexpected HTTP status " + status + " from " + safeUri,
-                        null
+                        null,
+                        retryAfterMs
                 );
             }
 
@@ -945,7 +960,7 @@ public final class DownloadEngine implements AutoCloseable {
         MessageDigest digest = appendingResume ? null : HashUtil.newDigest(request.hashAlgorithm());
         byte[] buffer = new byte[STREAM_BUFFER_SIZE];
 
-        try (InputStream in = bodyStream) {
+        try (InputStream in = new ReadTimeoutInputStream(bodyStream, config.readTimeout())) {
             try (OutputStream out = appendingResume
                     ? Files.newOutputStream(partFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE, StandardOpenOption.APPEND)
                     : Files.newOutputStream(partFile, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
@@ -1073,12 +1088,32 @@ public final class DownloadEngine implements AutoCloseable {
         }
     }
 
-    private void sleepBackoff(int attemptIndex, long expectedMirrorGen) {
+    private static final long MAX_RETRY_AFTER_MS = 15_000L;
+
+    private static long parseRetryAfterMillis(String headerValue) {
+        if (headerValue == null || headerValue.isBlank()) {
+            return 0L;
+        }
+        try {
+            long seconds = Long.parseLong(headerValue.trim());
+            if (seconds <= 0L) {
+                return 0L;
+            }
+            return Math.min(TimeUnit.SECONDS.toMillis(seconds), MAX_RETRY_AFTER_MS);
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private void sleepBackoff(int attemptIndex, long expectedMirrorGen, long retryAfterMillis) {
         long baseMillis = config.initialBackoff().toMillis();
-        if (baseMillis <= 0) {
+        long delayMillis = baseMillis > 0L ? baseMillis * (1L << Math.min(attemptIndex, 5)) : 0L;
+        if (retryAfterMillis > 0L) {
+            delayMillis = Math.max(delayMillis, Math.min(retryAfterMillis, MAX_RETRY_AFTER_MS));
+        }
+        if (delayMillis <= 0L) {
             return;
         }
-        long delayMillis = baseMillis * (1L << Math.min(attemptIndex, 5));
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(delayMillis);
         while (System.nanoTime() < deadline) {
             if (runtimeControl.mirrorGeneration() != expectedMirrorGen) {
@@ -1125,14 +1160,15 @@ public final class DownloadEngine implements AutoCloseable {
             String actualHash,
             long bytesDownloaded,
             String detail,
-            Throwable cause
+            Throwable cause,
+            long retryAfterMillis
     ) {
         static AttemptOutcome ok(URI finalUri, int status, String actualHash, long bytes) {
-            return new AttemptOutcome(true, false, finalUri, status, null, actualHash, bytes, null, null);
+            return new AttemptOutcome(true, false, finalUri, status, null, actualHash, bytes, null, null, 0L);
         }
 
         static AttemptOutcome mirrorSwitchedOutcome() {
-            return new AttemptOutcome(false, true, null, -1, null, null, 0L, "Mirror switched", null);
+            return new AttemptOutcome(false, true, null, -1, null, null, 0L, "Mirror switched", null, 0L);
         }
 
         static AttemptOutcome fail(
@@ -1142,7 +1178,18 @@ public final class DownloadEngine implements AutoCloseable {
                 String detail,
                 Throwable cause
         ) {
-            return new AttemptOutcome(false, false, null, status, reason, actualHash, 0L, detail, cause);
+            return fail(reason, status, actualHash, detail, cause, 0L);
+        }
+
+        static AttemptOutcome fail(
+                DownloadFailureReason reason,
+                int status,
+                String actualHash,
+                String detail,
+                Throwable cause,
+                long retryAfterMillis
+        ) {
+            return new AttemptOutcome(false, false, null, status, reason, actualHash, 0L, detail, cause, retryAfterMillis);
         }
     }
 }

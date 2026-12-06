@@ -366,7 +366,10 @@ public final class UpdaterErrorScreen extends Screen {
             int valColor = COLOR_SECONDARY;
             if ("LockedFile".equals(key) || "FailedFile".equals(key) || "ErrorCode".equals(key) || "FailureType".equals(key) || "Category".equals(key)) {
                 valColor = COLOR_ERROR;
-            } else if ("ActualHash".equals(key) || "ActualSHA256".equals(key) || "RestartAttempts".equals(key)) {
+            } else if ("ActualHash".equals(key) || "ActualSHA256".equals(key) || "RestartAttempts".equals(key)
+                    || "RepeatCycles".equals(key) || "RewrittenCount".equals(key)
+                    || "RewrittenFilesOmitted".equals(key) || "PreserveHint".equals(key)
+                    || key.startsWith("RewrittenFile[")) {
                 valColor = COLOR_WARN;
             }
             String raw = key + ": " + entry.getValue();

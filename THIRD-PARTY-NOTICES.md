@@ -6,7 +6,7 @@
 
 | 分发产物 | 内部组成 | 打包的第三方运行时依赖 |
 |---|---|---|
-| `chiffon-updater-1.21.1-0.1.0.jar` | `:neoforge` + 内嵌自研 `:core` 与 `chiffon-helper.jar` | **无（0 个）**（MCEF 仅在运行时按需通过反射可选对接，未打包） |
+| `chiffon-updater-1.21.1-0.1.1.jar` | `:neoforge` + 内嵌自研 `:core` 与 `chiffon-helper.jar` | **无（0 个）**（MCEF 仅在运行时按需通过反射可选对接，未打包） |
 | `chiffon-server.jar` | `:server` + `:core` | **无（0 个）** |
 | `chiffon-updater-tools.jar` | `:cli` + `:server` + `:core` | **无（0 个）** |
 

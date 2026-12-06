@@ -1647,6 +1647,17 @@ public final class UpdateSessionController {
     private void handleSyncResult(SyncResult result, UpdaterConfig config) {
         switch (result.status()) {
             case UP_TO_DATE -> {
+                if (McefStartupPreflight.isManagedRecoveryActive()) {
+                    try {
+                        boolean cleared = dev.chiffonupdater.core.mcef.McefPropertiesEditor
+                                .clearTemporaryRecoverySkipDownloadAtomically(instanceRoot, new PathSafetyPolicy());
+                        if (cleared) {
+                            logger.info("Cleared temporary MCEF recovery skip-download=true because release does not manage mcef_runtime for this platform");
+                        }
+                    } catch (Throwable t) {
+                        logger.warn("Failed to clear temporary MCEF recovery skip-download flag: " + t.getMessage());
+                    }
+                }
                 logger.info("Modpack is up to date (version=" + result.targetVersion() + "), releasing startup gate");
                 gateCleared.set(true);
                 updateUi(prev -> new UiState(
@@ -1736,8 +1747,13 @@ public final class UpdateSessionController {
                     .filter(l -> result.targetVersion().equals(l.version()))
                     .map(l -> l.cycles())
                     .orElse(0);
+            List<String> priorPaths = state.sameVersionLoop()
+                    .filter(l -> result.targetVersion().equals(l.version()))
+                    .map(l -> l.offendingPaths())
+                    .orElse(List.of());
+            String pathsSuffix = priorPaths.isEmpty() ? "" : ", priorOffendingPaths=" + String.join(", ", priorPaths);
             logger.warn("Same-version update re-triggered for already-installed version " + result.targetVersion()
-                    + " (changedFiles=" + changed + ", priorCycles=" + priorCycles
+                    + " (changedFiles=" + changed + ", priorCycles=" + priorCycles + pathsSuffix
                     + "); if this repeats on every launch, a mod may be rewriting a managed config file "
                     + "(mark it preserve=true or ship the mod's complete config).");
         }
@@ -1841,6 +1857,14 @@ public final class UpdateSessionController {
     }
 
     private void publishSyncFailure(SyncResult result) {
+        if (result.commitFailure() != null
+                && result.commitFailure().category() == dev.chiffonupdater.core.tx.CommitFailureCategory.SAME_VERSION_UPDATE_LOOP) {
+            dev.chiffonupdater.core.tx.CommitFailure f = result.commitFailure();
+            logger.warn("same_version_loop breaker tripped for version=" + result.targetVersion()
+                    + " (totalRewritten=" + f.totalOffendingCount() + "): "
+                    + (f.offendingPaths().isEmpty() ? f.offendingPath() : String.join(", ", f.offendingPaths()))
+                    + " | Admin hint: mark mod-rewritten config files as preserve=true in build-rules.json / index.toml");
+        }
         UpdaterDiagnosticFormatter.ErrorReport report = UpdaterDiagnosticFormatter.fromSyncResult(
                 result,
                 instanceRoot,

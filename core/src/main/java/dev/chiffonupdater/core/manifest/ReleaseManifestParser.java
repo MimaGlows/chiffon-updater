@@ -4,9 +4,12 @@ import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.EnvironmentVersion;
+import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.json.JsonValue;
+import dev.chiffonupdater.core.mcef.McefPlatformSpec;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PackVersion;
+import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
 import java.net.URI;
@@ -14,12 +17,15 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
+import java.util.Set;
 
 /**
  * Strict parser and validator for {@code release.json} (§12.2 &amp; §12.4).
@@ -70,6 +76,8 @@ public final class ReleaseManifestParser {
         Optional<AgreementManifest> agreement = parseAgreement(root);
         Optional<EnvironmentSpec> environment = parseEnvironment(root);
         Optional<String> packId = parseOptionalPackId(root);
+        Map<String, McefRuntimeArtifact> mcefRuntime = parseMcefRuntimeMap(root, urlValidator, optionalGroups);
+        List<OptionalGroupSpec> effectiveOptionalGroups = enforceRestartModeForMcefGroups(optionalGroups, mcefRuntime);
 
         return new ReleaseManifest(
                 schemaVersion,
@@ -82,11 +90,12 @@ public final class ReleaseManifestParser {
                 announcement,
                 ffmpeg,
                 maxFileBytes,
-                optionalGroups,
+                effectiveOptionalGroups,
                 serverIndex,
                 agreement,
                 environment,
-                packId
+                packId,
+                mcefRuntime
         );
     }
 
@@ -359,6 +368,225 @@ public final class ReleaseManifestParser {
             map.put(platform, new FfmpegArtifact(version, url, archiveSha, binaryPath, binarySha));
         }
         return map;
+    }
+
+    private static Map<String, McefRuntimeArtifact> parseMcefRuntimeMap(
+            JsonValue.JsonObject root,
+            UrlValidator urlValidator,
+            List<OptionalGroupSpec> optionalGroups
+    ) {
+        JsonValue val = root.get("mcef_runtime");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Map.of();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw manifestError("'mcef_runtime' must be an object");
+        }
+        Set<String> validGroupIds = new LinkedHashSet<>();
+        for (OptionalGroupSpec g : optionalGroups) {
+            validGroupIds.add(g.id());
+        }
+        PathSafetyPolicy pathPolicy = new PathSafetyPolicy();
+        Map<String, McefRuntimeArtifact> map = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonValue> entry : obj.members().entrySet()) {
+            String platformKey = entry.getKey();
+            String prefix = "mcef_runtime." + platformKey;
+            RuntimePlatform runtimePlatform;
+            try {
+                runtimePlatform = RuntimePlatform.fromManifestKey(platformKey);
+            } catch (IllegalArgumentException e) {
+                throw manifestError("Unsupported platform key in '" + prefix + "': " + platformKey, e);
+            }
+            if (!(entry.getValue() instanceof JsonValue.JsonObject spec)) {
+                throw manifestError("'" + prefix + "' must be an object");
+            }
+
+            String version = requireNonBlankString(spec, "version", prefix + ".version").trim();
+            String rawUrl = requireNonBlankString(spec, "url", prefix + ".url").trim();
+            URI url = validateHostUrl(rawUrl, prefix + ".url", urlValidator);
+            String archiveSha = requireSha256(spec, "archive_sha256", prefix + ".archive_sha256");
+            OptionalLong archiveBytes = parseOptionalNonNegativeLong(spec, "archive_bytes", prefix + ".archive_bytes");
+            OptionalLong uncompressedBytes = parseOptionalNonNegativeLong(spec, "uncompressed_bytes", prefix + ".uncompressed_bytes");
+
+            String targetDir = McefPlatformSpec.defaultTargetDir(runtimePlatform);
+            JsonValue targetDirVal = spec.get("target_dir");
+            if (targetDirVal != null && !(targetDirVal instanceof JsonValue.JsonNull)) {
+                if (!(targetDirVal instanceof JsonValue.JsonString s) || s.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".target_dir' must be a non-blank string");
+                }
+                targetDir = s.value().trim();
+            }
+            try {
+                targetDir = pathPolicy.validateMcefLibraryPath(targetDir);
+            } catch (SecurityPolicyException e) {
+                throw manifestError("Invalid '" + prefix + ".target_dir': " + e.getMessage(), e);
+            }
+
+            Optional<String> checksumContent = Optional.empty();
+            JsonValue checksumContentVal = spec.get("checksum_content");
+            if (checksumContentVal != null && !(checksumContentVal instanceof JsonValue.JsonNull)) {
+                if (!(checksumContentVal instanceof JsonValue.JsonString s)) {
+                    throw manifestError("Field '" + prefix + ".checksum_content' must be a string");
+                }
+                if (!s.value().isEmpty()) {
+                    checksumContent = Optional.of(s.value());
+                }
+            }
+
+            Optional<String> checksumFile = Optional.empty();
+            JsonValue checksumFileVal = spec.get("checksum_file");
+            if (checksumFileVal != null && !(checksumFileVal instanceof JsonValue.JsonNull)) {
+                if (!(checksumFileVal instanceof JsonValue.JsonString s) || s.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".checksum_file' must be a non-blank string");
+                }
+                String normalizedChecksum;
+                try {
+                    normalizedChecksum = pathPolicy.validateMcefLibraryPath(s.value().trim());
+                } catch (SecurityPolicyException e) {
+                    throw manifestError("Invalid '" + prefix + ".checksum_file': " + e.getMessage(), e);
+                }
+                checksumFile = Optional.of(normalizedChecksum);
+            } else if (checksumContent.isPresent()) {
+                checksumFile = Optional.of(McefPlatformSpec.defaultChecksumFile(runtimePlatform));
+            }
+            if (checksumFile.isPresent()) {
+                String lowerCs = checksumFile.get().toLowerCase(Locale.ROOT);
+                String lowerTarget = targetDir.toLowerCase(Locale.ROOT);
+                if (lowerCs.equals(lowerTarget) || lowerCs.startsWith(lowerTarget + "/")) {
+                    throw manifestError("Field '" + prefix + ".checksum_file' must not overlap '" + prefix + ".target_dir'");
+                }
+            }
+
+            JsonValue reqVal = spec.get("required_files");
+            if (!(reqVal instanceof JsonValue.JsonObject reqObj) || reqObj.members().isEmpty()) {
+                throw manifestError("Field '" + prefix + ".required_files' must be a non-empty object mapping relative paths to SHA-256 hashes");
+            }
+            Map<String, String> requiredFiles = new LinkedHashMap<>();
+            for (Map.Entry<String, JsonValue> reqEntry : reqObj.members().entrySet()) {
+                String relKey = reqEntry.getKey();
+                String normalizedRel;
+                try {
+                    normalizedRel = pathPolicy.validateMcefRelativeSubpath(relKey);
+                    pathPolicy.validateMcefLibraryPath(targetDir + "/" + normalizedRel);
+                } catch (SecurityPolicyException e) {
+                    throw manifestError("Invalid path '" + relKey + "' in '" + prefix + ".required_files': " + e.getMessage(), e);
+                }
+                if (!(reqEntry.getValue() instanceof JsonValue.JsonString hashStr)
+                        || !HashUtil.isValidSha256Hex(hashStr.value())) {
+                    throw manifestError("Field '" + prefix + ".required_files." + relKey
+                            + "' must be a 64-character SHA-256 hex digest");
+                }
+                requiredFiles.put(normalizedRel, HashUtil.normalizeSha256Hex(hashStr.value()));
+            }
+
+            Optional<String> group = Optional.empty();
+            JsonValue groupVal = spec.get("group");
+            if (groupVal != null && !(groupVal instanceof JsonValue.JsonNull)) {
+                if (!(groupVal instanceof JsonValue.JsonString gs) || gs.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".group' must be a non-blank string");
+                }
+                String groupId = gs.value().trim();
+                if (!validGroupIds.contains(groupId)) {
+                    throw manifestError("Field '" + prefix + ".group' references unknown optional group '" + groupId + "'");
+                }
+                group = Optional.of(groupId);
+            }
+
+            Optional<URI> fallbackMirror = Optional.empty();
+            JsonValue mirrorVal = spec.get("fallback_mirror");
+            if (mirrorVal != null && !(mirrorVal instanceof JsonValue.JsonNull)) {
+                if (!(mirrorVal instanceof JsonValue.JsonString ms) || ms.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".fallback_mirror' must be a non-blank HTTPS URL");
+                }
+                fallbackMirror = Optional.of(validateHostUrl(ms.value().trim(), prefix + ".fallback_mirror", urlValidator));
+            }
+
+            boolean manageMcefProperties = true;
+            JsonValue manageVal = spec.get("manage_mcef_properties");
+            if (manageVal != null && !(manageVal instanceof JsonValue.JsonNull)) {
+                if (!(manageVal instanceof JsonValue.JsonBoolean mb)) {
+                    throw manifestError("Field '" + prefix + ".manage_mcef_properties' must be a boolean");
+                }
+                manageMcefProperties = mb.value();
+            }
+
+            map.put(runtimePlatform.manifestKey(), new McefRuntimeArtifact(
+                    version,
+                    url,
+                    archiveSha,
+                    archiveBytes,
+                    uncompressedBytes,
+                    targetDir,
+                    checksumFile,
+                    checksumContent,
+                    requiredFiles,
+                    group,
+                    fallbackMirror,
+                    manageMcefProperties
+            ));
+        }
+        return map;
+    }
+
+    private static List<OptionalGroupSpec> enforceRestartModeForMcefGroups(
+            List<OptionalGroupSpec> optionalGroups,
+            Map<String, McefRuntimeArtifact> mcefRuntime
+    ) {
+        if (optionalGroups.isEmpty() || mcefRuntime.isEmpty()) {
+            return optionalGroups;
+        }
+        Set<String> mcefGroupIds = new LinkedHashSet<>();
+        for (McefRuntimeArtifact artifact : mcefRuntime.values()) {
+            artifact.group().ifPresent(mcefGroupIds::add);
+        }
+        if (mcefGroupIds.isEmpty()) {
+            return optionalGroups;
+        }
+        List<OptionalGroupSpec> updated = new ArrayList<>(optionalGroups.size());
+        for (OptionalGroupSpec g : optionalGroups) {
+            if (mcefGroupIds.contains(g.id()) && g.applyMode() != ApplyMode.RESTART) {
+                updated.add(new OptionalGroupSpec(
+                        g.id(),
+                        g.label(),
+                        g.name(),
+                        g.description(),
+                        g.defaultEnabled(),
+                        g.fileCount(),
+                        g.totalBytes(),
+                        g.pathPrefixes(),
+                        g.requires(),
+                        g.conflicts(),
+                        ApplyMode.RESTART
+                ));
+            } else {
+                updated.add(g);
+            }
+        }
+        return updated;
+    }
+
+    private static OptionalLong parseOptionalNonNegativeLong(
+            JsonValue.JsonObject obj,
+            String key,
+            String fieldPath
+    ) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return OptionalLong.empty();
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("Field '" + fieldPath + "' must be a non-negative integer");
+        }
+        long parsed;
+        try {
+            parsed = num.asLongExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("Field '" + fieldPath + "' is out of long range", e);
+        }
+        if (parsed < 0L) {
+            throw manifestError("Field '" + fieldPath + "' must not be negative, got " + parsed);
+        }
+        return OptionalLong.of(parsed);
     }
 
     private static OptionalLong parseMaxFileBytes(JsonValue.JsonObject root) {

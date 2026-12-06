@@ -1,6 +1,7 @@
 package dev.chiffonupdater.core.tx;
 
 import dev.chiffonupdater.core.state.InstalledFfmpegRecord;
+import dev.chiffonupdater.core.state.InstalledMcefRuntimeRecord;
 import dev.chiffonupdater.core.state.ManagedFileRecord;
 
 import java.time.Instant;
@@ -32,9 +33,45 @@ public record TransactionJournal(
         Map<String, ManagedFileRecord> retainedManagedFiles,
         Optional<InstalledFfmpegRecord> retainedFfmpeg,
         String sourceId,
-        List<BackupMove> backupMoves
+        List<BackupMove> backupMoves,
+        Optional<InstalledMcefRuntimeRecord> retainedMcefRuntime
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
+
+    public TransactionJournal(
+            int schemaVersion,
+            String transactionId,
+            String targetVersion,
+            String platform,
+            String indexHash,
+            String keyId,
+            Instant createdAt,
+            int attempts,
+            String stagingRelativeDir,
+            List<JournalOperation> operations,
+            Map<String, ManagedFileRecord> retainedManagedFiles,
+            Optional<InstalledFfmpegRecord> retainedFfmpeg,
+            String sourceId,
+            List<BackupMove> backupMoves
+    ) {
+        this(
+                schemaVersion,
+                transactionId,
+                targetVersion,
+                platform,
+                indexHash,
+                keyId,
+                createdAt,
+                attempts,
+                stagingRelativeDir,
+                operations,
+                retainedManagedFiles,
+                retainedFfmpeg,
+                sourceId,
+                backupMoves,
+                Optional.empty()
+        );
+    }
 
     public TransactionJournal(
             int schemaVersion,
@@ -124,6 +161,7 @@ public record TransactionJournal(
             sourceId = null;
         }
         backupMoves = List.copyOf(Objects.requireNonNullElse(backupMoves, List.of()));
+        retainedMcefRuntime = Objects.requireNonNullElse(retainedMcefRuntime, Optional.empty());
     }
 
     public TransactionJournal withIncrementedAttempts() {
@@ -141,7 +179,8 @@ public record TransactionJournal(
                 retainedManagedFiles,
                 retainedFfmpeg,
                 sourceId,
-                backupMoves
+                backupMoves,
+                retainedMcefRuntime
         );
     }
 }

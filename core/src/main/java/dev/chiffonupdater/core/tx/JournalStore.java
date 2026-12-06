@@ -8,7 +8,9 @@ import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.state.InstalledFfmpegRecord;
+import dev.chiffonupdater.core.state.InstalledMcefRuntimeRecord;
 import dev.chiffonupdater.core.state.ManagedFileRecord;
+import dev.chiffonupdater.core.state.StateStore;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -85,6 +87,7 @@ public final class JournalStore {
         Optional<InstalledFfmpegRecord> retainedFfmpeg = parseRetainedFfmpeg(root.get("retained_ffmpeg"));
         String sourceId = optionalString(root, "source_id");
         List<BackupMove> backupMoves = parseBackupMoves(root.get("backup_moves"));
+        Optional<InstalledMcefRuntimeRecord> retainedMcefRuntime = StateStore.parseMcefRuntime(root.get("retained_mcef_runtime"));
 
         return new TransactionJournal(
                 schemaVersion,
@@ -100,7 +103,8 @@ public final class JournalStore {
                 retained,
                 retainedFfmpeg,
                 sourceId,
-                backupMoves
+                backupMoves,
+                retainedMcefRuntime
         );
     }
 
@@ -259,6 +263,9 @@ public final class JournalStore {
             root.put("retained_ffmpeg", new JsonValue.JsonObject(ffObj));
         } else {
             root.put("retained_ffmpeg", JsonValue.JsonNull.INSTANCE);
+        }
+        if (journal.retainedMcefRuntime().isPresent()) {
+            root.put("retained_mcef_runtime", StateStore.mcefRuntimeToJson(journal.retainedMcefRuntime().get()));
         }
 
         return new JsonValue.JsonObject(root);

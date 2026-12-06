@@ -49,6 +49,7 @@ public final class BuildCommand {
             "--body-zh-file",
             "--body-en-file",
             "--ffmpeg",
+            "--mcef-runtime",
             "--optional-groups",
             "--agreement",
             "--mc-version",
@@ -111,6 +112,11 @@ public final class BuildCommand {
             ffmpegJson = ReleaseBuilder.readJsonObjectFile(args.getOptionalPath("--ffmpeg").get(), "--ffmpeg");
         }
 
+        JsonValue.JsonObject mcefRuntimeJson = null;
+        if (args.getOptionalPath("--mcef-runtime").isPresent()) {
+            mcefRuntimeJson = ReleaseBuilder.readJsonObjectFile(args.getOptionalPath("--mcef-runtime").get(), "--mcef-runtime");
+        }
+
         JsonValue.JsonArray optionalGroupsJson = null;
         if (args.getOptionalPath("--optional-groups").isPresent()) {
             optionalGroupsJson = ReleaseBuilder.readJsonArrayFile(args.getOptionalPath("--optional-groups").get(), "--optional-groups");
@@ -157,7 +163,8 @@ public final class BuildCommand {
                         agreementJson,
                         agreementBaseDir,
                         cliEnvOverrides,
-                        skipDepCheck
+                        skipDepCheck,
+                        mcefRuntimeJson
                 ),
                 out,
                 err

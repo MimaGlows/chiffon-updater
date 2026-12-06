@@ -10,11 +10,17 @@ import dev.chiffonupdater.core.download.DownloadRequest;
 import dev.chiffonupdater.core.download.DownloadResult;
 import dev.chiffonupdater.core.download.SafeZipExtractor;
 import dev.chiffonupdater.core.ffmpeg.FfmpegInstaller;
+import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
+import dev.chiffonupdater.core.mcef.McefArchiveExtractor;
+import dev.chiffonupdater.core.mcef.McefPlatformSpec;
+import dev.chiffonupdater.core.mcef.McefPropertiesEditor;
+import dev.chiffonupdater.core.mcef.McefRuntimeInstaller;
 import dev.chiffonupdater.core.progress.ChangeSummary;
 import dev.chiffonupdater.core.progress.ProgressTracker;
 import dev.chiffonupdater.core.progress.SyncPhase;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.state.InstalledFfmpegRecord;
+import dev.chiffonupdater.core.state.InstalledMcefRuntimeRecord;
 import dev.chiffonupdater.core.state.LocalIntegrityChecker;
 import dev.chiffonupdater.core.state.LocalState;
 import dev.chiffonupdater.core.state.ManagedFileRecord;
@@ -52,6 +58,7 @@ public final class TransactionStager {
     private final DownloadEngine downloadEngine;
     private final SafeZipExtractor zipExtractor;
     private final FfmpegInstaller ffmpegInstaller;
+    private final McefRuntimeInstaller mcefInstaller;
     private final PathSafetyPolicy pathPolicy;
     private final LocalIntegrityChecker integrityChecker;
     private final DiskSpaceChecker diskSpaceChecker;
@@ -78,6 +85,7 @@ public final class TransactionStager {
         this.zipExtractor = Objects.requireNonNull(zipExtractor, "zipExtractor");
         this.ffmpegInstaller = Objects.requireNonNull(ffmpegInstaller, "ffmpegInstaller");
         this.pathPolicy = Objects.requireNonNull(pathPolicy, "pathPolicy");
+        this.mcefInstaller = new McefRuntimeInstaller(downloadEngine, pathPolicy);
         this.integrityChecker = Objects.requireNonNull(integrityChecker, "integrityChecker");
         this.diskSpaceChecker = Objects.requireNonNull(diskSpaceChecker, "diskSpaceChecker");
     }
@@ -115,6 +123,7 @@ public final class TransactionStager {
         Path stagingFilesDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "files");
         Path stagingArchivesDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "archives");
         Path stagingFfmpegDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "ffmpeg");
+        Path stagingMcefDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "mcef");
 
         // Clean stale non-resumable leftovers for this version while keeping valid .chiffon-resume-*.part files (FR-9.4, A7)
         cleanNonResumableStagingFiles(stagingDir);
@@ -125,33 +134,54 @@ public final class TransactionStager {
         List<PlannedOperation> zipOps = new ArrayList<>();
         List<PlannedOperation> deleteOps = new ArrayList<>();
         PlannedOperation ffmpegOp = null;
+        PlannedOperation mcefInstallOp = null;
+        PlannedOperation mcefRemoveOp = null;
 
         long estimatedKnownDownloadBytes = 0L;
+        long estimatedRequiredDiskBytes = 0L;
         for (PlannedOperation op : plan.operations()) {
             switch (op.type()) {
                 case ADD, UPDATE -> {
                     directDownloads.add(op);
                     if (op.packFileSpec().sizeBytes() > 0) {
                         estimatedKnownDownloadBytes += op.packFileSpec().sizeBytes();
+                        estimatedRequiredDiskBytes += op.packFileSpec().sizeBytes();
                     }
                 }
                 case EXTRACT_ZIP -> {
                     zipOps.add(op);
                     if (op.packFileSpec().sizeBytes() > 0) {
                         estimatedKnownDownloadBytes += op.packFileSpec().sizeBytes();
+                        estimatedRequiredDiskBytes += op.packFileSpec().sizeBytes();
                     }
                 }
                 case DELETE -> deleteOps.add(op);
                 case INSTALL_FFMPEG -> ffmpegOp = op;
+                case INSTALL_MCEF_RUNTIME -> {
+                    mcefInstallOp = op;
+                    McefRuntimeArtifact art = op.mcefRuntimeArtifact();
+                    if (art != null) {
+                        if (art.archiveBytes().isPresent() && art.archiveBytes().getAsLong() > 0L) {
+                            estimatedKnownDownloadBytes += art.archiveBytes().getAsLong();
+                            estimatedRequiredDiskBytes += art.archiveBytes().getAsLong();
+                        }
+                        if (art.uncompressedBytes().isPresent() && art.uncompressedBytes().getAsLong() > 0L) {
+                            estimatedRequiredDiskBytes += art.uncompressedBytes().getAsLong();
+                        }
+                    }
+                }
+                case REMOVE_MCEF_RUNTIME -> mcefRemoveOp = op;
             }
         }
 
         // FR-9.7: Pre-flight disk space check with 1.2x safety margin before launching downloads
-        if (estimatedKnownDownloadBytes > 0L) {
-            diskSpaceChecker.verifySufficientSpace(stagingDir, estimatedKnownDownloadBytes);
+        if (estimatedRequiredDiskBytes > 0L) {
+            diskSpaceChecker.verifySufficientSpace(stagingDir, estimatedRequiredDiskBytes);
         }
 
-        int totalTransferItems = directDownloads.size() + zipOps.size() + (ffmpegOp != null ? 1 : 0);
+        int totalTransferItems = directDownloads.size() + zipOps.size()
+                + (ffmpegOp != null ? 1 : 0)
+                + (mcefInstallOp != null ? 1 : 0);
         if (progress != null) {
             progress.resetTransferCounters(totalTransferItems, estimatedKnownDownloadBytes > 0L ? estimatedKnownDownloadBytes : -1L);
             progress.setPhase(SyncPhase.STAGING_DOWNLOADS, "Staging downloads for " + plan.targetVersion());
@@ -397,6 +427,142 @@ public final class TransactionStager {
                 retainedFfmpeg = Optional.empty();
             }
 
+            // 3b. Stage MCEF runtime install or safe transactional removal
+            Optional<InstalledMcefRuntimeRecord> retainedMcefRuntime = previousState.mcefRuntime();
+            if (mcefInstallOp != null) {
+                McefRuntimeArtifact artifact = mcefInstallOp.mcefRuntimeArtifact();
+                McefRuntimeInstaller.StagedMcefRuntime stagedMcef = mcefInstaller.stage(
+                        normalizedRoot,
+                        stagingMcefDir,
+                        plan.platform(),
+                        artifact,
+                        maxFileBytes,
+                        progress
+                );
+                totalStagedBytes += stagedMcef.totalExtractedBytes();
+
+                List<McefRuntimeCommitManifest.FileEntry> manifestEntries = new ArrayList<>(stagedMcef.extractedFiles().size());
+                for (McefArchiveExtractor.ExtractedRuntimeFile ef : stagedMcef.extractedFiles()) {
+                    manifestEntries.add(new McefRuntimeCommitManifest.FileEntry(
+                            ef.relativeSubpath(),
+                            ef.targetRelativePath(),
+                            ef.sha256(),
+                            ef.sizeBytes(),
+                            ef.posixExecutable()
+                    ));
+                }
+
+                String stagedChecksumRel = stagedMcef.stagedChecksumFile() != null
+                        ? toRelativePosix(normalizedRoot, stagedMcef.stagedChecksumFile())
+                        : null;
+                McefRuntimeCommitManifest commitManifest = new McefRuntimeCommitManifest(
+                        McefRuntimeCommitManifest.Action.INSTALL,
+                        artifact.version(),
+                        plan.platform().manifestKey(),
+                        artifact.group().orElse(null),
+                        artifact.targetDir(),
+                        artifact.checksumFile().orElse(null),
+                        stagedChecksumRel,
+                        stagedMcef.checksumFileSha256(),
+                        artifact.archiveSha256(),
+                        artifact.requiredFiles(),
+                        manifestEntries,
+                        List.of(),
+                        artifact.manageMcefProperties(),
+                        artifact.fallbackMirror().map(Object::toString).orElse(null)
+                );
+                byte[] manifestBytes = commitManifest.toJsonBytes();
+                String manifestSha256 = HashUtil.sha256Hex(manifestBytes);
+                Path manifestFile = pathPolicy.resolveInsideTrustedDir(stagingMcefDir, "commit-manifest.json");
+                AtomicFileOps.writeAtomically(manifestFile, manifestBytes);
+
+                journalOps.add(new JournalOperation(
+                        JournalOperation.Type.REPLACE_MCEF_DIR,
+                        artifact.targetDir(),
+                        toRelativePosix(normalizedRoot, stagedMcef.stagedRuntimeDir()),
+                        HashAlgorithm.SHA256,
+                        manifestSha256,
+                        stagedMcef.totalExtractedBytes(),
+                        null,
+                        toRelativePosix(normalizedRoot, manifestFile)
+                ));
+
+                if (stagedMcef.stagedPropertiesFile() != null) {
+                    journalOps.add(new JournalOperation(
+                            JournalOperation.Type.UPDATE_MCEF_PROPERTIES,
+                            McefPlatformSpec.MCEF_PROPERTIES_PATH,
+                            toRelativePosix(normalizedRoot, stagedMcef.stagedPropertiesFile()),
+                            HashAlgorithm.SHA256,
+                            stagedMcef.propertiesFileSha256(),
+                            stagedMcef.propertiesFileSize(),
+                            null
+                    ));
+                }
+                retainedMcefRuntime = Optional.empty();
+            } else if (mcefRemoveOp != null) {
+                InstalledMcefRuntimeRecord existing = mcefRemoveOp.mcefRuntimeToRemove();
+                Files.createDirectories(stagingMcefDir);
+                pathPolicy.verifyDirectoryNotSymlink(stagingMcefDir);
+
+                McefRuntimeCommitManifest removeManifest = new McefRuntimeCommitManifest(
+                        McefRuntimeCommitManifest.Action.REMOVE,
+                        existing.version(),
+                        existing.platform(),
+                        existing.groupId(),
+                        existing.targetDir(),
+                        existing.checksumFile(),
+                        null,
+                        null,
+                        existing.archiveSha256(),
+                        existing.requiredFiles(),
+                        List.of(),
+                        existing.managedFiles(),
+                        existing.managedProperties(),
+                        existing.fallbackMirror()
+                );
+                byte[] manifestBytes = removeManifest.toJsonBytes();
+                String manifestSha256 = HashUtil.sha256Hex(manifestBytes);
+                Path manifestFile = pathPolicy.resolveInsideTrustedDir(stagingMcefDir, "remove-manifest.json");
+                AtomicFileOps.writeAtomically(manifestFile, manifestBytes);
+
+                journalOps.add(new JournalOperation(
+                        JournalOperation.Type.DELETE_MCEF_RUNTIME,
+                        existing.targetDir(),
+                        null,
+                        HashAlgorithm.SHA256,
+                        manifestSha256,
+                        0L,
+                        null,
+                        toRelativePosix(normalizedRoot, manifestFile)
+                ));
+
+                if (existing.managedProperties()) {
+                    Path liveProps = pathPolicy.resolveMcefPropertiesFile(normalizedRoot);
+                    Optional<java.net.URI> fallbackUri = Optional.empty();
+                    if (existing.fallbackMirror() != null && !existing.fallbackMirror().isBlank()) {
+                        try {
+                            fallbackUri = Optional.of(java.net.URI.create(existing.fallbackMirror()));
+                        } catch (IllegalArgumentException ignored) {
+                        }
+                    }
+                    Optional<byte[]> resetBytes = McefPropertiesEditor.renderResetSkipDownloadBytes(liveProps, fallbackUri);
+                    if (resetBytes.isPresent()) {
+                        Path stagedProps = pathPolicy.resolveInsideTrustedDir(stagingMcefDir, "mcef-reset.properties");
+                        AtomicFileOps.writeAtomically(stagedProps, resetBytes.get());
+                        journalOps.add(new JournalOperation(
+                                JournalOperation.Type.UPDATE_MCEF_PROPERTIES,
+                                McefPlatformSpec.MCEF_PROPERTIES_PATH,
+                                toRelativePosix(normalizedRoot, stagedProps),
+                                HashAlgorithm.SHA256,
+                                HashUtil.sha256Hex(resetBytes.get()),
+                                resetBytes.get().length,
+                                null
+                        ));
+                    }
+                }
+                retainedMcefRuntime = Optional.empty();
+            }
+
             // 4. Append planned safe DELETE operations
             for (PlannedOperation del : deleteOps) {
                 journalOps.add(new JournalOperation(
@@ -433,7 +599,8 @@ public final class TransactionStager {
                     plan.retainedManagedFiles(),
                     retainedFfmpeg,
                     sourceId,
-                    plan.backupMoves()
+                    plan.backupMoves(),
+                    retainedMcefRuntime
             );
             JournalStore.save(normalizedRoot, journal);
             committedJournal = true;
@@ -548,6 +715,47 @@ public final class TransactionStager {
             throws IOException {
         for (JournalOperation op : journalOps) {
             if (op.type() == JournalOperation.Type.DELETE) {
+                continue;
+            }
+            if (op.type() == JournalOperation.Type.DELETE_MCEF_RUNTIME) {
+                Path manifestFile = pathPolicy.resolveInsideTrustedDir(normalizedRoot, op.manifestRelativePath());
+                if (!Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("MCEF 运行时卸载清单缺失（" + op.targetRelativePath() + "），请重试");
+                }
+                McefRuntimeCommitManifest.loadAndVerify(manifestFile, op.expectedHash());
+                continue;
+            }
+            if (op.type() == JournalOperation.Type.REPLACE_MCEF_DIR) {
+                Path stagedDir = pathPolicy.resolveInsideTrustedDir(normalizedRoot, op.stagedRelativePath());
+                Path manifestFile = pathPolicy.resolveInsideTrustedDir(normalizedRoot, op.manifestRelativePath());
+                if (!Files.isDirectory(stagedDir, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("MCEF 暂存目录缺失（" + op.targetRelativePath() + "），请重试");
+                }
+                if (!Files.isRegularFile(manifestFile, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IOException("MCEF 暂存清单缺失（" + op.targetRelativePath() + "），请重试");
+                }
+                McefRuntimeCommitManifest manifest = McefRuntimeCommitManifest.loadAndVerify(manifestFile, op.expectedHash());
+                for (McefRuntimeCommitManifest.FileEntry entry : manifest.entries()) {
+                    Path stagedFile = pathPolicy.resolveInsideTrustedDir(stagedDir, entry.relativeSubpath());
+                    if (!Files.isRegularFile(stagedFile, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("MCEF 运行时文件 " + entry.targetRelativePath() + " 暂存缺失，请重试");
+                    }
+                    String actual = HashUtil.sha256Hex(stagedFile);
+                    if (!HashUtil.constantTimeEqualsHex(entry.sha256(), actual)) {
+                        throw new IOException("MCEF 运行时文件 " + entry.targetRelativePath()
+                                + " 暂存校验失败（expected=" + entry.sha256() + ", actual=" + actual + "），请重试");
+                    }
+                }
+                if (manifest.stagedChecksumPath() != null && manifest.checksumFileSha256() != null) {
+                    Path stagedCs = pathPolicy.resolveInsideTrustedDir(normalizedRoot, manifest.stagedChecksumPath());
+                    if (!Files.isRegularFile(stagedCs, LinkOption.NOFOLLOW_LINKS)) {
+                        throw new IOException("MCEF 校验标记暂存文件缺失，请重试");
+                    }
+                    String actualCs = HashUtil.sha256Hex(stagedCs);
+                    if (!HashUtil.constantTimeEqualsHex(manifest.checksumFileSha256(), actualCs)) {
+                        throw new IOException("MCEF 校验标记暂存哈希不匹配，请重试");
+                    }
+                }
                 continue;
             }
             if (op.type() == JournalOperation.Type.REPLACE_DIR) {

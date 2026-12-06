@@ -21,6 +21,9 @@ public final class PlatformDetector {
         boolean isArm64 = arch.equals("aarch64") || arch.equals("arm64");
 
         if (os.contains("win")) {
+            if (isArm64) {
+                return RuntimePlatform.WIN32_ARM64;
+            }
             if (isX64) {
                 return RuntimePlatform.WIN32_X64;
             }

@@ -12,9 +12,11 @@ import dev.chiffonupdater.core.ffmpeg.PlatformDetector;
 import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.FfmpegArtifact;
+import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
 import dev.chiffonupdater.core.manifest.OptionalGroupSpec;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.manifest.VerifiedSignatureChain;
+import dev.chiffonupdater.core.mcef.McefRuntimeInstaller;
 import dev.chiffonupdater.core.options.OptionalGroupResolver;
 import dev.chiffonupdater.core.options.OptionalGroupSelection;
 import dev.chiffonupdater.core.options.OptionalGroupStore;
@@ -358,12 +360,13 @@ public final class SyncEngine {
         // Driven by manifest.optionalGroups(): uses config/chiffon-updater-user.json optional_group_selections
         // with legacy .chiffon-options.json fallback, defaulting to each group's default_enabled.
         List<PackFileSpec> desiredFiles = allResolvedFiles;
+        Set<String> enabledGroups = Set.of();
         if (!manifest.optionalGroups().isEmpty()) {
             UserPreferences userPrefs = UserPreferencesStore.load(instanceRoot).preferences();
             Optional<OptionalGroupSelection> legacyOptions = Files.exists(OptionalGroupStore.optionsFilePath(instanceRoot))
                     ? Optional.of(OptionalGroupStore.load(instanceRoot))
                     : Optional.empty();
-            Set<String> enabledGroups = OptionalGroupResolver.resolveEnabledGroupIds(
+            enabledGroups = OptionalGroupResolver.resolveEnabledGroupIds(
                     manifest.optionalGroups(),
                     userPrefs.optionalGroupSelections(),
                     legacyOptions
@@ -399,6 +402,7 @@ public final class SyncEngine {
         }
 
         Optional<FfmpegArtifact> platformFfmpeg = Optional.ofNullable(manifest.ffmpeg().get(platform.manifestKey()));
+        Optional<McefRuntimeArtifact> desiredMcefRuntime = resolveDesiredMcefRuntime(manifest, platform, enabledGroups);
 
         // 6. Phase 1: plan (FR-9.5, FR-9.10, FR-9.13)
         if (progress != null) {
@@ -413,7 +417,8 @@ public final class SyncEngine {
                 desiredFiles,
                 platformFfmpeg,
                 stateLoad,
-                opts.repairMode()
+                opts.repairMode(),
+                desiredMcefRuntime
         ).withBackupMoves(effectiveBackupMoves);
         if (progress != null) {
             progress.setChangeSummary(plan.summary());
@@ -449,24 +454,51 @@ public final class SyncEngine {
             Optional<SameVersionLoopRecord> loopOpt = currentState.sameVersionLoop();
             if (loopOpt.isPresent() && loopOpt.get().isTrippedFor(targetVersion, Instant.now())) {
                 SameVersionLoopRecord loop = loopOpt.get();
-                List<String> offending = plan.operations().stream()
-                        .filter(op -> op.type() != OperationType.DELETE)
-                        .map(PlannedOperation::targetRelativePath)
-                        .limit(SameVersionLoopRecord.MAX_RECORDED_PATHS)
-                        .toList();
-                if (offending.isEmpty()) {
-                    offending = loop.offendingPaths();
+                java.util.LinkedHashSet<String> uniqueCurrent = new java.util.LinkedHashSet<>();
+                for (PlannedOperation op : plan.operations()) {
+                    if (op.type() != OperationType.DELETE
+                            && op.type() != OperationType.REMOVE_MCEF_RUNTIME
+                            && op.targetRelativePath() != null
+                            && !op.targetRelativePath().isBlank()) {
+                        uniqueCurrent.add(op.targetRelativePath());
+                    }
                 }
+                List<String> offending;
+                int totalOffendingCount;
+                if (!uniqueCurrent.isEmpty()) {
+                    totalOffendingCount = uniqueCurrent.size();
+                    offending = uniqueCurrent.stream()
+                            .limit(SameVersionLoopRecord.MAX_RECORDED_PATHS)
+                            .toList();
+                } else {
+                    offending = loop.offendingPaths().stream()
+                            .limit(SameVersionLoopRecord.MAX_RECORDED_PATHS)
+                            .toList();
+                    totalOffendingCount = Math.max(loop.totalOffendingCount(), offending.size());
+                }
+                int omittedCount = Math.max(0, totalOffendingCount - offending.size());
                 String joinedPaths = offending.isEmpty() ? "<unknown>" : String.join(", ", offending);
+                String zhOverflow = omittedCount > 0
+                        ? " ...（其余 " + omittedCount + " 项已省略，共 " + totalOffendingCount + " 项）"
+                        : "";
+                String enOverflow = omittedCount > 0
+                        ? " ... (+" + omittedCount + " more, total " + totalOffendingCount + ")"
+                        : "";
                 int repeatedCycles = loop.cycles();
                 CommitFailure loopFailure = new CommitFailure(
                         CommitFailureCategory.SAME_VERSION_UPDATE_LOOP,
-                        joinedPaths,
-                        "更新后文件被游戏改写，疑似托管了会被对应 Mod 自动重写的配置：" + joinedPaths
-                                + "（同版本 " + targetVersion + " 已连续重复更新 " + repeatedCycles + " 次）",
-                        "Managed file(s) appear to be rewritten by the game/mod on startup: " + joinedPaths
-                                + " (same version " + targetVersion + " repeated " + repeatedCycles + " times)",
-                        "version=" + targetVersion + ", cycles=" + repeatedCycles + ", paths=" + joinedPaths
+                        joinedPaths + enOverflow,
+                        "更新后文件被游戏改写，疑似托管了会被对应 Mod 自动重写的配置：" + joinedPaths + zhOverflow
+                                + "（同版本 " + targetVersion + " 已连续重复更新 " + repeatedCycles + " 次；"
+                                + "建议服主在构建规则中将这些路径设为 preserve）",
+                        "Managed file(s) appear to be rewritten by the game/mod on startup: " + joinedPaths + enOverflow
+                                + " (same version " + targetVersion + " repeated " + repeatedCycles + " times; "
+                                + "admins should mark mod-rewritten configs as preserve)",
+                        "version=" + targetVersion + ", cycles=" + repeatedCycles
+                                + ", totalRewritten=" + totalOffendingCount
+                                + ", paths=" + joinedPaths + enOverflow,
+                        offending,
+                        totalOffendingCount
                 );
                 RestartLoopGuard.RestartDecision loopDecision = new RestartLoopGuard.RestartDecision(
                         true,
@@ -583,7 +615,9 @@ public final class SyncEngine {
         }
         ApplyMode overall = ApplyMode.IMMEDIATE;
         for (PlannedOperation op : plan.operations()) {
-            if (op.type() == OperationType.INSTALL_FFMPEG) {
+            if (op.type() == OperationType.INSTALL_FFMPEG
+                    || op.type() == OperationType.INSTALL_MCEF_RUNTIME
+                    || op.type() == OperationType.REMOVE_MCEF_RUNTIME) {
                 return ApplyMode.RESTART;
             }
             ApplyMode pathFloor = ApplyMode.inferFromPath(op.targetRelativePath());
@@ -759,10 +793,27 @@ public final class SyncEngine {
                 Optional.empty(),
                 Optional.empty(),
                 effectiveSourceId,
-                preservedAgreement
+                preservedAgreement,
+                currentState.mcefRuntime()
         );
         StateStore.save(instanceRoot, updated);
         return updated;
+    }
+
+    private static Optional<McefRuntimeArtifact> resolveDesiredMcefRuntime(
+            ReleaseManifest manifest,
+            RuntimePlatform platform,
+            Set<String> enabledGroups
+    ) {
+        Optional<McefRuntimeArtifact> candidate = McefRuntimeInstaller.selectArtifact(manifest.mcefRuntime(), platform);
+        if (candidate.isEmpty()) {
+            return Optional.empty();
+        }
+        McefRuntimeArtifact artifact = candidate.get();
+        if (artifact.group().isPresent() && !enabledGroups.contains(artifact.group().get())) {
+            return Optional.empty();
+        }
+        return Optional.of(artifact);
     }
 
     private void discardIncompletePendingJournal(Path instanceRoot, TransactionJournal pending) throws IOException {

@@ -10,6 +10,7 @@ import dev.chiffonupdater.core.handshake.HandshakeVerificationException;
 import dev.chiffonupdater.core.manifest.SignatureChainException;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.state.SameVersionLoopRecord;
 import dev.chiffonupdater.core.tx.CommitFailure;
 import dev.chiffonupdater.core.tx.CommitFailureCategory;
 import dev.chiffonupdater.core.tx.RestartLoopGuard;
@@ -101,6 +102,10 @@ public final class UpdaterDiagnosticFormatter {
         String offendingPath = failure != null ? failure.offendingPath() : null;
 
         if (failure != null && failure.category() == CommitFailureCategory.SAME_VERSION_UPDATE_LOOP) {
+            List<String> rewrittenList = failure.offendingPaths();
+            int totalRewritten = Math.max(failure.totalOffendingCount(), rewrittenList.size());
+            int displayCount = Math.min(rewrittenList.size(), SameVersionLoopRecord.MAX_RECORDED_PATHS);
+
             details.put("Category", "SAME_VERSION_UPDATE_LOOP");
             if (result.targetVersion() != null) {
                 details.put("TargetVersion", result.targetVersion());
@@ -108,20 +113,49 @@ public final class UpdaterDiagnosticFormatter {
             if (guard != null) {
                 details.put("RepeatCycles", guard.attempts() + " / " + guard.maxAttempts());
             }
-            if (offendingPath != null && !offendingPath.isBlank()) {
+            if (totalRewritten > 0) {
+                details.put("RewrittenCount", Integer.toString(totalRewritten));
+            }
+            if (displayCount > 0) {
+                for (int i = 0; i < displayCount; i++) {
+                    details.put("RewrittenFile[" + (i + 1) + "]", rewrittenList.get(i));
+                }
+                if (totalRewritten > displayCount) {
+                    details.put(
+                            "RewrittenFilesOmitted",
+                            "+" + (totalRewritten - displayCount) + " more (total " + totalRewritten + ")"
+                    );
+                }
+            } else if (offendingPath != null && !offendingPath.isBlank()) {
                 details.put("ModifiedFiles", offendingPath);
             }
+            details.put(
+                    "PreserveHint",
+                    "Mark mod-rewritten configs as preserve in build-rules.json / index.toml (no need to inspect chiffon-commit.log)"
+            );
             if (failure.technicalDetail() != null && !failure.technicalDetail().isBlank()) {
                 details.put("Detail", SensitiveDataRedactor.redactText(failure.technicalDetail(), Set.of()));
             }
             details.put("LogFile", UpdaterFileLogger.LOG_RELATIVE_PATH);
             details.put("CommitLog", "<instance>/logs/chiffon-commit.log");
 
+            String summaryPreview;
+            if (!rewrittenList.isEmpty()) {
+                int previewCount = Math.min(3, rewrittenList.size());
+                String head = String.join(", ", rewrittenList.subList(0, previewCount));
+                int remaining = Math.max(0, totalRewritten - previewCount);
+                summaryPreview = remaining > 0
+                        ? head + " (+" + remaining + " more, total " + totalRewritten + ")"
+                        : head;
+            } else {
+                summaryPreview = offendingPath != null ? offendingPath : "";
+            }
+
             return new ErrorReport(
                     "SAME_VERSION_UPDATE_LOOP",
                     "chiffon_updater.error.update_loop.title",
                     "chiffon_updater.error.update_loop.summary",
-                    offendingPath != null ? offendingPath : "",
+                    summaryPreview,
                     details,
                     List.of(
                             "chiffon_updater.advice.mark_preserve_or_full_config",
@@ -131,7 +165,7 @@ public final class UpdaterDiagnosticFormatter {
                     UpdaterFileLogger.LOG_RELATIVE_PATH,
                     trustedFp,
                     true,
-                    offendingPath
+                    summaryPreview
             );
         }
 

@@ -1,14 +1,19 @@
 package dev.chiffonupdater.cli.build;
 
 import dev.chiffonupdater.cli.CliException;
+import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.EnvironmentVersion;
+import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ApplyMode;
+import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
+import dev.chiffonupdater.core.mcef.McefPlatformSpec;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.security.HostPolicy;
+import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
 import java.io.IOException;
@@ -26,6 +31,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -157,6 +163,7 @@ public final class BuildRulesConfig {
     private final String serverModsDir;
     private final Optional<EnvironmentSpec> environmentOverride;
     private final List<BuildOptionalGroupRule> optionalGroups;
+    private final Map<String, McefRuntimeArtifact> mcefRuntime;
 
     private BuildRulesConfig(
             List<BuildGlobMatcher> excludeMatchers,
@@ -168,7 +175,8 @@ public final class BuildRulesConfig {
             List<String> preservePatterns,
             String serverModsDir,
             Optional<EnvironmentSpec> environmentOverride,
-            List<BuildOptionalGroupRule> optionalGroups
+            List<BuildOptionalGroupRule> optionalGroups,
+            Map<String, McefRuntimeArtifact> mcefRuntime
     ) {
         this.excludeMatchers = List.copyOf(excludeMatchers);
         this.clientOnlyMatchers = List.copyOf(clientOnlyMatchers);
@@ -180,6 +188,7 @@ public final class BuildRulesConfig {
         this.serverModsDir = serverModsDir;
         this.environmentOverride = Objects.requireNonNullElse(environmentOverride, Optional.empty());
         this.optionalGroups = List.copyOf(Objects.requireNonNullElse(optionalGroups, List.of()));
+        this.mcefRuntime = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNullElse(mcefRuntime, Map.of())));
     }
 
     public static BuildRulesConfig defaults() {
@@ -298,6 +307,11 @@ public final class BuildRulesConfig {
 
         Optional<EnvironmentSpec> envOverride = parseEnvironmentOverride(root.get("environment"), rulesFile);
         List<BuildOptionalGroupRule> optionalGroups = parseOptionalGroups(root.get("optional_groups"), rulesFile.toString());
+        Set<String> declaredGroupIds = new LinkedHashSet<>();
+        for (BuildOptionalGroupRule g : optionalGroups) {
+            declaredGroupIds.add(g.id());
+        }
+        Map<String, McefRuntimeArtifact> mcefRuntime = parseMcefRuntime(root.get("mcef_runtime"), declaredGroupIds, rulesFile.toString());
 
         return fromLists(
                 List.copyOf(excludes),
@@ -307,7 +321,8 @@ public final class BuildRulesConfig {
                 extraIgnore != null ? extraIgnore : List.of(),
                 serverModsDir,
                 envOverride,
-                optionalGroups
+                optionalGroups,
+                mcefRuntime
         );
     }
 
@@ -319,7 +334,7 @@ public final class BuildRulesConfig {
             List<BuildGlobMatcher> extraIgnore,
             String serverModsDir
     ) {
-        return fromLists(excludes, clientOnly, serverOnly, preservePaths, extraIgnore, serverModsDir, Optional.empty(), List.of());
+        return fromLists(excludes, clientOnly, serverOnly, preservePaths, extraIgnore, serverModsDir, Optional.empty(), List.of(), Map.of());
     }
 
     private static BuildRulesConfig fromLists(
@@ -330,7 +345,8 @@ public final class BuildRulesConfig {
             List<BuildGlobMatcher> extraIgnore,
             String serverModsDir,
             Optional<EnvironmentSpec> environmentOverride,
-            List<BuildOptionalGroupRule> optionalGroups
+            List<BuildOptionalGroupRule> optionalGroups,
+            Map<String, McefRuntimeArtifact> mcefRuntime
     ) {
         List<BuildGlobMatcher> exMatchers = new ArrayList<>(excludes.size() + extraIgnore.size());
         for (String p : excludes) {
@@ -356,12 +372,262 @@ public final class BuildRulesConfig {
         return new BuildRulesConfig(
                 exMatchers, cMatchers, sMatchers, pMatchers,
                 clientOnly, serverOnly, preservePaths,
-                serverModsDir, environmentOverride, optionalGroups
+                serverModsDir, environmentOverride, optionalGroups, mcefRuntime
         );
     }
 
     public List<BuildOptionalGroupRule> optionalGroups() {
         return optionalGroups;
+    }
+
+    public Map<String, McefRuntimeArtifact> mcefRuntime() {
+        return mcefRuntime;
+    }
+
+    /**
+     * Parses and validates an {@code mcef_runtime} JSON object (from {@code .chiffon-build.json} or
+     * {@code --mcef-runtime}). When {@code validGroupIds} is non-null, verifies any {@code group}
+     * reference exists in the declared {@code optional_groups}.
+     */
+    public static Map<String, McefRuntimeArtifact> parseMcefRuntime(
+            JsonValue val,
+            Set<String> validGroupIds,
+            String sourceLabel
+    ) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Map.of();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw CliException.failure("'mcef_runtime' in " + sourceLabel + " must be a JSON object");
+        }
+        PathSafetyPolicy pathPolicy = new PathSafetyPolicy();
+        Map<String, McefRuntimeArtifact> result = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonValue> entry : obj.members().entrySet()) {
+            String platformKey = entry.getKey();
+            String prefix = "mcef_runtime." + platformKey;
+            RuntimePlatform runtimePlatform;
+            try {
+                runtimePlatform = RuntimePlatform.fromManifestKey(platformKey);
+            } catch (IllegalArgumentException e) {
+                throw CliException.failure("Unsupported platform key '" + platformKey + "' in " + sourceLabel, e);
+            }
+            if (!(entry.getValue() instanceof JsonValue.JsonObject spec)) {
+                throw CliException.failure("'" + prefix + "' in " + sourceLabel + " must be a JSON object");
+            }
+
+            String version = requireNonBlankStringField(spec, "version", prefix + ".version", sourceLabel).trim();
+            String rawUrl = requireNonBlankStringField(spec, "url", prefix + ".url", sourceLabel).trim();
+            URI url;
+            try {
+                url = HostPolicy.validateHttpsUrl(rawUrl);
+            } catch (SecurityPolicyException e) {
+                throw CliException.failure("Invalid HTTPS URL in '" + prefix + ".url' (" + sourceLabel + "): " + e.getMessage(), e);
+            }
+
+            String archiveSha = requireNonBlankStringField(spec, "archive_sha256", prefix + ".archive_sha256", sourceLabel).trim();
+            if (!HashUtil.isValidSha256Hex(archiveSha)) {
+                throw CliException.failure("'" + prefix + ".archive_sha256' in " + sourceLabel + " must be a 64-character SHA-256 hex digest");
+            }
+            archiveSha = HashUtil.normalizeSha256Hex(archiveSha);
+
+            OptionalLong archiveBytes = parseOptionalNonNegativeLong(spec, "archive_bytes", prefix + ".archive_bytes", sourceLabel);
+            OptionalLong uncompressedBytes = parseOptionalNonNegativeLong(spec, "uncompressed_bytes", prefix + ".uncompressed_bytes", sourceLabel);
+
+            String targetDir = McefPlatformSpec.defaultTargetDir(runtimePlatform);
+            JsonValue tdVal = spec.get("target_dir");
+            if (tdVal != null && !(tdVal instanceof JsonValue.JsonNull)) {
+                if (!(tdVal instanceof JsonValue.JsonString s) || s.value().isBlank()) {
+                    throw CliException.failure("'" + prefix + ".target_dir' in " + sourceLabel + " must be a non-blank string");
+                }
+                targetDir = s.value().trim();
+            }
+            try {
+                targetDir = pathPolicy.validateMcefLibraryPath(targetDir);
+            } catch (SecurityPolicyException e) {
+                throw CliException.failure("Invalid '" + prefix + ".target_dir' in " + sourceLabel + ": " + e.getMessage(), e);
+            }
+
+            Optional<String> checksumContent = Optional.empty();
+            JsonValue ccVal = spec.get("checksum_content");
+            if (ccVal != null && !(ccVal instanceof JsonValue.JsonNull)) {
+                if (!(ccVal instanceof JsonValue.JsonString s)) {
+                    throw CliException.failure("'" + prefix + ".checksum_content' in " + sourceLabel + " must be a string");
+                }
+                if (!s.value().isEmpty()) {
+                    checksumContent = Optional.of(s.value());
+                }
+            }
+
+            Optional<String> checksumFile = Optional.empty();
+            JsonValue cfVal = spec.get("checksum_file");
+            if (cfVal != null && !(cfVal instanceof JsonValue.JsonNull)) {
+                if (!(cfVal instanceof JsonValue.JsonString s) || s.value().isBlank()) {
+                    throw CliException.failure("'" + prefix + ".checksum_file' in " + sourceLabel + " must be a non-blank string");
+                }
+                try {
+                    checksumFile = Optional.of(pathPolicy.validateMcefLibraryPath(s.value().trim()));
+                } catch (SecurityPolicyException e) {
+                    throw CliException.failure("Invalid '" + prefix + ".checksum_file' in " + sourceLabel + ": " + e.getMessage(), e);
+                }
+            } else if (checksumContent.isPresent()) {
+                checksumFile = Optional.of(McefPlatformSpec.defaultChecksumFile(runtimePlatform));
+            }
+            if (checksumFile.isPresent()) {
+                String lowerCs = checksumFile.get().toLowerCase(Locale.ROOT);
+                String lowerTd = targetDir.toLowerCase(Locale.ROOT);
+                if (lowerCs.equals(lowerTd) || lowerCs.startsWith(lowerTd + "/")) {
+                    throw CliException.failure("'" + prefix + ".checksum_file' must not overlap '" + prefix + ".target_dir' in " + sourceLabel);
+                }
+            }
+
+            JsonValue reqVal = spec.get("required_files");
+            if (!(reqVal instanceof JsonValue.JsonObject reqObj) || reqObj.members().isEmpty()) {
+                throw CliException.failure("'" + prefix + ".required_files' in " + sourceLabel + " must be a non-empty object");
+            }
+            Map<String, String> requiredFiles = new LinkedHashMap<>();
+            for (Map.Entry<String, JsonValue> reqEntry : reqObj.members().entrySet()) {
+                String relKey = reqEntry.getKey();
+                String normalizedRel;
+                try {
+                    normalizedRel = pathPolicy.validateMcefRelativeSubpath(relKey);
+                    pathPolicy.validateMcefLibraryPath(targetDir + "/" + normalizedRel);
+                } catch (SecurityPolicyException e) {
+                    throw CliException.failure("Invalid path '" + relKey + "' in '" + prefix + ".required_files' (" + sourceLabel + "): " + e.getMessage(), e);
+                }
+                if (!(reqEntry.getValue() instanceof JsonValue.JsonString hs) || !HashUtil.isValidSha256Hex(hs.value())) {
+                    throw CliException.failure("'" + prefix + ".required_files." + relKey + "' in " + sourceLabel + " must be a 64-character SHA-256 hex digest");
+                }
+                requiredFiles.put(normalizedRel, HashUtil.normalizeSha256Hex(hs.value()));
+            }
+
+            Optional<String> group = Optional.empty();
+            JsonValue grpVal = spec.get("group");
+            if (grpVal != null && !(grpVal instanceof JsonValue.JsonNull)) {
+                if (!(grpVal instanceof JsonValue.JsonString gs) || gs.value().isBlank()) {
+                    throw CliException.failure("'" + prefix + ".group' in " + sourceLabel + " must be a non-blank string");
+                }
+                String gid = gs.value().trim();
+                if (validGroupIds != null && !validGroupIds.contains(gid)) {
+                    throw CliException.failure("'" + prefix + ".group' in " + sourceLabel
+                            + " references unknown optional_groups[].id '" + gid + "'");
+                }
+                group = Optional.of(gid);
+            }
+
+            Optional<URI> fallbackMirror = Optional.empty();
+            JsonValue fmVal = spec.get("fallback_mirror");
+            if (fmVal != null && !(fmVal instanceof JsonValue.JsonNull)) {
+                if (!(fmVal instanceof JsonValue.JsonString ms) || ms.value().isBlank()) {
+                    throw CliException.failure("'" + prefix + ".fallback_mirror' in " + sourceLabel + " must be a non-blank HTTPS URL");
+                }
+                try {
+                    fallbackMirror = Optional.of(HostPolicy.validateHttpsUrl(ms.value().trim()));
+                } catch (SecurityPolicyException e) {
+                    throw CliException.failure("Invalid HTTPS URL in '" + prefix + ".fallback_mirror' (" + sourceLabel + "): " + e.getMessage(), e);
+                }
+            }
+
+            boolean manageMcefProperties = true;
+            JsonValue mpVal = spec.get("manage_mcef_properties");
+            if (mpVal != null && !(mpVal instanceof JsonValue.JsonNull)) {
+                if (!(mpVal instanceof JsonValue.JsonBoolean mb)) {
+                    throw CliException.failure("'" + prefix + ".manage_mcef_properties' in " + sourceLabel + " must be a boolean");
+                }
+                manageMcefProperties = mb.value();
+            }
+
+            result.put(runtimePlatform.manifestKey(), new McefRuntimeArtifact(
+                    version,
+                    url,
+                    archiveSha,
+                    archiveBytes,
+                    uncompressedBytes,
+                    targetDir,
+                    checksumFile,
+                    checksumContent,
+                    requiredFiles,
+                    group,
+                    fallbackMirror,
+                    manageMcefProperties
+            ));
+        }
+        return result;
+    }
+
+    public static JsonValue.JsonObject serializeMcefRuntime(Map<String, McefRuntimeArtifact> mcefRuntime) {
+        Map<String, JsonValue> root = new LinkedHashMap<>();
+        for (Map.Entry<String, McefRuntimeArtifact> entry : mcefRuntime.entrySet()) {
+            McefRuntimeArtifact art = entry.getValue();
+            Map<String, JsonValue> spec = new LinkedHashMap<>();
+            spec.put("version", new JsonValue.JsonString(art.version()));
+            spec.put("url", new JsonValue.JsonString(art.url().toASCIIString()));
+            spec.put("archive_sha256", new JsonValue.JsonString(art.archiveSha256()));
+            if (art.archiveBytes().isPresent()) {
+                spec.put("archive_bytes", JsonValue.JsonNumber.of(art.archiveBytes().getAsLong()));
+            }
+            if (art.uncompressedBytes().isPresent()) {
+                spec.put("uncompressed_bytes", JsonValue.JsonNumber.of(art.uncompressedBytes().getAsLong()));
+            }
+            spec.put("target_dir", new JsonValue.JsonString(art.targetDir()));
+            if (art.checksumFile().isPresent()) {
+                spec.put("checksum_file", new JsonValue.JsonString(art.checksumFile().get()));
+            }
+            if (art.checksumContent().isPresent()) {
+                spec.put("checksum_content", new JsonValue.JsonString(art.checksumContent().get()));
+            }
+            Map<String, JsonValue> reqMap = new LinkedHashMap<>();
+            for (Map.Entry<String, String> req : art.requiredFiles().entrySet()) {
+                reqMap.put(req.getKey(), new JsonValue.JsonString(req.getValue()));
+            }
+            spec.put("required_files", new JsonValue.JsonObject(reqMap));
+            if (art.group().isPresent()) {
+                spec.put("group", new JsonValue.JsonString(art.group().get()));
+            }
+            if (art.fallbackMirror().isPresent()) {
+                spec.put("fallback_mirror", new JsonValue.JsonString(art.fallbackMirror().get().toASCIIString()));
+            }
+            spec.put("manage_mcef_properties", JsonValue.JsonBoolean.of(art.manageMcefProperties()));
+            root.put(entry.getKey(), new JsonValue.JsonObject(spec));
+        }
+        return new JsonValue.JsonObject(root);
+    }
+
+    private static String requireNonBlankStringField(
+            JsonValue.JsonObject obj,
+            String key,
+            String fieldPath,
+            String sourceLabel
+    ) {
+        JsonValue val = obj.get(key);
+        if (!(val instanceof JsonValue.JsonString s) || s.value().isBlank()) {
+            throw CliException.failure("Required string field '" + fieldPath + "' is missing or blank in " + sourceLabel);
+        }
+        return s.value();
+    }
+
+    private static OptionalLong parseOptionalNonNegativeLong(
+            JsonValue.JsonObject obj,
+            String key,
+            String fieldPath,
+            String sourceLabel
+    ) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return OptionalLong.empty();
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw CliException.failure("'" + fieldPath + "' in " + sourceLabel + " must be a non-negative integer");
+        }
+        long parsed;
+        try {
+            parsed = num.asLongExact();
+        } catch (NumberFormatException e) {
+            throw CliException.failure("'" + fieldPath + "' in " + sourceLabel + " is out of long range", e);
+        }
+        if (parsed < 0L) {
+            throw CliException.failure("'" + fieldPath + "' in " + sourceLabel + " must not be negative, got " + parsed);
+        }
+        return OptionalLong.of(parsed);
     }
 
     /**

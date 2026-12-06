@@ -15,11 +15,29 @@ public record SameVersionLoopRecord(
         int cycles,
         Instant firstAt,
         Instant lastAt,
-        List<String> offendingPaths
+        List<String> offendingPaths,
+        int totalOffendingCount
 ) {
     public static final int MAX_CYCLES = 2;
     public static final Duration WINDOW = Duration.ofMinutes(10);
-    public static final int MAX_RECORDED_PATHS = 10;
+    public static final int MAX_RECORDED_PATHS = 15;
+
+    public SameVersionLoopRecord(
+            String version,
+            int cycles,
+            Instant firstAt,
+            Instant lastAt,
+            List<String> offendingPaths
+    ) {
+        this(
+                version,
+                cycles,
+                firstAt,
+                lastAt,
+                offendingPaths,
+                offendingPaths == null ? 0 : offendingPaths.size()
+        );
+    }
 
     public SameVersionLoopRecord {
         Objects.requireNonNull(version, "version");
@@ -29,6 +47,7 @@ public record SameVersionLoopRecord(
         Objects.requireNonNull(firstAt, "firstAt");
         Objects.requireNonNull(lastAt, "lastAt");
         offendingPaths = offendingPaths == null ? List.of() : List.copyOf(offendingPaths);
+        totalOffendingCount = Math.max(totalOffendingCount, offendingPaths.size());
     }
 
     public boolean isWithinWindow(Instant now) {

@@ -33,6 +33,7 @@ import dev.chiffonupdater.core.packwiz.IndexToml;
 import dev.chiffonupdater.core.packwiz.IndexTomlParser;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.packwiz.PackFileSpec;
+import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.packwiz.PackwizMetaFetcher;
 import dev.chiffonupdater.core.packwiz.PackwizResolver;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
@@ -436,7 +437,11 @@ public final class SyncServerCommand {
                 if (loc == null || loc.isBlank()) {
                     throw CliException.failure("Redirect missing Location for " + label);
                 }
-                currentUri = urlValidator.validate(currentUri.resolve(loc).toASCIIString());
+                try {
+                    currentUri = urlValidator.validate(PackUrlEncoder.resolveRedirectLocation(currentUri, loc).toASCIIString());
+                } catch (IllegalArgumentException iae) {
+                    throw CliException.failure("Redirect has invalid Location for " + label + ": " + iae.getMessage(), iae);
+                }
                 continue;
             }
             if (status < 200 || status >= 300) {

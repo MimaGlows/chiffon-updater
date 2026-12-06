@@ -27,14 +27,17 @@ import dev.chiffonupdater.core.download.AtomicFileOps;
 import dev.chiffonupdater.core.download.DownloadConfig;
 import dev.chiffonupdater.core.download.DownloadEngine;
 import dev.chiffonupdater.core.download.DownloadException;
+import dev.chiffonupdater.core.download.DownloadFailureReason;
 import dev.chiffonupdater.core.download.DownloadRequest;
 import dev.chiffonupdater.core.download.DownloadResult;
+import dev.chiffonupdater.core.download.ReadTimeoutInputStream;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.ffmpeg.TarGzExtractor;
 import dev.chiffonupdater.core.handshake.HandshakeClient;
 import dev.chiffonupdater.core.handshake.HandshakeVerificationException;
 import dev.chiffonupdater.core.handshake.HandshakeVerificationResult;
 import dev.chiffonupdater.core.manifest.FfmpegArtifact;
+import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.manifest.ServerIndexReference;
 import dev.chiffonupdater.core.manifest.SignatureChainException;
@@ -42,6 +45,7 @@ import dev.chiffonupdater.core.manifest.SignatureChainVerifier;
 import dev.chiffonupdater.core.manifest.VerifiedIndexToml;
 import dev.chiffonupdater.core.manifest.VerifiedPackToml;
 import dev.chiffonupdater.core.manifest.VerifiedRelease;
+import dev.chiffonupdater.core.mcef.McefArchiveExtractor;
 import dev.chiffonupdater.core.packwiz.IndexFileEntry;
 import dev.chiffonupdater.core.packwiz.IndexToml;
 import dev.chiffonupdater.core.packwiz.IndexTomlParser;
@@ -100,6 +104,20 @@ public final class VerifyCommand {
     private static final long MAX_MANIFEST_TOML_BYTES = 16L * 1024 * 1024;
     private static final long MAX_PW_TOML_BYTES = 2L * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
+    private static final int DEFAULT_CONNECT_TIMEOUT_SECONDS = 15;
+    private static final int DEFAULT_READ_TIMEOUT_SECONDS = 30;
+    private static final int DEFAULT_RETRIES = 3;
+    private static final long DEFAULT_RETRY_BACKOFF_MS = 500L;
+    private static final long MAX_RETRY_BACKOFF_MS = 15_000L;
+
+    private record VerifyHttpPolicy(
+            Duration connectTimeout,
+            Duration readTimeout,
+            int maxRetries,
+            Duration initialBackoff,
+            AtomicInteger recoveredRetries
+    ) {
+    }
 
     private static final Set<String> VALUE_OPTIONS = Set.of(
             "--release-url",
@@ -123,10 +141,15 @@ public final class VerifyCommand {
             "--cdn-path-prefix",
             "--build-rules",
             "--bootstrap-file",
-            "--bootstrap-uri"
+            "--bootstrap-uri",
+            "--connect-timeout",
+            "--read-timeout",
+            "--retries",
+            "--retry-backoff-ms"
     );
     private static final Set<String> BOOLEAN_FLAGS = Set.of(
             "--skip-ffmpeg",
+            "--skip-mcef",
             "--skip-external-files"
     );
 
@@ -226,6 +249,7 @@ public final class VerifyCommand {
                 .orElse(loadedConfig != null ? loadedConfig.channel() : null);
         List<URI> mirrors = loadedConfig != null ? loadedConfig.mirrors() : List.of();
         boolean skipFfmpeg = args.hasFlag("--skip-ffmpeg");
+        boolean skipMcef = args.hasFlag("--skip-mcef");
         boolean skipExternalFiles = args.hasFlag("--skip-external-files");
 
         // Resolve optional pluggable vendor-neutral CDN signer for anti-hotlink readback verification
@@ -242,14 +266,26 @@ public final class VerifyCommand {
                 : new CdnSignerAuthorizerAdapter(cdnSigner);
         Set<String> redactKeys = cdnSigner.redactKeys();
 
+        int connectTimeoutSec = parseBoundedIntOption(args, "--connect-timeout", DEFAULT_CONNECT_TIMEOUT_SECONDS, 1, 300);
+        int readTimeoutSec = parseBoundedIntOption(args, "--read-timeout", DEFAULT_READ_TIMEOUT_SECONDS, 1, 600);
+        int maxRetries = parseBoundedIntOption(args, "--retries", DEFAULT_RETRIES, 0, 10);
+        long retryBackoffMs = parseBoundedLongOption(args, "--retry-backoff-ms", DEFAULT_RETRY_BACKOFF_MS, 0L, 30_000L);
+        VerifyHttpPolicy httpPolicy = new VerifyHttpPolicy(
+                Duration.ofSeconds(connectTimeoutSec),
+                Duration.ofSeconds(readTimeoutSec),
+                maxRetries,
+                Duration.ofMillis(retryBackoffMs),
+                new AtomicInteger()
+        );
+
         HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(15))
+                .connectTimeout(httpPolicy.connectTimeout())
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
 
         // 1. Fetch release.json raw bytes and release.json.sig (no-cache, untouched bytes)
-        byte[] rawReleaseBytes = fetchRawBytes(httpClient, releaseUri, urlValidator, MAX_RELEASE_JSON_BYTES, "release.json");
-        byte[] rawSigBytes = fetchRawBytes(httpClient, sigUri, urlValidator, MAX_SIGNATURE_BYTES, "release.json.sig");
+        byte[] rawReleaseBytes = fetchRawBytes(httpClient, releaseUri, urlValidator, MAX_RELEASE_JSON_BYTES, "release.json", null, httpPolicy);
+        byte[] rawSigBytes = fetchRawBytes(httpClient, sigUri, urlValidator, MAX_SIGNATURE_BYTES, "release.json.sig", null, httpPolicy);
         String sigText = new String(rawSigBytes, StandardCharsets.UTF_8);
 
         // 2. Stage 1: Raw-byte Ed25519 signature verification via core's SignatureChainVerifier
@@ -282,7 +318,7 @@ public final class VerifyCommand {
         ReleaseManifest manifest = verifiedRelease.manifest();
 
         // 3. Stage 2: Fetch & verify pack.toml raw bytes SHA-256
-        byte[] rawPackBytes = fetchRawBytes(httpClient, manifest.pack().url(), urlValidator, MAX_MANIFEST_TOML_BYTES, "pack.toml", releaseUri);
+        byte[] rawPackBytes = fetchRawBytes(httpClient, manifest.pack().url(), urlValidator, MAX_MANIFEST_TOML_BYTES, "pack.toml", releaseUri, httpPolicy);
         VerifiedPackToml verifiedPack;
         try {
             verifiedPack = chainVerifier.verifyPackToml(verifiedRelease, rawPackBytes);
@@ -293,7 +329,7 @@ public final class VerifyCommand {
         // 4. Stage 3: Fetch & verify index-<hash8>.toml raw bytes SHA-256
         URI packBaseUri = PackUrlEncoder.parentDirectoryUri(manifest.pack().url());
         URI indexUri = PackUrlEncoder.resolveRelative(packBaseUri, verifiedPack.indexInfo().file());
-        byte[] rawIndexBytes = fetchRawBytes(httpClient, indexUri, urlValidator, MAX_MANIFEST_TOML_BYTES, verifiedPack.indexInfo().file());
+        byte[] rawIndexBytes = fetchRawBytes(httpClient, indexUri, urlValidator, MAX_MANIFEST_TOML_BYTES, verifiedPack.indexInfo().file(), releaseUri, httpPolicy);
         VerifiedIndexToml verifiedIndex;
         try {
             verifiedIndex = chainVerifier.verifyIndexToml(verifiedPack, rawIndexBytes);
@@ -306,7 +342,7 @@ public final class VerifyCommand {
         if (manifest.agreement().isPresent()) {
             dev.chiffonupdater.core.manifest.AgreementManifest ag = manifest.agreement().get();
             URI agUri = PackUrlEncoder.resolveRelative(packBaseUri, ag.contentFile());
-            byte[] agBytes = fetchRawBytes(httpClient, agUri, urlValidator, 256 * 1024, ag.contentFile(), releaseUri);
+            byte[] agBytes = fetchRawBytes(httpClient, agUri, urlValidator, 256 * 1024, ag.contentFile(), releaseUri, httpPolicy);
             String actualAgSha = HashUtil.sha256Hex(agBytes);
             if (!HashUtil.constantTimeEqualsHex(ag.sha256(), actualAgSha)) {
                 throw CliException.failure("agreement.content_file SHA-256 mismatch for '" + ag.contentFile()
@@ -328,14 +364,19 @@ public final class VerifyCommand {
         // and declared file_count / total_bytes MUST match actual client index entries.
         verifyOptionalGroupsConsistency(manifest, indexToml);
 
+        Duration effectiveRequestTimeout = httpPolicy.readTimeout().compareTo(Duration.ofMinutes(5)) > 0
+                ? httpPolicy.readTimeout()
+                : Duration.ofMinutes(5);
         DownloadConfig downloadConfig = new DownloadConfig(
                 DownloadConfig.defaults().concurrency(),
                 DownloadConfig.DEFAULT_MAX_FILE_BYTES,
-                1,
-                Duration.ofSeconds(15),
-                Duration.ofMinutes(5),
-                Duration.ofMillis(100),
-                MAX_REDIRECTS
+                httpPolicy.maxRetries(),
+                httpPolicy.connectTimeout(),
+                effectiveRequestTimeout,
+                httpPolicy.initialBackoff(),
+                MAX_REDIRECTS,
+                DownloadConfig.DEFAULT_RESUME_THRESHOLD_BYTES,
+                httpPolicy.readTimeout()
         );
         long effectiveMaxFileBytes = downloadConfig.resolveEffectiveMaxFileBytes(manifest.maxFileBytes());
 
@@ -350,6 +391,7 @@ public final class VerifyCommand {
         int verifiedServerIndexFiles = 0;
         int skippedExternalCount = 0;
         int verifiedFfmpegCount = 0;
+        int verifiedMcefCount = 0;
         long totalVerifiedBytes = rawReleaseBytes.length + rawPackBytes.length + rawIndexBytes.length + agreementVerifiedBytes;
 
         BuildRulesConfig buildRules = args.getOptionalPath("--build-rules").isPresent()
@@ -404,7 +446,9 @@ public final class VerifyCommand {
             List<PackFileSpec> specs;
             try {
                 specs = resolver.resolve(fakeInstanceRoot, manifest.pack().url(), mirrors, indexToml, metaFetcher, ModSide.CLIENT);
-            } catch (PackwizParseException | DownloadException | SecurityPolicyException e) {
+            } catch (DownloadException de) {
+                throw CliException.failure(formatDownloadFailure("Packwiz resolution / metafile verification failed", de, redactKeys), de);
+            } catch (PackwizParseException | SecurityPolicyException e) {
                 throw CliException.failure("Packwiz resolution / metafile verification failed: "
                         + SensitiveDataRedactor.redactText(e.getMessage(), redactKeys), e);
             }
@@ -438,7 +482,12 @@ public final class VerifyCommand {
             List<DownloadResult> results;
             try {
                 results = downloadEngine.downloadAll(fileRequests, null);
-            } catch (DownloadException | SecurityPolicyException e) {
+            } catch (DownloadException de) {
+                String hint = isHostNotAllowed(de)
+                        ? " (hint: pass --allowed-host <host> or --skip-external-files)"
+                        : "";
+                throw CliException.failure(formatDownloadFailure("File hash readback verification failed", de, redactKeys) + hint, de);
+            } catch (SecurityPolicyException e) {
                 String hint = isHostNotAllowed(e)
                         ? " (hint: pass --allowed-host <host> or --skip-external-files)"
                         : "";
@@ -448,6 +497,9 @@ public final class VerifyCommand {
             verifiedFiles = results.size();
             for (DownloadResult r : results) {
                 totalVerifiedBytes += r.bytesDownloaded();
+                if (r.attemptsUsed() > 1) {
+                    httpPolicy.recoveredRetries().addAndGet(r.attemptsUsed() - 1);
+                }
                 AtomicFileOps.deleteQuietly(r.destination());
             }
 
@@ -455,7 +507,7 @@ public final class VerifyCommand {
             if (manifest.serverIndex().isPresent()) {
                 ServerIndexReference serverIdxRef = manifest.serverIndex().get();
                 byte[] rawServerIndexBytes = fetchRawBytes(
-                        httpClient, serverIdxRef.url(), urlValidator, MAX_MANIFEST_TOML_BYTES, "server_index", releaseUri
+                        httpClient, serverIdxRef.url(), urlValidator, MAX_MANIFEST_TOML_BYTES, "server_index", releaseUri, httpPolicy
                 );
                 totalVerifiedBytes += rawServerIndexBytes.length;
                 String actualServerIndexSha = HashUtil.sha256Hex(rawServerIndexBytes);
@@ -550,9 +602,17 @@ public final class VerifyCommand {
                         List<DownloadResult> serverResults = downloadEngine.downloadAll(serverOnlyRequests, null);
                         for (DownloadResult r : serverResults) {
                             totalVerifiedBytes += r.bytesDownloaded();
+                            if (r.attemptsUsed() > 1) {
+                                httpPolicy.recoveredRetries().addAndGet(r.attemptsUsed() - 1);
+                            }
                             AtomicFileOps.deleteQuietly(r.destination());
                         }
-                    } catch (DownloadException | SecurityPolicyException e) {
+                    } catch (DownloadException de) {
+                        String hint = isHostNotAllowed(de)
+                                ? " (hint: pass --allowed-host <host> or --skip-external-files)"
+                                : "";
+                        throw CliException.failure(formatDownloadFailure("server_index file hash readback verification failed", de, redactKeys) + hint, de);
+                    } catch (SecurityPolicyException e) {
                         String hint = isHostNotAllowed(e)
                                 ? " (hint: pass --allowed-host <host> or --skip-external-files)"
                                 : "";
@@ -582,6 +642,27 @@ public final class VerifyCommand {
                     verifiedFfmpegCount++;
                 }
             }
+
+            // 6b. Verify MCEF runtime contract consistency & optionally download/extract/verify required_files
+            if (!manifest.mcefRuntime().isEmpty()) {
+                verifyMcefRuntimeConsistency(manifest, pathPolicy);
+                if (!skipMcef) {
+                    Path mcefTempDir = tempRoot.resolve("mcef");
+                    Files.createDirectories(mcefTempDir);
+                    for (Map.Entry<String, McefRuntimeArtifact> entry : manifest.mcefRuntime().entrySet()) {
+                        totalVerifiedBytes += verifyMcefRuntimeArtifact(
+                                entry.getKey(),
+                                entry.getValue(),
+                                downloadEngine,
+                                pathPolicy,
+                                fakeInstanceRoot,
+                                mcefTempDir,
+                                effectiveMaxFileBytes
+                        );
+                        verifiedMcefCount++;
+                    }
+                }
+            }
         } finally {
             AtomicFileOps.deleteRecursivelyQuietly(tempRoot);
         }
@@ -596,7 +677,8 @@ public final class VerifyCommand {
                 releaseUri,
                 urlValidator,
                 keyRing,
-                allowLoopbackHttp
+                allowLoopbackHttp,
+                httpPolicy
         );
 
         out.println("Verification PASSED (full offline signature chain + manifest & file readback):");
@@ -637,11 +719,100 @@ public final class VerifyCommand {
                 + (skippedServerEntries > 0 ? " (server-only skipped=" + skippedServerEntries + ")" : "")
                 + (skippedExternalCount > 0 ? " (external skipped=" + skippedExternalCount + ")" : ""));
         out.println("  ffmpeg_ok        : " + verifiedFfmpegCount + (skipFfmpeg ? " (skipped)" : ""));
+        if (!manifest.mcefRuntime().isEmpty()) {
+            out.println("  mcef_runtime_ok  : " + verifiedMcefCount + "/" + manifest.mcefRuntime().size()
+                    + (skipMcef ? " (downloads skipped, contract OK)" : ""));
+        }
         out.println("  cdn_signer       : " + cdnSigner.type());
         if (verifyCfg.isConfigured()) {
             out.println("  handshake        : " + handshakeResult.status());
         }
+        if (httpPolicy.recoveredRetries().get() > 0) {
+            out.println("  retries_recovered: " + httpPolicy.recoveredRetries().get() + " (transient upstream errors recovered)");
+        }
         out.println("  bytes_verified   : " + totalVerifiedBytes);
+    }
+
+    private static void verifyMcefRuntimeConsistency(ReleaseManifest manifest, PathSafetyPolicy pathPolicy) {
+        Map<String, dev.chiffonupdater.core.manifest.OptionalGroupSpec> groupsById = new java.util.LinkedHashMap<>();
+        for (dev.chiffonupdater.core.manifest.OptionalGroupSpec spec : manifest.optionalGroups()) {
+            groupsById.put(spec.id(), spec);
+        }
+        for (Map.Entry<String, McefRuntimeArtifact> entry : manifest.mcefRuntime().entrySet()) {
+            String prefix = "mcef_runtime." + entry.getKey();
+            McefRuntimeArtifact art = entry.getValue();
+            try {
+                pathPolicy.validateMcefLibraryPath(art.targetDir());
+                if (art.checksumFile().isPresent()) {
+                    pathPolicy.validateMcefLibraryPath(art.checksumFile().get());
+                }
+                for (String rel : art.requiredFiles().keySet()) {
+                    pathPolicy.validateMcefRelativeSubpath(rel);
+                    pathPolicy.validateMcefLibraryPath(art.targetDir() + "/" + rel);
+                }
+            } catch (SecurityPolicyException e) {
+                throw CliException.failure("MCEF runtime path policy violation in '" + prefix + "': " + e.getMessage(), e);
+            }
+            if (art.group().isPresent()) {
+                dev.chiffonupdater.core.manifest.OptionalGroupSpec bound = groupsById.get(art.group().get());
+                if (bound == null) {
+                    throw CliException.failure("MCEF runtime '" + prefix + ".group' references unknown optional group '"
+                            + art.group().get() + "'");
+                }
+                if (bound.applyMode() != dev.chiffonupdater.core.manifest.ApplyMode.RESTART) {
+                    throw CliException.failure("Optional group '" + bound.id()
+                            + "' bound to '" + prefix + "' must use apply_mode='restart'");
+                }
+            }
+        }
+    }
+
+    private static long verifyMcefRuntimeArtifact(
+            String platformKey,
+            McefRuntimeArtifact artifact,
+            DownloadEngine downloadEngine,
+            PathSafetyPolicy pathPolicy,
+            Path fakeInstanceRoot,
+            Path mcefTempDir,
+            long effectiveMaxFileBytes
+    ) throws IOException {
+        String urlPath = artifact.url().getPath();
+        String ext = (urlPath != null && urlPath.toLowerCase(java.util.Locale.ROOT).endsWith(".zip"))
+                ? ".zip"
+                : ".tar.gz";
+        Path archiveDest = mcefTempDir.resolve("mcef-" + platformKey + ext);
+        Path extractDir = mcefTempDir.resolve("extract-" + platformKey);
+        long downloadCap = Math.max(effectiveMaxFileBytes, 512L * 1024L * 1024L);
+        if (artifact.archiveBytes().isPresent()) {
+            downloadCap = Math.max(downloadCap, artifact.archiveBytes().getAsLong() + 1024L * 1024L);
+        }
+        try {
+            DownloadRequest req = new DownloadRequest(
+                    "mcef-runtime/" + platformKey,
+                    artifact.url(),
+                    List.of(),
+                    archiveDest,
+                    HashAlgorithm.SHA256,
+                    artifact.archiveSha256(),
+                    downloadCap
+            );
+            DownloadResult res = downloadEngine.download(req, null);
+            long extractCap = McefArchiveExtractor.DEFAULT_MAX_EXTRACTED_BYTES;
+            if (artifact.uncompressedBytes().isPresent()) {
+                extractCap = Math.max(extractCap, artifact.uncompressedBytes().getAsLong() + 64L * 1024L * 1024L);
+            }
+            McefArchiveExtractor extractor = new McefArchiveExtractor(pathPolicy);
+            extractor.verifyAndExtract(archiveDest, fakeInstanceRoot, extractDir, artifact, extractCap);
+            return res.bytesDownloaded();
+        } catch (DownloadException de) {
+            throw CliException.failure(formatDownloadFailure("MCEF runtime verification failed for platform '" + platformKey + "'", de, Set.of()), de);
+        } catch (SecurityPolicyException e) {
+            throw CliException.failure("MCEF runtime verification failed for platform '" + platformKey
+                    + "': " + e.getMessage(), e);
+        } finally {
+            AtomicFileOps.deleteQuietly(archiveDest);
+            AtomicFileOps.deleteRecursivelyQuietly(extractDir);
+        }
     }
 
     private static void verifyOptionalGroupsConsistency(ReleaseManifest manifest, IndexToml clientIndex) {
@@ -706,7 +877,8 @@ public final class VerifyCommand {
             URI releaseUri,
             CliUrlValidator urlValidator,
             TrustedKeyRing keyRing,
-            boolean allowLoopbackHttp
+            boolean allowLoopbackHttp,
+            VerifyHttpPolicy httpPolicy
     ) throws IOException {
         Optional<Path> fileOpt = args.getOptionalPath("--bootstrap-file");
         if (fileOpt.isPresent()) {
@@ -740,14 +912,14 @@ public final class VerifyCommand {
             }
         }
 
-        // Auto-detect optional sibling chiffon.json next to release.json (silently skip on HTTP 404)
+        // Auto-detect optional sibling chiffon.json next to release.json (silently skip on HTTP 404/410)
         URI siblingBootstrap = PackUrlEncoder.resolveRelative(PackUrlEncoder.parentDirectoryUri(releaseUri), "chiffon.json");
-        byte[] probed = fetchOptionalRawBytes(httpClient, siblingBootstrap, urlValidator, ChiffonUriResolver.MAX_BOOTSTRAP_JSON_BYTES);
+        byte[] probed = fetchOptionalRawBytes(httpClient, siblingBootstrap, urlValidator, ChiffonUriResolver.MAX_BOOTSTRAP_JSON_BYTES, httpPolicy);
         if (probed == null) {
             return null;
         }
         URI siblingSig = PackUrlEncoder.resolveRelative(PackUrlEncoder.parentDirectoryUri(releaseUri), "chiffon.json.sig");
-        byte[] sigBytes = fetchRawBytes(httpClient, siblingSig, urlValidator, ChiffonUriResolver.MAX_SIGNATURE_BYTES, "chiffon.json.sig");
+        byte[] sigBytes = fetchRawBytes(httpClient, siblingSig, urlValidator, ChiffonUriResolver.MAX_SIGNATURE_BYTES, "chiffon.json.sig", null, httpPolicy);
         String sigText = new String(sigBytes, StandardCharsets.UTF_8).trim();
         return verifyBootstrapBytesAgainstRing(probed, sigText, keyRing, allowLoopbackHttp, "chiffon.json");
     }
@@ -781,7 +953,8 @@ public final class VerifyCommand {
             HttpClient client,
             URI uri,
             CliUrlValidator urlValidator,
-            long maxBytes
+            long maxBytes,
+            VerifyHttpPolicy httpPolicy
     ) throws IOException {
         URI validated;
         try {
@@ -789,44 +962,73 @@ public final class VerifyCommand {
         } catch (SecurityPolicyException e) {
             return null;
         }
-        HttpRequest req = HttpRequest.newBuilder(validated)
-                .GET()
-                .timeout(Duration.ofSeconds(15))
-                .header("User-Agent", USER_AGENT)
-                .header("Cache-Control", "no-cache")
-                .build();
-        HttpResponse<InputStream> response;
-        try {
-            response = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return null;
-        } catch (IOException e) {
-            return null;
-        }
-        int status = response.statusCode();
-        if (status == 404) {
-            closeQuietly(response.body());
-            return null;
-        }
-        if (status < 200 || status >= 300) {
-            closeQuietly(response.body());
-            throw CliException.failure("HTTP " + status + " while probing optional bootstrap manifest at " + validated);
-        }
-        try (InputStream in = response.body()) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            long total = 0L;
-            int read;
-            while ((read = in.read(buf)) != -1) {
-                total += read;
-                if (total > maxBytes) {
-                    throw CliException.failure("Bootstrap manifest exceeds maximum allowed size of " + maxBytes + " bytes");
+        int maxAttempts = 1 + httpPolicy.maxRetries();
+        Duration headerTimeout = httpPolicy.connectTimeout().plus(httpPolicy.readTimeout());
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            HttpRequest req = HttpRequest.newBuilder(validated)
+                    .GET()
+                    .timeout(headerTimeout)
+                    .header("User-Agent", USER_AGENT)
+                    .header("Cache-Control", "no-cache")
+                    .build();
+            HttpResponse<InputStream> response;
+            try {
+                response = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            } catch (IOException e) {
+                if (attempt + 1 < maxAttempts) {
+                    sleepRetryBackoff(httpPolicy.initialBackoff(), attempt, 0L);
+                    continue;
                 }
-                out.write(buf, 0, read);
+                return null;
             }
-            return out.toByteArray();
+            int status = response.statusCode();
+            if (status == 404 || status == 410) {
+                closeQuietly(response.body());
+                return null;
+            }
+            if (isTransientStatus(status)) {
+                long retryAfterMs = parseRetryAfterMillis(response.headers().firstValue("Retry-After").orElse(null));
+                closeQuietly(response.body());
+                if (attempt + 1 < maxAttempts) {
+                    sleepRetryBackoff(httpPolicy.initialBackoff(), attempt, retryAfterMs);
+                    continue;
+                }
+                throw CliException.failure("[UPSTREAM_TRANSIENT (HTTP " + status + ")] Upstream returned transient HTTP "
+                        + status + " while probing optional bootstrap manifest at " + validated
+                        + " after " + maxAttempts + " attempt(s)");
+            }
+            if (status < 200 || status >= 300) {
+                closeQuietly(response.body());
+                throw CliException.failure("HTTP " + status + " while probing optional bootstrap manifest at " + validated);
+            }
+            try (InputStream in = new ReadTimeoutInputStream(response.body(), httpPolicy.readTimeout())) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                long total = 0L;
+                int read;
+                while ((read = in.read(buf)) != -1) {
+                    total += read;
+                    if (total > maxBytes) {
+                        throw CliException.failure("Bootstrap manifest exceeds maximum allowed size of " + maxBytes + " bytes");
+                    }
+                    out.write(buf, 0, read);
+                }
+                if (attempt > 0) {
+                    httpPolicy.recoveredRetries().addAndGet(attempt);
+                }
+                return out.toByteArray();
+            } catch (IOException e) {
+                if (attempt + 1 < maxAttempts) {
+                    sleepRetryBackoff(httpPolicy.initialBackoff(), attempt, 0L);
+                    continue;
+                }
+                return null;
+            }
         }
+        return null;
     }
 
     private static VerifyConfig resolveVerifyConfig(CliArgs args, UpdaterConfig loadedConfig) throws IOException {
@@ -870,7 +1072,9 @@ public final class VerifyCommand {
             DownloadResult downloaded;
             try {
                 downloaded = downloadEngine.download(req, null);
-            } catch (DownloadException | SecurityPolicyException e) {
+            } catch (DownloadException de) {
+                throw CliException.failure(formatDownloadFailure("FFmpeg archive verification failed for " + platformKey, de, Set.of()), de);
+            } catch (SecurityPolicyException e) {
                 throw CliException.failure("FFmpeg archive verification failed for " + platformKey + ": " + e.getMessage(), e);
             }
 
@@ -947,88 +1151,242 @@ public final class VerifyCommand {
             URI initialUri,
             CliUrlValidator urlValidator,
             long maxBytes,
-            String label
-    ) throws IOException {
-        return fetchRawBytes(client, initialUri, urlValidator, maxBytes, label, null);
-    }
-
-    private static byte[] fetchRawBytes(
-            HttpClient client,
-            URI initialUri,
-            CliUrlValidator urlValidator,
-            long maxBytes,
             String label,
-            URI releaseUriForHint
+            URI releaseUriForHint,
+            VerifyHttpPolicy httpPolicy
     ) throws IOException {
-        URI currentUri;
+        URI startUri;
         try {
-            currentUri = urlValidator.validate(initialUri.toASCIIString());
+            startUri = urlValidator.validate(initialUri.toASCIIString());
         } catch (SecurityPolicyException e) {
             throw CliException.failure("URL rejected for " + label + ": " + e.getMessage(), e);
         }
 
-        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
-            HttpRequest request = HttpRequest.newBuilder(currentUri)
-                    .GET()
-                    .timeout(Duration.ofSeconds(30))
-                    .header("User-Agent", USER_AGENT)
-                    .header("Cache-Control", "no-cache")
-                    .build();
+        int maxAttempts = 1 + httpPolicy.maxRetries();
+        Duration headerTimeout = httpPolicy.connectTimeout().plus(httpPolicy.readTimeout());
+        int lastTransientStatus = -1;
+        IOException lastIoException = null;
+        URI lastAttemptedUri = startUri;
 
-            HttpResponse<InputStream> response;
-            try {
-                response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw CliException.failure("Interrupted while fetching " + label + " from " + currentUri, e);
-            } catch (IOException e) {
-                String reason = describeIoException(e);
-                String originHint = "";
-                if (releaseUriForHint != null && hasDifferentOrigin(releaseUriForHint, currentUri)) {
-                    originHint = " (note: release.json points to " + currentUri
-                            + " while --release-url used " + releaseUriForHint
-                            + "; ensure --base-url matches the server address)";
-                }
-                throw CliException.failure("Failed to fetch " + label + " from " + currentUri + ": " + reason + originHint, e);
-            }
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            URI currentUri = startUri;
+            boolean shouldRetry = false;
+            long retryAfterMs = 0L;
 
-            int status = response.statusCode();
-            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                String location = response.headers().firstValue("Location").orElse(null);
-                closeQuietly(response.body());
-                if (location == null || location.isBlank()) {
-                    throw CliException.failure("HTTP " + status + " redirect missing Location header for " + label);
-                }
-                URI nextUri = currentUri.resolve(location);
+            for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+                lastAttemptedUri = currentUri;
+                HttpRequest request = HttpRequest.newBuilder(currentUri)
+                        .GET()
+                        .timeout(headerTimeout)
+                        .header("User-Agent", USER_AGENT)
+                        .header("Cache-Control", "no-cache")
+                        .build();
+
+                HttpResponse<InputStream> response;
                 try {
-                    currentUri = urlValidator.validate(nextUri.toASCIIString());
-                } catch (SecurityPolicyException e) {
-                    throw CliException.failure("Redirect target rejected for " + label + ": " + e.getMessage(), e);
-                }
-                continue;
-            }
-
-            if (status < 200 || status >= 300) {
-                closeQuietly(response.body());
-                throw CliException.failure("HTTP " + status + " while fetching " + label + " from " + currentUri);
-            }
-
-            try (InputStream in = response.body()) {
-                ByteArrayOutputStream out = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                long total = 0L;
-                int read;
-                while ((read = in.read(buf)) != -1) {
-                    total += read;
-                    if (total > maxBytes) {
-                        throw CliException.failure(label + " exceeds maximum allowed size of " + maxBytes + " bytes");
+                    response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw CliException.failure("Interrupted while fetching " + label + " from " + currentUri, e);
+                } catch (IOException e) {
+                    lastIoException = e;
+                    lastTransientStatus = -1;
+                    if (attempt + 1 < maxAttempts) {
+                        shouldRetry = true;
+                        break;
                     }
-                    out.write(buf, 0, read);
+                    String reason = describeIoException(e);
+                    String originHint = buildOriginHint(releaseUriForHint, currentUri);
+                    throw CliException.failure("[UPSTREAM_TRANSIENT (network/timeout)] Failed to fetch " + label
+                            + " from " + currentUri + " after " + maxAttempts + " attempt(s): "
+                            + reason + originHint, e);
                 }
-                return out.toByteArray();
+
+                int status = response.statusCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = response.headers().firstValue("Location").orElse(null);
+                    closeQuietly(response.body());
+                    if (location == null || location.isBlank()) {
+                        throw CliException.failure("HTTP " + status + " redirect missing Location header for " + label);
+                    }
+                    URI nextUri;
+                    try {
+                        nextUri = PackUrlEncoder.resolveRedirectLocation(currentUri, location);
+                    } catch (IllegalArgumentException iae) {
+                        throw CliException.failure("HTTP " + status + " redirect has invalid Location header for "
+                                + label + ": " + iae.getMessage(), iae);
+                    }
+                    try {
+                        currentUri = urlValidator.validate(nextUri.toASCIIString());
+                    } catch (SecurityPolicyException e) {
+                        throw CliException.failure("Redirect target rejected for " + label + ": " + e.getMessage(), e);
+                    }
+                    if (hop == MAX_REDIRECTS) {
+                        throw CliException.failure("Too many redirects while fetching " + label);
+                    }
+                    continue;
+                }
+
+                if (status == 404 || status == 410) {
+                    closeQuietly(response.body());
+                    throw CliException.failure("[MISSING_FILE (HTTP " + status + ")] Resource not found for "
+                            + label + " at " + currentUri
+                            + " (definite missing file; confirm it was uploaded to your CDN/origin)");
+                }
+
+                if (isTransientStatus(status)) {
+                    lastTransientStatus = status;
+                    lastIoException = null;
+                    retryAfterMs = parseRetryAfterMillis(response.headers().firstValue("Retry-After").orElse(null));
+                    closeQuietly(response.body());
+                    if (attempt + 1 < maxAttempts) {
+                        shouldRetry = true;
+                        break;
+                    }
+                    throw CliException.failure("[UPSTREAM_TRANSIENT (HTTP " + status + ")] Upstream/CDN returned transient HTTP "
+                            + status + " while fetching " + label + " from " + currentUri
+                            + " after " + maxAttempts + " attempt(s) (upstream instability, NOT a confirmed missing file)");
+                }
+
+                if (status < 200 || status >= 300) {
+                    closeQuietly(response.body());
+                    throw CliException.failure("HTTP " + status + " while fetching " + label + " from " + currentUri);
+                }
+
+                try (InputStream in = new ReadTimeoutInputStream(response.body(), httpPolicy.readTimeout())) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[8192];
+                    long total = 0L;
+                    int read;
+                    while ((read = in.read(buf)) != -1) {
+                        total += read;
+                        if (total > maxBytes) {
+                            throw CliException.failure(label + " exceeds maximum allowed size of " + maxBytes + " bytes");
+                        }
+                        out.write(buf, 0, read);
+                    }
+                    if (attempt > 0) {
+                        httpPolicy.recoveredRetries().addAndGet(attempt);
+                    }
+                    return out.toByteArray();
+                } catch (IOException e) {
+                    lastIoException = e;
+                    lastTransientStatus = -1;
+                    if (attempt + 1 < maxAttempts) {
+                        shouldRetry = true;
+                        break;
+                    }
+                    String reason = describeIoException(e);
+                    String originHint = buildOriginHint(releaseUriForHint, currentUri);
+                    throw CliException.failure("[UPSTREAM_TRANSIENT (read timeout/stream)] Failed while reading "
+                            + label + " from " + currentUri + " after " + maxAttempts + " attempt(s): "
+                            + reason + originHint, e);
+                }
+            }
+
+            if (shouldRetry) {
+                sleepRetryBackoff(httpPolicy.initialBackoff(), attempt, retryAfterMs);
             }
         }
-        throw CliException.failure("Too many redirects while fetching " + label);
+
+        if (lastTransientStatus > 0) {
+            throw CliException.failure("[UPSTREAM_TRANSIENT (HTTP " + lastTransientStatus + ")] Failed to fetch "
+                    + label + " from " + lastAttemptedUri + " after " + maxAttempts + " attempt(s)");
+        }
+        throw CliException.failure("[UPSTREAM_TRANSIENT] Failed to fetch " + label + " from " + lastAttemptedUri, lastIoException);
+    }
+
+    private static boolean isTransientStatus(int status) {
+        return status == 429 || (status >= 500 && status <= 599);
+    }
+
+    private static long parseRetryAfterMillis(String headerValue) {
+        if (headerValue == null || headerValue.isBlank()) {
+            return 0L;
+        }
+        try {
+            long sec = Long.parseLong(headerValue.trim());
+            if (sec <= 0L) {
+                return 0L;
+            }
+            return Math.min(sec * 1000L, MAX_RETRY_BACKOFF_MS);
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private static void sleepRetryBackoff(Duration initialBackoff, int attemptIndex, long retryAfterMs) {
+        long baseMs = initialBackoff != null ? initialBackoff.toMillis() : 0L;
+        long delayMs = baseMs > 0L ? Math.min(baseMs * (1L << Math.min(attemptIndex, 5)), MAX_RETRY_BACKOFF_MS) : 0L;
+        if (retryAfterMs > 0L) {
+            delayMs = Math.max(delayMs, Math.min(retryAfterMs, MAX_RETRY_BACKOFF_MS));
+        }
+        if (delayMs <= 0L) {
+            return;
+        }
+        try {
+            Thread.sleep(delayMs);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static String buildOriginHint(URI releaseUriForHint, URI currentUri) {
+        if (releaseUriForHint != null && hasDifferentOrigin(releaseUriForHint, currentUri)) {
+            return " (note: release.json points to " + currentUri
+                    + " while --release-url used " + releaseUriForHint
+                    + "; ensure --base-url matches the server address)";
+        }
+        return "";
+    }
+
+    private static String formatDownloadFailure(String context, DownloadException e, Set<String> redactKeys) {
+        String safeMsg = SensitiveDataRedactor.redactText(e.getMessage(), redactKeys);
+        int status = e.lastHttpStatus();
+        if (status == 404 || status == 410) {
+            return "[MISSING_FILE (HTTP " + status + ")] " + context + ": " + safeMsg
+                    + " (definite missing file on CDN/origin)";
+        }
+        if (isTransientStatus(status)) {
+            return "[UPSTREAM_TRANSIENT (HTTP " + status + ")] " + context + ": " + safeMsg
+                    + " (transient upstream/CDN error after retries, NOT a confirmed missing file)";
+        }
+        if (e.reason() == DownloadFailureReason.NETWORK_ERROR) {
+            return "[UPSTREAM_TRANSIENT (network/timeout)] " + context + ": " + safeMsg;
+        }
+        return context + ": " + safeMsg;
+    }
+
+    private static int parseBoundedIntOption(CliArgs args, String option, int defaultVal, int min, int max) {
+        Optional<String> rawOpt = args.getOptional(option);
+        if (rawOpt.isEmpty()) {
+            return defaultVal;
+        }
+        try {
+            int val = Integer.parseInt(rawOpt.get().trim());
+            if (val < min || val > max) {
+                throw CliException.usage("Option " + option + " must be in [" + min + ", " + max + "], got " + val);
+            }
+            return val;
+        } catch (NumberFormatException e) {
+            throw CliException.usage("Option " + option + " must be an integer, got: " + rawOpt.get());
+        }
+    }
+
+    private static long parseBoundedLongOption(CliArgs args, String option, long defaultVal, long min, long max) {
+        Optional<String> rawOpt = args.getOptional(option);
+        if (rawOpt.isEmpty()) {
+            return defaultVal;
+        }
+        try {
+            long val = Long.parseLong(rawOpt.get().trim());
+            if (val < min || val > max) {
+                throw CliException.usage("Option " + option + " must be in [" + min + ", " + max + "], got " + val);
+            }
+            return val;
+        } catch (NumberFormatException e) {
+            throw CliException.usage("Option " + option + " must be an integer, got: " + rawOpt.get());
+        }
     }
 
     private static String deriveSigUrl(URI releaseUri) {
@@ -1126,7 +1484,12 @@ public final class VerifyCommand {
                   --cdn-header-name <name>       Custom header name for header-token strategy
                   --cdn-path-prefix <prefix>     Optional CDN URL prefix prepended before /files/...
                   --skip-ffmpeg                  Skip downloading/verifying FFmpeg archives
+                  --skip-mcef                    Skip downloading/verifying MCEF runtime archives
                   --skip-external-files          Skip downloading files hosted on external origins (.pw.toml)
+                  --connect-timeout <seconds>    HTTP connect timeout in seconds (1..300, default: 15)
+                  --read-timeout <seconds>       Per-read socket stall timeout in seconds (1..600, default: 30)
+                  --retries <count>              Retries for transient 5xx/514/429/timeout errors (0..10, default: 3)
+                  --retry-backoff-ms <ms>        Initial exponential retry backoff in ms (0..30000, default: 500)
                   --bootstrap-file <chiffon.json> Verify local signed chiffon.json + .sig alongside release
                   --bootstrap-uri <chiffon://...> Verify remote chiffon:// bootstrap URI end-to-end
 

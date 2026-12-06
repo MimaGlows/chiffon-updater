@@ -47,7 +47,8 @@ public record ServerConfig(
         long releaseGraceWindowSeconds,
         int authSignPathsPerMinute,
         List<String> adminAllowedHosts,
-        boolean trustCfConnectingIp
+        boolean trustCfConnectingIp,
+        int maxPublishBodyBytes
 ) {
     public static final String DEFAULT_BIND_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 8080;
@@ -59,6 +60,48 @@ public record ServerConfig(
     public static final boolean DEFAULT_EMIT_PREVIOUS_RELEASE = false;
     public static final long DEFAULT_RELEASE_GRACE_WINDOW_SECONDS = 600L;
     public static final int DEFAULT_AUTH_SIGN_PATHS_PER_MINUTE = 6_000;
+    public static final int DEFAULT_MAX_PUBLISH_BODY_BYTES = 1024 * 1024;
+    public static final int MIN_MAX_PUBLISH_BODY_BYTES = 64 * 1024;
+    public static final int MAX_MAX_PUBLISH_BODY_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * Backward-compatible 23-arg constructor defaulting {@code maxPublishBodyBytes} to 1 MiB.
+     */
+    public ServerConfig(
+            String bindHost,
+            int port,
+            Path dataDir,
+            List<TrustedKey> trustedKeys,
+            String expectedChannel,
+            Set<String> trustedProxies,
+            int globalRateLimitPerMinute,
+            int authMaxFailedAttempts,
+            Duration authLockoutDuration,
+            CdnSignerConfig cdnSignerConfig,
+            boolean adminUiEnabled,
+            String adminBindHost,
+            int adminBindPort,
+            boolean trustProxyHeaders,
+            List<String> trustedProxyCidrs,
+            boolean playerTrustProxyHeaders,
+            Path bootstrapFilePath,
+            UpstreamConfig upstream,
+            boolean emitPreviousRelease,
+            long releaseGraceWindowSeconds,
+            int authSignPathsPerMinute,
+            List<String> adminAllowedHosts,
+            boolean trustCfConnectingIp
+    ) {
+        this(
+                bindHost, port, dataDir, trustedKeys, expectedChannel, trustedProxies,
+                globalRateLimitPerMinute, authMaxFailedAttempts, authLockoutDuration, cdnSignerConfig,
+                adminUiEnabled, adminBindHost, adminBindPort, trustProxyHeaders, trustedProxyCidrs,
+                playerTrustProxyHeaders, bootstrapFilePath, upstream,
+                emitPreviousRelease, releaseGraceWindowSeconds,
+                authSignPathsPerMinute, adminAllowedHosts, trustCfConnectingIp,
+                DEFAULT_MAX_PUBLISH_BODY_BYTES
+        );
+    }
 
     /**
      * Backward-compatible 18-arg constructor with Batch 4 defaults.
@@ -270,6 +313,12 @@ public record ServerConfig(
             }
             adminAllowedHosts = List.copyOf(normalizedAdminHosts);
         }
+        if (maxPublishBodyBytes < MIN_MAX_PUBLISH_BODY_BYTES || maxPublishBodyBytes > MAX_MAX_PUBLISH_BODY_BYTES) {
+            throw new IllegalArgumentException(
+                    "max_publish_body_bytes must be in [" + MIN_MAX_PUBLISH_BODY_BYTES
+                            + ", " + MAX_MAX_PUBLISH_BODY_BYTES + "], got " + maxPublishBodyBytes
+            );
+        }
     }
 
     public TrustedKeyRing trustedKeyRing() {
@@ -385,6 +434,24 @@ public record ServerConfig(
             }
         }
         boolean trustCfConnectingIp = optBoolean(root, "trust_cf_connecting_ip", false);
+        int maxPublishBodyBytes = DEFAULT_MAX_PUBLISH_BODY_BYTES;
+        JsonValue maxPubVal = root.get("max_publish_body_bytes");
+        if (maxPubVal != null && !(maxPubVal instanceof JsonValue.JsonNull)) {
+            if (!(maxPubVal instanceof JsonValue.JsonNumber n) || !n.isInteger()) {
+                throw new IllegalArgumentException(
+                        "Field 'max_publish_body_bytes' must be an integer in ["
+                                + MIN_MAX_PUBLISH_BODY_BYTES + ", " + MAX_MAX_PUBLISH_BODY_BYTES + "]"
+                );
+            }
+            try {
+                maxPublishBodyBytes = n.asIntExact();
+            } catch (NumberFormatException e) {
+                throw new IllegalArgumentException(
+                        "Field 'max_publish_body_bytes' out of range ["
+                                + MIN_MAX_PUBLISH_BODY_BYTES + ", " + MAX_MAX_PUBLISH_BODY_BYTES + "]"
+                );
+            }
+        }
 
         return new ServerConfig(
                 bindHost,
@@ -409,7 +476,8 @@ public record ServerConfig(
                 releaseGraceWindowSec,
                 authSignPathsPerMin,
                 adminAllowedHosts,
-                trustCfConnectingIp
+                trustCfConnectingIp,
+                maxPublishBodyBytes
         );
     }
 
@@ -443,6 +511,7 @@ public record ServerConfig(
         private int authSignPathsPerMinute = DEFAULT_AUTH_SIGN_PATHS_PER_MINUTE;
         private List<String> adminAllowedHosts = List.of();
         private boolean trustCfConnectingIp = false;
+        private int maxPublishBodyBytes = DEFAULT_MAX_PUBLISH_BODY_BYTES;
 
         private Builder(Path dataDir, List<TrustedKey> trustedKeys) {
             this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
@@ -552,6 +621,11 @@ public record ServerConfig(
             return this;
         }
 
+        public Builder maxPublishBodyBytes(int maxBytes) {
+            this.maxPublishBodyBytes = maxBytes;
+            return this;
+        }
+
         public ServerConfig build() {
             boolean playerTrust = explicitTrustProxySet ? trustProxyHeaders : legacyProxiesSet;
             List<String> effectiveCidrs;
@@ -585,7 +659,8 @@ public record ServerConfig(
                     releaseGraceWindowSeconds,
                     authSignPathsPerMinute,
                     adminAllowedHosts,
-                    trustCfConnectingIp
+                    trustCfConnectingIp,
+                    maxPublishBodyBytes
             );
         }
     }

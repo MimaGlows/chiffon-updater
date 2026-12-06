@@ -3,6 +3,8 @@ package dev.chiffonupdater.core.tx;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.manifest.FfmpegArtifact;
+import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
+import dev.chiffonupdater.core.mcef.McefRuntimeInstaller;
 import dev.chiffonupdater.core.packwiz.PackFileSpec;
 import dev.chiffonupdater.core.progress.ChangeSummary;
 import dev.chiffonupdater.core.security.FfmpegBinaryAllowance;
@@ -54,6 +56,32 @@ public final class SyncPlanner {
             StateLoadResult stateLoadResult,
             boolean repairMode
     ) throws IOException {
+        return plan(
+                instanceRoot,
+                targetVersion,
+                platform,
+                indexHash,
+                keyId,
+                desiredFiles,
+                ffmpegArtifact,
+                stateLoadResult,
+                repairMode,
+                Optional.empty()
+        );
+    }
+
+    public SyncPlan plan(
+            Path instanceRoot,
+            String targetVersion,
+            RuntimePlatform platform,
+            String indexHash,
+            String keyId,
+            List<PackFileSpec> desiredFiles,
+            Optional<FfmpegArtifact> ffmpegArtifact,
+            StateLoadResult stateLoadResult,
+            boolean repairMode,
+            Optional<McefRuntimeArtifact> mcefRuntimeArtifact
+    ) throws IOException {
         Objects.requireNonNull(instanceRoot, "instanceRoot");
         Objects.requireNonNull(targetVersion, "targetVersion");
         Objects.requireNonNull(platform, "platform");
@@ -62,6 +90,7 @@ public final class SyncPlanner {
         Objects.requireNonNull(desiredFiles, "desiredFiles");
         Objects.requireNonNull(ffmpegArtifact, "ffmpegArtifact");
         Objects.requireNonNull(stateLoadResult, "stateLoadResult");
+        mcefRuntimeArtifact = Objects.requireNonNullElse(mcefRuntimeArtifact, Optional.empty());
 
         LocalState state = stateLoadResult.state();
         List<PlannedOperation> operations = new ArrayList<>();
@@ -166,6 +195,39 @@ public final class SyncPlanner {
             }
         }
 
+        // Evaluate managed MCEF native runtime (install/upgrade when desired, safe uninstall when disabled/removed)
+        if (mcefRuntimeArtifact.isPresent()) {
+            McefRuntimeArtifact mcef = mcefRuntimeArtifact.get();
+            boolean mcefUpToDate = McefRuntimeInstaller.isLocallyUpToDate(
+                    instanceRoot,
+                    pathPolicy,
+                    platform,
+                    mcef,
+                    state.mcefRuntime(),
+                    repairMode
+            );
+            if (!mcefUpToDate) {
+                boolean hadExisting = state.mcefRuntime().isPresent();
+                operations.add(PlannedOperation.installMcefRuntime(
+                        mcef,
+                        hadExisting ? "MCEF runtime version/hash/integrity changed" : "MCEF runtime missing"
+                ));
+                if (hadExisting) {
+                    updatedCount++;
+                } else {
+                    addedCount++;
+                }
+            } else {
+                upToDateCount++;
+            }
+        } else if (stateLoadResult.canTrustForCleanup() && state.mcefRuntime().isPresent()) {
+            operations.add(PlannedOperation.removeMcefRuntime(
+                    state.mcefRuntime().get(),
+                    "MCEF runtime optional group disabled or removed from manifest"
+            ));
+            removedCount++;
+        }
+
         // Safe cleanup (FR-9.5, FR-9.6, A10):
         // ONLY runs when .chiffon-state.json was validly loaded (never on missing/corrupt state!)
         if (stateLoadResult.canTrustForCleanup()) {
@@ -207,7 +269,14 @@ public final class SyncPlanner {
                     }
                 }
                 case INSTALL_FFMPEG -> unknownSizeCount++;
-                case DELETE -> {
+                case INSTALL_MCEF_RUNTIME -> {
+                    if (op.mcefRuntimeArtifact() != null && op.mcefRuntimeArtifact().archiveBytes().isPresent()) {
+                        knownPlannedBytes += op.mcefRuntimeArtifact().archiveBytes().getAsLong();
+                    } else {
+                        unknownSizeCount++;
+                    }
+                }
+                case DELETE, REMOVE_MCEF_RUNTIME -> {
                 }
             }
         }

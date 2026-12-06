@@ -6,6 +6,7 @@ import dev.chiffonupdater.core.ChiffonCore;
 import dev.chiffonupdater.core.auth.DownloadAuthException;
 import dev.chiffonupdater.core.auth.PasscodePromptContext;
 import dev.chiffonupdater.core.config.BrandingConfig;
+import dev.chiffonupdater.core.download.DiskSpaceChecker;
 import dev.chiffonupdater.core.manifest.AnnouncementContent;
 import dev.chiffonupdater.core.progress.ChangeSummary;
 import dev.chiffonupdater.core.progress.ProgressSnapshot;
@@ -495,14 +496,29 @@ public final class UpdaterLoadingScreen extends Screen {
             titleHeight = Math.max(iconSize, 12);
         }
 
-        String subtitle = buildSubtitleText(state, progress, locale);
-        if (!subtitle.isEmpty()) {
-            int subY = y + titleHeight + 2;
-            List<FormattedCharSequence> wrapped = this.font.split(Component.literal(subtitle), maxWidth);
-            int maxLines = Math.min(2, wrapped.size());
-            for (int i = 0; i < maxLines; i++) {
-                graphics.drawString(this.font, wrapped.get(i), x, subY + i * 11, COLOR_SECONDARY, true);
-            }
+        String versionLine = buildVersionLine(state, progress);
+        String changeCountsLine = buildChangeCountsLine(progress);
+        String estimatedSizeLine = buildEstimatedSizeLine(progress);
+        String verifiedLine = buildVerifiedSignatureLine(state);
+
+        int downloadSettingsTopY = this.height - 64;
+        LoadingHeaderLayoutHelper.HeaderLayout headerLayout = LoadingHeaderLayoutHelper.resolve(
+                y,
+                titleHeight,
+                maxWidth,
+                downloadSettingsTopY,
+                versionLine,
+                changeCountsLine,
+                estimatedSizeLine,
+                verifiedLine,
+                this.font::width,
+                this::trimWithEllipsis
+        );
+        for (LoadingHeaderLayoutHelper.HeaderLine line : headerLayout.lines()) {
+            int color = line.role() == LoadingHeaderLayoutHelper.LineRole.VERIFIED_SIGNATURE
+                    ? COLOR_BOTTOM_META
+                    : COLOR_SECONDARY;
+            graphics.drawString(this.font, line.text(), x, line.y(), color, true);
         }
     }
 
@@ -678,12 +694,10 @@ public final class UpdaterLoadingScreen extends Screen {
             graphics.fill(mx + 1, barY + 1, mx + 1 + fillW, barY + 3, state.accentArgb());
         }
 
-        // Bottom-left fixed brand version ("Chiffon Updater Ver.<version>") & bottom-right verified fingerprint
+        // Bottom-left dynamic brand version ("Chiffon Updater Ver <version>") & bottom-right copyright ("© 2026 MimaGlows")
         // Symmetrically aligned at sigY with narrow-screen (427x240) anti-overlap protection
-        BottomBarLayoutHelper.BottomBarTexts bottomTexts = BottomBarLayoutHelper.resolve(
+        BottomBarLayoutHelper.BottomBarTexts bottomTexts = BottomBarLayoutHelper.resolveWithCopyright(
                 controller.modVersion(),
-                state.verifiedKeyFingerprint(),
-                fp -> Component.translatable("chiffon_updater.signature.verified", fp).getString(),
                 barW,
                 this.font::width,
                 this::trimWithEllipsis
@@ -817,34 +831,59 @@ public final class UpdaterLoadingScreen extends Screen {
         controller.submitPasscode(passcodeEditBox.getValue());
     }
 
-    private String buildSubtitleText(
-            UpdateSessionController.UiState state,
-            ProgressSnapshot progress,
-            String locale
-    ) {
+    private String buildVersionLine(UpdateSessionController.UiState state, ProgressSnapshot progress) {
         String target = state.targetVersion() != null ? state.targetVersion() : progress.targetVersion();
         String current = state.currentVersion() != null ? state.currentVersion() : progress.currentVersion();
-        ChangeSummary summary = progress.changeSummary();
-
-        String versionPart;
         if (state.firstInstall()) {
             // FR-4.5: First install never shows "from X to X"
-            versionPart = target != null
+            return target != null
                     ? Component.translatable("chiffon_updater.screen.loading.welcome_version", target).getString()
                     : Component.translatable("chiffon_updater.screen.loading.welcome").getString();
-        } else if (current != null && target != null && !current.equals(target)) {
-            versionPart = Component.translatable("chiffon_updater.screen.loading.transition", current, target).getString();
-        } else if (target != null) {
-            versionPart = Component.translatable("chiffon_updater.screen.loading.updating", target).getString();
-        } else {
-            versionPart = Component.translatable("chiffon_updater.status.checking").getString();
         }
+        if (current != null && target != null && !current.equals(target)) {
+            return Component.translatable("chiffon_updater.screen.loading.transition", current, target).getString();
+        }
+        if (target != null) {
+            return Component.translatable("chiffon_updater.screen.loading.updating", target).getString();
+        }
+        return Component.translatable("chiffon_updater.status.checking").getString();
+    }
 
-        if (summary != null && summary.hasChanges()) {
-            String diffPart = "zh_cn".equals(locale) ? summary.formatZhCn() : summary.formatEnUs();
-            return versionPart + "  |  " + diffPart;
+    private String buildChangeCountsLine(ProgressSnapshot progress) {
+        ChangeSummary summary = progress.changeSummary();
+        if (summary == null || !summary.hasChanges()) {
+            return "";
         }
-        return versionPart;
+        return Component.translatable(
+                "chiffon_updater.screen.loading.change_counts",
+                summary.addedCount(),
+                summary.updatedCount(),
+                summary.removedCount()
+        ).getString();
+    }
+
+    private String buildEstimatedSizeLine(ProgressSnapshot progress) {
+        ChangeSummary summary = progress.changeSummary();
+        if (summary == null || !summary.hasChanges()) {
+            return "";
+        }
+        long bytes = Math.max(summary.totalBytes(), progress.totalBytes());
+        if (bytes > 0L) {
+            String formatted = DiskSpaceChecker.formatBytes(bytes);
+            if (summary.unknownSizeCount() > 0 && progress.totalBytes() <= 0L) {
+                return Component.translatable("chiffon_updater.screen.loading.estimated_size_plus", formatted).getString();
+            }
+            return Component.translatable("chiffon_updater.screen.loading.estimated_size", formatted).getString();
+        }
+        return Component.translatable("chiffon_updater.screen.loading.size_calculating").getString();
+    }
+
+    private String buildVerifiedSignatureLine(UpdateSessionController.UiState state) {
+        String fp = state.verifiedKeyFingerprint();
+        if (fp == null || fp.isBlank()) {
+            return "";
+        }
+        return Component.translatable("chiffon_updater.signature.verified", fp).getString();
     }
 
     private String buildLeftStatusText(UpdateSessionController.UiState state, ProgressSnapshot progress) {
@@ -882,6 +921,7 @@ public final class UpdaterLoadingScreen extends Screen {
             case STAGING_DOWNLOADS -> Component.translatable("chiffon_updater.status.downloading").getString();
             case EXTRACTING_ARCHIVES -> Component.translatable("chiffon_updater.status.extracting").getString();
             case PREPARING_FFMPEG -> Component.translatable("chiffon_updater.status.ffmpeg").getString();
+            case PREPARING_MCEF -> Component.translatable("chiffon_updater.status.mcef").getString();
             case WRITING_JOURNAL, COMMITTING, PENDING_HELPER_COMMIT ->
                     Component.translatable("chiffon_updater.status.committing").getString();
             case COMPLETED -> Component.translatable("chiffon_updater.status.up_to_date").getString();
@@ -899,6 +939,7 @@ public final class UpdaterLoadingScreen extends Screen {
         }
         if (progress.phase() != SyncPhase.STAGING_DOWNLOADS
                 && progress.phase() != SyncPhase.PREPARING_FFMPEG
+                && progress.phase() != SyncPhase.PREPARING_MCEF
                 && progress.totalItems() <= 0) {
             return "";
         }

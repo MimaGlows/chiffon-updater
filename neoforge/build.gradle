@@ -28,6 +28,11 @@ configurations {
         canBeConsumed = false
         canBeResolved = true
     }
+
+    // ModDevGradle wires Minecraft + NeoForge classes into the main source set only, while the
+    // tests exercise client classes (Screen subclasses, Component, ...) at compile and run time.
+    testCompileOnly.extendsFrom(modDevCompileDependencies)
+    testRuntimeOnly.extendsFrom(modDevRuntimeDependencies)
 }
 
 dependencies {
@@ -40,6 +45,9 @@ dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    // ModDevGradle only puts NeoForge/Minecraft runtime deps on the main runtime classpath; the
+    // test JVM still needs an SLF4J API for classes that log during static initialization.
+    testRuntimeOnly 'org.slf4j:slf4j-api:2.0.9'
 }
 
 def replaceProperties = [

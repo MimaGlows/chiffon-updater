@@ -17,12 +17,15 @@ public record DownloadConfig(
         Duration requestTimeout,
         Duration initialBackoff,
         int maxRedirects,
-        long resumeThresholdBytes
+        long resumeThresholdBytes,
+        Duration readTimeout
 ) {
     /** Default per-file streaming hard limit: 512 MiB (FR-9.9). */
     public static final long DEFAULT_MAX_FILE_BYTES = 512L * 1024 * 1024;
     /** Default minimum file size eligible for HTTP Range resume (4 MiB, FR-9.4). */
     public static final long DEFAULT_RESUME_THRESHOLD_BYTES = 4L * 1024 * 1024;
+    /** Default per-read socket stall timeout to prevent hanging on stalled CDN origins. */
+    public static final Duration DEFAULT_READ_TIMEOUT = Duration.ofSeconds(30);
     public static final int DEFAULT_MAX_RETRIES = 3;
     public static final int DEFAULT_MAX_REDIRECTS = 5;
 
@@ -43,7 +46,31 @@ public record DownloadConfig(
                 requestTimeout,
                 initialBackoff,
                 maxRedirects,
-                DEFAULT_RESUME_THRESHOLD_BYTES
+                DEFAULT_RESUME_THRESHOLD_BYTES,
+                DEFAULT_READ_TIMEOUT
+        );
+    }
+
+    public DownloadConfig(
+            int concurrency,
+            long defaultMaxFileBytes,
+            int maxRetries,
+            Duration connectTimeout,
+            Duration requestTimeout,
+            Duration initialBackoff,
+            int maxRedirects,
+            long resumeThresholdBytes
+    ) {
+        this(
+                concurrency,
+                defaultMaxFileBytes,
+                maxRetries,
+                connectTimeout,
+                requestTimeout,
+                initialBackoff,
+                maxRedirects,
+                resumeThresholdBytes,
+                DEFAULT_READ_TIMEOUT
         );
     }
 
@@ -61,6 +88,10 @@ public record DownloadConfig(
         Objects.requireNonNull(connectTimeout, "connectTimeout");
         Objects.requireNonNull(requestTimeout, "requestTimeout");
         Objects.requireNonNull(initialBackoff, "initialBackoff");
+        Objects.requireNonNull(readTimeout, "readTimeout");
+        if (readTimeout.isZero() || readTimeout.isNegative()) {
+            throw new IllegalArgumentException("readTimeout must be positive, got " + readTimeout);
+        }
         if (maxRedirects < 0 || maxRedirects > 10) {
             throw new IllegalArgumentException("maxRedirects must be in [0, 10]");
         }

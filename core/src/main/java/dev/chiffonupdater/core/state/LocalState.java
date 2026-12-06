@@ -20,9 +20,39 @@ public record LocalState(
         Optional<RestartAttemptRecord> restartAttempts,
         Optional<SameVersionLoopRecord> sameVersionLoop,
         String sourceId,
-        String acceptedAgreementSha256
+        String acceptedAgreementSha256,
+        Optional<InstalledMcefRuntimeRecord> mcefRuntime
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
+
+    public LocalState(
+            int schemaVersion,
+            String installedVersion,
+            String platform,
+            String indexHash,
+            String lastKeyId,
+            Map<String, ManagedFileRecord> managedFiles,
+            Optional<InstalledFfmpegRecord> ffmpeg,
+            Optional<RestartAttemptRecord> restartAttempts,
+            Optional<SameVersionLoopRecord> sameVersionLoop,
+            String sourceId,
+            String acceptedAgreementSha256
+    ) {
+        this(
+                schemaVersion,
+                installedVersion,
+                platform,
+                indexHash,
+                lastKeyId,
+                managedFiles,
+                ffmpeg,
+                restartAttempts,
+                sameVersionLoop,
+                sourceId,
+                acceptedAgreementSha256,
+                Optional.empty()
+        );
+    }
 
     public LocalState(
             int schemaVersion,
@@ -116,6 +146,7 @@ public record LocalState(
         if (acceptedAgreementSha256 != null && acceptedAgreementSha256.isBlank()) {
             acceptedAgreementSha256 = null;
         }
+        mcefRuntime = Objects.requireNonNullElse(mcefRuntime, Optional.empty());
     }
 
     public static LocalState empty() {
@@ -130,7 +161,8 @@ public record LocalState(
                 Optional.empty(),
                 Optional.empty(),
                 null,
-                null
+                null,
+                Optional.empty()
         );
     }
 
@@ -146,7 +178,8 @@ public record LocalState(
                 Objects.requireNonNull(newRestartAttempts, "newRestartAttempts"),
                 sameVersionLoop,
                 sourceId,
-                acceptedAgreementSha256
+                acceptedAgreementSha256,
+                mcefRuntime
         );
     }
 
@@ -162,7 +195,8 @@ public record LocalState(
                 restartAttempts,
                 Objects.requireNonNull(newSameVersionLoop, "newSameVersionLoop"),
                 sourceId,
-                acceptedAgreementSha256
+                acceptedAgreementSha256,
+                mcefRuntime
         );
     }
 
@@ -178,7 +212,25 @@ public record LocalState(
                 restartAttempts,
                 sameVersionLoop,
                 sourceId,
-                acceptedAgreementSha256
+                acceptedAgreementSha256,
+                mcefRuntime
+        );
+    }
+
+    public LocalState withMcefRuntime(Optional<InstalledMcefRuntimeRecord> newMcefRuntime) {
+        return new LocalState(
+                schemaVersion,
+                installedVersion,
+                platform,
+                indexHash,
+                lastKeyId,
+                managedFiles,
+                ffmpeg,
+                restartAttempts,
+                sameVersionLoop,
+                sourceId,
+                acceptedAgreementSha256,
+                Objects.requireNonNull(newMcefRuntime, "newMcefRuntime")
         );
     }
 
@@ -195,7 +247,8 @@ public record LocalState(
                 restartAttempts,
                 sameVersionLoop,
                 nextSourceId,
-                preservedAgreement
+                preservedAgreement,
+                mcefRuntime
         );
     }
 
@@ -211,7 +264,8 @@ public record LocalState(
                 restartAttempts,
                 sameVersionLoop,
                 nextSourceId,
-                agreementSha256
+                agreementSha256,
+                mcefRuntime
         );
     }
 

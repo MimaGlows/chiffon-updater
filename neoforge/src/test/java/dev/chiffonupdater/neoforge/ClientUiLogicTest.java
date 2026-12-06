@@ -11,11 +11,16 @@ import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.OptionalGroupSpec;
+import dev.chiffonupdater.core.markdown.AnnouncementDocument;
+import dev.chiffonupdater.core.markdown.MarkdownAnnouncementParser;
+import dev.chiffonupdater.core.markdown.MarkdownBlock;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.neoforge.client.runtime.ManifestHttpFetcher;
 import dev.chiffonupdater.neoforge.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.neoforge.client.runtime.UpdaterDiagnosticFormatter;
 import dev.chiffonupdater.neoforge.client.ui.BottomBarLayoutHelper;
+import dev.chiffonupdater.neoforge.client.ui.LoadingHeaderLayoutHelper;
+import dev.chiffonupdater.neoforge.client.ui.MarkdownTextRenderer;
 import dev.chiffonupdater.neoforge.client.ui.UiFlowHelpers;
 import dev.chiffonupdater.neoforge.client.ui.bg.McefBackgroundRenderer;
 import dev.chiffonupdater.neoforge.server.ChiffonDedicatedServerEntry;
@@ -50,7 +55,8 @@ class ClientUiLogicTest {
 
     @Test
     void bottomLeftBrandVersionFormatAndNarrow427x240AntiOverlap() {
-        assertEquals("Chiffon Updater Ver.0.1.0", BottomBarLayoutHelper.formatBrandVersion("0.1.0"));
+        assertEquals("Chiffon Updater Ver 0.1.1", BottomBarLayoutHelper.formatBrandVersion("0.1.1"));
+        assertEquals("\u00A9 2026 MimaGlows", BottomBarLayoutHelper.COPYRIGHT_TEXT);
 
         // Approximate Minecraft 1x glyph width = 6px per char
         java.util.function.ToIntFunction<String> measure = s -> s.length() * 6;
@@ -61,31 +67,133 @@ class ClientUiLogicTest {
             return s.substring(0, maxChars - 3) + "...";
         };
 
-        String fullFp = "1cdb50dc279911c0";
+        // Wide screen (barW=604 at 640x360) and narrow screen (barW=403 at 427x240):
+        // left "Chiffon Updater Ver 0.1.1" and right "© 2026 MimaGlows" both fit cleanly without overlap
+        var wide = BottomBarLayoutHelper.resolveWithCopyright("0.1.1", 604, measure, trim);
+        assertEquals("Chiffon Updater Ver 0.1.1", wide.leftText());
+        assertEquals("\u00A9 2026 MimaGlows", wide.rightText());
+        assertTrue(measure.applyAsInt(wide.leftText()) + BottomBarLayoutHelper.MIN_GAP_PX + measure.applyAsInt(wide.rightText()) <= 604);
 
-        // Wide screen (barW=500): both left brand version and full 16-char fingerprint fit cleanly
-        var wide = BottomBarLayoutHelper.resolve(
-                "0.1.0", fullFp, fp -> "Signature verified: " + fp, 500, measure, trim
-        );
-        assertEquals("Chiffon Updater Ver.0.1.0", wide.leftText());
-        assertEquals("Signature verified: 1cdb50dc279911c0", wide.rightText());
-        assertTrue(measure.applyAsInt(wide.leftText()) + BottomBarLayoutHelper.MIN_GAP_PX + measure.applyAsInt(wide.rightText()) <= 500);
+        var narrow427 = BottomBarLayoutHelper.resolveWithCopyright("0.1.1", 403, measure, trim);
+        assertEquals("Chiffon Updater Ver 0.1.1", narrow427.leftText());
+        assertEquals("\u00A9 2026 MimaGlows", narrow427.rightText());
+        assertTrue(measure.applyAsInt(narrow427.leftText()) + BottomBarLayoutHelper.MIN_GAP_PX + measure.applyAsInt(narrow427.rightText()) <= 403);
 
-        // Narrow 427x240 screen (mx=12 -> barW=403, tighter case barW=340):
-        // prefers shortening right fingerprint to 8 chars first to preserve full "Chiffon Updater Ver.0.1.0"
-        var narrow = BottomBarLayoutHelper.resolve(
-                "0.1.0", fullFp, fp -> "Signature verified: " + fp, 340, measure, trim
-        );
-        assertEquals("Chiffon Updater Ver.0.1.0", narrow.leftText());
-        assertEquals("Signature verified: 1cdb50dc", narrow.rightText());
-        assertTrue(measure.applyAsInt(narrow.leftText()) + BottomBarLayoutHelper.MIN_GAP_PX + measure.applyAsInt(narrow.rightText()) <= 340);
+        // Ultra-narrow (barW=180): trims left text with ellipsis so left and right NEVER overlap
+        var ultraNarrow = BottomBarLayoutHelper.resolveWithCopyright("0.1.1", 180, measure, trim);
+        assertEquals("\u00A9 2026 MimaGlows", ultraNarrow.rightText());
+        assertTrue(measure.applyAsInt(ultraNarrow.leftText()) + BottomBarLayoutHelper.MIN_GAP_PX + measure.applyAsInt(ultraNarrow.rightText()) <= 180);
+    }
 
-        // Ultra-narrow (barW=240): trims left text so left and right NEVER overlap
-        var ultraNarrow = BottomBarLayoutHelper.resolve(
-                "0.1.0", fullFp, fp -> "Signature verified: " + fp, 240, measure, trim
+    @Test
+    void topLeftHeaderFourLineLayoutRespects427x240And640x360BoundsAndTruncation() {
+        java.util.function.ToIntFunction<String> measure = s -> s.length() * 6;
+        java.util.function.BiFunction<String, Integer, String> trim = (s, maxW) -> {
+            int maxChars = Math.max(0, maxW / 6);
+            if (s.length() <= maxChars) return s;
+            if (maxChars <= 3) return s.substring(0, maxChars);
+            return s.substring(0, maxChars - 3) + "...";
+        };
+
+        // 427x240: my=10, titleHeight=26 (logo max), leftMaxW=212, downloadSettingsButton topY = 240 - 64 = 176
+        var layout427 = LoadingHeaderLayoutHelper.resolve(
+                10,
+                26,
+                212,
+                240 - 64,
+                "5.3.2 -> 5.3.3",
+                "+414 新增 / ~1 更新 / -0 移除",
+                "预计大小 128.4 MB",
+                "已验签 · 2cc4f6dc28be78d0",
+                measure,
+                trim
         );
-        assertTrue(ultraNarrow.rightText().contains("1cdb50dc"));
-        assertTrue(measure.applyAsInt(ultraNarrow.leftText()) + BottomBarLayoutHelper.MIN_GAP_PX + measure.applyAsInt(ultraNarrow.rightText()) <= 240);
+        assertEquals(4, layout427.lines().size());
+        assertEquals(LoadingHeaderLayoutHelper.LineRole.VERSION_STATUS, layout427.lines().get(0).role());
+        assertEquals(LoadingHeaderLayoutHelper.LineRole.CHANGE_COUNTS, layout427.lines().get(1).role());
+        assertEquals(LoadingHeaderLayoutHelper.LineRole.ESTIMATED_SIZE, layout427.lines().get(2).role());
+        assertEquals(LoadingHeaderLayoutHelper.LineRole.VERIFIED_SIGNATURE, layout427.lines().get(3).role());
+        assertTrue(layout427.clearanceAboveButtonPx() >= LoadingHeaderLayoutHelper.MIN_BUTTON_GAP_PX,
+                "427x240 must keep clearance above Download Settings button, got " + layout427.clearanceAboveButtonPx());
+        for (var line : layout427.lines()) {
+            assertTrue(measure.applyAsInt(line.text()) <= 212, "Line exceeds leftMaxW=212: " + line.text());
+        }
+
+        // 640x360: my=16, titleHeight=28 (icon), leftMaxW=323, downloadSettingsButton topY = 360 - 64 = 296
+        var layout640 = LoadingHeaderLayoutHelper.resolve(
+                16,
+                28,
+                323,
+                360 - 64,
+                "首次安装 5.3.3",
+                "+414 新增 / ~1 更新 / -0 移除",
+                "预计大小 128.4 MB",
+                "已验签 · 2cc4f6dc28be78d0",
+                measure,
+                trim
+        );
+        assertEquals(4, layout640.lines().size());
+        assertTrue(layout640.clearanceAboveButtonPx() >= 180);
+
+        // Long text truncation prevents invading right announcement card
+        var tight = LoadingHeaderLayoutHelper.resolve(
+                10,
+                24,
+                100,
+                176,
+                "VeryLongVersionString-1234567890 -> 9999999999",
+                "",
+                "",
+                "Verified · 2cc4f6dc28be78d0",
+                measure,
+                trim
+        );
+        assertEquals(2, tight.lines().size());
+        assertTrue(tight.lines().get(0).text().endsWith("..."));
+        assertTrue(measure.applyAsInt(tight.lines().get(0).text()) <= 100);
+        assertTrue(measure.applyAsInt(tight.lines().get(1).text()) <= 100);
+    }
+
+    @Test
+    void markdownBulletAndOrderedBoldItemsKeepMarkerOnSameFirstLine() {
+        AnnouncementDocument doc = MarkdownAnnouncementParser.parse(
+                "- **性能优化**：升级了核心渲染管线并修复了启动卡顿问题\n1. **安全加固**：新增 MCEF 运行时签名校验与自愈\n"
+        );
+        // A trailing newline yields a trailing BlankLine block by design (see MarkdownAnnouncementParserTest),
+        // so only the two list-item blocks are asserted here.
+        var contentBlocks = doc.blocks().stream()
+                .filter(b -> !(b instanceof MarkdownBlock.BlankLine))
+                .toList();
+        assertEquals(2, contentBlocks.size(), "Expected exactly 2 list blocks, got: " + doc.blocks());
+        MarkdownBlock.BulletListItem bullet = (MarkdownBlock.BulletListItem) contentBlocks.get(0);
+        MarkdownBlock.OrderedListItem ordered = (MarkdownBlock.OrderedListItem) contentBlocks.get(1);
+
+        java.util.function.ToIntFunction<String> measure = s -> s.length() * 6;
+        // Simulate Minecraft Font.split behavior: break at spaces if present, otherwise hard-wrap at maxW
+        java.util.function.BiFunction<String, Integer, List<String>> mcLikeSplitter = (text, maxW) -> {
+            int maxChars = Math.max(1, maxW / 6);
+            java.util.List<String> out = new java.util.ArrayList<>();
+            int pos = 0;
+            while (pos < text.length()) {
+                int end = Math.min(text.length(), pos + maxChars);
+                out.add(text.substring(pos, end));
+                pos = end;
+            }
+            return out;
+        };
+
+        var bulletLines = MarkdownTextRenderer.layoutListItemForTest("- ", 8, bullet.spans(), 96, measure, mcLikeSplitter);
+        assertTrue(bulletLines.size() >= 2, "Expected long bullet to wrap onto multiple lines");
+        assertEquals("- ", bulletLines.get(0).prefixMarker());
+        assertTrue(bulletLines.get(0).bodyText().startsWith("性能优化"),
+                "Bold text after '- ' must start on the SAME first line as '- ', got: " + bulletLines.get(0).bodyText());
+        assertEquals(null, bulletLines.get(1).prefixMarker());
+        assertEquals(bulletLines.get(0).bodyIndentX(), bulletLines.get(1).bodyIndentX());
+
+        var orderedLines = MarkdownTextRenderer.layoutListItemForTest("1. ", 10, ordered.spans(), 96, measure, mcLikeSplitter);
+        assertTrue(orderedLines.size() >= 2);
+        assertEquals("1. ", orderedLines.get(0).prefixMarker());
+        assertTrue(orderedLines.get(0).bodyText().startsWith("安全加固"));
     }
 
     @Test

@@ -2,6 +2,7 @@ package dev.chiffonupdater.neoforge.client.runtime;
 
 import dev.chiffonupdater.core.auth.SensitiveDataRedactor;
 import dev.chiffonupdater.core.download.UrlValidator;
+import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
@@ -96,7 +97,17 @@ public final class ManifestHttpFetcher {
                                 null
                         );
                     }
-                    URI next = currentUri.resolve(location);
+                    URI next;
+                    try {
+                        next = PackUrlEncoder.resolveRedirectLocation(currentUri, location);
+                    } catch (IllegalArgumentException iae) {
+                        throw new ManifestFetchException(
+                                SensitiveDataRedactor.redactUrl(currentUri, Set.of()),
+                                status,
+                                "HTTP " + status + " redirect has invalid Location header: " + iae.getMessage(),
+                                iae
+                        );
+                    }
                     try {
                         currentUri = urlValidator.validate(next.toASCIIString());
                     } catch (SecurityPolicyException e) {

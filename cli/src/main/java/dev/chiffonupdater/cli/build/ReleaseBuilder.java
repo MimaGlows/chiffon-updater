@@ -69,8 +69,39 @@ public final class ReleaseBuilder {
             JsonValue.JsonObject agreementJson,
             Path agreementBaseDir,
             EnvironmentSpec environmentOverrides,
-            boolean skipDepCheck
+            boolean skipDepCheck,
+            JsonValue.JsonObject mcefRuntimeJson
     ) {
+        public BuildRequest(
+                Path packDir,
+                Path outDir,
+                String baseUrl,
+                String keyId,
+                String versionOverride,
+                String channel,
+                String publishedOverride,
+                Map<String, String> announcementTitles,
+                Map<String, String> announcementBodies,
+                JsonValue.JsonObject ffmpegJson,
+                JsonValue.JsonArray optionalGroupsJson,
+                OptionalLong explicitMaxFileBytes,
+                long defaultMaxFileBytes,
+                Path assumedInstanceRoot,
+                boolean rehash,
+                boolean cleanOutDir,
+                boolean dryRun,
+                JsonValue.JsonObject agreementJson,
+                Path agreementBaseDir,
+                EnvironmentSpec environmentOverrides,
+                boolean skipDepCheck
+        ) {
+            this(
+                    packDir, outDir, baseUrl, keyId, versionOverride, channel, publishedOverride,
+                    announcementTitles, announcementBodies, ffmpegJson, optionalGroupsJson,
+                    explicitMaxFileBytes, defaultMaxFileBytes, assumedInstanceRoot, rehash, cleanOutDir, dryRun,
+                    agreementJson, agreementBaseDir, environmentOverrides, skipDepCheck, null
+            );
+        }
         public BuildRequest(
                 Path packDir,
                 Path outDir,
@@ -348,10 +379,45 @@ public final class ReleaseBuilder {
             activeOptionalGroupRules = report.buildRules().optionalGroups();
         }
 
+        // Resolve & validate MCEF runtime manifest block (CLI --mcef-runtime overrides .chiffon-build.json mcef_runtime)
+        Set<String> validOptionalGroupIds = collectOptionalGroupIds(activeOptionalGroupRules, legacyOptionalGroupsJson);
+        Map<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> activeMcefRuntime;
+        if (request.mcefRuntimeJson() != null) {
+            activeMcefRuntime = BuildRulesConfig.parseMcefRuntime(
+                    request.mcefRuntimeJson(),
+                    validOptionalGroupIds,
+                    "--mcef-runtime"
+            );
+        } else {
+            activeMcefRuntime = report.buildRules().mcefRuntime();
+            for (Map.Entry<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> mEntry : activeMcefRuntime.entrySet()) {
+                if (mEntry.getValue().group().isPresent()
+                        && !validOptionalGroupIds.contains(mEntry.getValue().group().get())) {
+                    throw CliException.failure("'mcef_runtime." + mEntry.getKey() + ".group' references unknown optional_groups[].id '"
+                            + mEntry.getValue().group().get() + "'");
+                }
+            }
+        }
+        if (!activeMcefRuntime.isEmpty()) {
+            validateMcefAllowedHosts(request.packDir().toAbsolutePath().normalize(), activeMcefRuntime);
+            activeOptionalGroupRules = enforceRestartForMcefGroups(activeOptionalGroupRules, activeMcefRuntime);
+        }
+        JsonValue.JsonObject mcefRuntimeOutputJson = activeMcefRuntime.isEmpty()
+                ? null
+                : BuildRulesConfig.serializeMcefRuntime(activeMcefRuntime);
+
         // FR-9.9: Largest single file size check & max_file_bytes calculation
         long maxObserved = report.largestFileBytes();
+        String largestPath = report.largestFilePath();
+        for (Map.Entry<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> mEntry : activeMcefRuntime.entrySet()) {
+            if (mEntry.getValue().archiveBytes().isPresent()
+                    && mEntry.getValue().archiveBytes().getAsLong() > maxObserved) {
+                maxObserved = mEntry.getValue().archiveBytes().getAsLong();
+                largestPath = "mcef_runtime." + mEntry.getKey();
+            }
+        }
         OptionalLong writtenMaxFileBytes = resolveMaxFileBytes(
-                report.largestFilePath(),
+                largestPath,
                 maxObserved,
                 request.defaultMaxFileBytes(),
                 request.explicitMaxFileBytes(),
@@ -543,7 +609,8 @@ public final class ReleaseBuilder {
                 writtenMaxFileBytes,
                 effectiveOptionalGroupsJson,
                 preparedAgreement != null ? preparedAgreement.manifestJson() : null,
-                resolvedEnvironment.map(EnvironmentSpec::toJsonObject).orElse(null)
+                resolvedEnvironment.map(EnvironmentSpec::toJsonObject).orElse(null),
+                mcefRuntimeOutputJson
         );
 
         byte[] releaseJsonBytes = JsonWriter.writePrettyBytes(releaseObj);
@@ -884,7 +951,8 @@ public final class ReleaseBuilder {
             OptionalLong maxFileBytes,
             JsonValue.JsonArray optionalGroupsJson,
             JsonValue.JsonObject agreementManifestJson,
-            JsonValue.JsonObject environmentJson
+            JsonValue.JsonObject environmentJson,
+            JsonValue.JsonObject mcefRuntimeJson
     ) {
         Map<String, JsonValue> root = new LinkedHashMap<>();
         root.put("schema_version", new JsonValue.JsonNumber(Integer.toString(ReleaseManifest.CURRENT_SCHEMA_VERSION)));
@@ -933,7 +1001,93 @@ public final class ReleaseBuilder {
             root.put("environment", environmentJson);
         }
 
+        if (mcefRuntimeJson != null && !mcefRuntimeJson.members().isEmpty()) {
+            root.put("mcef_runtime", mcefRuntimeJson);
+        }
+
         return new JsonValue.JsonObject(root);
+    }
+
+    private static Set<String> collectOptionalGroupIds(
+            List<BuildRulesConfig.BuildOptionalGroupRule> rules,
+            JsonValue.JsonArray legacyGroups
+    ) {
+        Set<String> ids = new java.util.LinkedHashSet<>();
+        for (BuildRulesConfig.BuildOptionalGroupRule r : rules) {
+            ids.add(r.id());
+        }
+        if (legacyGroups != null) {
+            for (int i = 0; i < legacyGroups.size(); i++) {
+                if (legacyGroups.get(i) instanceof JsonValue.JsonObject obj
+                        && obj.get("id") instanceof JsonValue.JsonString s
+                        && !s.value().isBlank()) {
+                    ids.add(s.value().trim());
+                }
+            }
+        }
+        return ids;
+    }
+
+    private static List<BuildRulesConfig.BuildOptionalGroupRule> enforceRestartForMcefGroups(
+            List<BuildRulesConfig.BuildOptionalGroupRule> rules,
+            Map<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> mcefRuntime
+    ) {
+        if (rules.isEmpty() || mcefRuntime.isEmpty()) {
+            return rules;
+        }
+        Set<String> mcefGroupIds = new java.util.LinkedHashSet<>();
+        for (dev.chiffonupdater.core.manifest.McefRuntimeArtifact art : mcefRuntime.values()) {
+            art.group().ifPresent(mcefGroupIds::add);
+        }
+        if (mcefGroupIds.isEmpty()) {
+            return rules;
+        }
+        List<BuildRulesConfig.BuildOptionalGroupRule> updated = new ArrayList<>(rules.size());
+        for (BuildRulesConfig.BuildOptionalGroupRule r : rules) {
+            if (mcefGroupIds.contains(r.id()) && r.applyMode() != dev.chiffonupdater.core.manifest.ApplyMode.RESTART) {
+                updated.add(new BuildRulesConfig.BuildOptionalGroupRule(
+                        r.id(),
+                        r.name(),
+                        r.description(),
+                        r.defaultEnabled(),
+                        r.paths(),
+                        r.matchers(),
+                        dev.chiffonupdater.core.manifest.ApplyMode.RESTART,
+                        r.requires(),
+                        r.conflicts()
+                ));
+            } else {
+                updated.add(r);
+            }
+        }
+        return updated;
+    }
+
+    private static void validateMcefAllowedHosts(
+            Path packDir,
+            Map<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> mcefRuntime
+    ) {
+        dev.chiffonupdater.core.security.HostPolicy hostPolicy = PackPreFlightChecker.tryLoadPackAllowedHostsPolicy(packDir);
+        if (hostPolicy == null) {
+            return;
+        }
+        for (Map.Entry<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> entry : mcefRuntime.entrySet()) {
+            String pfx = "mcef_runtime." + entry.getKey();
+            try {
+                hostPolicy.validateAllowedUrl(entry.getValue().url().toASCIIString());
+            } catch (SecurityPolicyException e) {
+                throw CliException.failure("'" + pfx + ".url' not allowed by config/chiffon-updater.json allowed_hosts: "
+                        + e.getMessage(), e);
+            }
+            if (entry.getValue().fallbackMirror().isPresent()) {
+                try {
+                    hostPolicy.validateAllowedUrl(entry.getValue().fallbackMirror().get().toASCIIString());
+                } catch (SecurityPolicyException e) {
+                    throw CliException.failure("'" + pfx + ".fallback_mirror' not allowed by config/chiffon-updater.json allowed_hosts: "
+                            + e.getMessage(), e);
+                }
+            }
+        }
     }
 
     private static Optional<EnvironmentSpec> resolveEnvironmentSpec(

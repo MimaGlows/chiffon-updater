@@ -170,6 +170,9 @@ public final class PackPreFlightChecker {
         // 4. Scan subdirectories on disk for case-insensitive duplicates / invalid names (skipping excluded paths)
         scanDiskSubdirectories(normalizedPackDir, assumedInstanceRoot, rules, excludedItems, recordedExcludedLower, violations);
 
+        // 4b. Validate optional mcef_runtime contract integrity (allowed_hosts, target_dir, checksum_file, required_files, group)
+        validateMcefRuntimeRules(normalizedPackDir, rules, violations);
+
         // 5. Validate & classify every entry in index.toml
         Map<String, String> seenSourceLower = new LinkedHashMap<>();
         Map<String, String> seenClientTargetLower = new LinkedHashMap<>();
@@ -447,6 +450,80 @@ public final class PackPreFlightChecker {
                 largestFilePath,
                 largestFileBytes
         );
+    }
+
+    private void validateMcefRuntimeRules(Path normalizedPackDir, BuildRulesConfig rules, List<String> violations) {
+        if (rules.mcefRuntime().isEmpty()) {
+            return;
+        }
+        Set<String> declaredGroupIds = new LinkedHashSet<>();
+        for (BuildRulesConfig.BuildOptionalGroupRule g : rules.optionalGroups()) {
+            declaredGroupIds.add(g.id());
+        }
+        dev.chiffonupdater.core.security.HostPolicy configHostPolicy = tryLoadPackAllowedHostsPolicy(normalizedPackDir);
+        for (Map.Entry<String, dev.chiffonupdater.core.manifest.McefRuntimeArtifact> entry : rules.mcefRuntime().entrySet()) {
+            String prefix = "mcef_runtime." + entry.getKey();
+            dev.chiffonupdater.core.manifest.McefRuntimeArtifact art = entry.getValue();
+            try {
+                pathPolicy.validateMcefLibraryPath(art.targetDir());
+            } catch (SecurityPolicyException e) {
+                violations.add(prefix + ".target_dir rejected: " + e.getMessage());
+            }
+            if (art.checksumFile().isPresent()) {
+                try {
+                    pathPolicy.validateMcefLibraryPath(art.checksumFile().get());
+                } catch (SecurityPolicyException e) {
+                    violations.add(prefix + ".checksum_file rejected: " + e.getMessage());
+                }
+            }
+            if (art.requiredFiles().isEmpty()) {
+                violations.add(prefix + ".required_files must not be empty");
+            }
+            if (art.group().isPresent() && !declaredGroupIds.contains(art.group().get())) {
+                violations.add(prefix + ".group references unknown optional_groups[].id '" + art.group().get() + "'");
+            }
+            if (configHostPolicy != null) {
+                try {
+                    configHostPolicy.validateAllowedUrl(art.url().toASCIIString());
+                } catch (SecurityPolicyException e) {
+                    violations.add(prefix + ".url not allowed by config/chiffon-updater.json allowed_hosts: " + e.getMessage());
+                }
+                if (art.fallbackMirror().isPresent()) {
+                    try {
+                        configHostPolicy.validateAllowedUrl(art.fallbackMirror().get().toASCIIString());
+                    } catch (SecurityPolicyException e) {
+                        violations.add(prefix + ".fallback_mirror not allowed by config/chiffon-updater.json allowed_hosts: " + e.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    static dev.chiffonupdater.core.security.HostPolicy tryLoadPackAllowedHostsPolicy(Path packDir) {
+        Path cfgPath = packDir.resolve("config").resolve("chiffon-updater.json");
+        if (!Files.isRegularFile(cfgPath, LinkOption.NOFOLLOW_LINKS)) {
+            return null;
+        }
+        try {
+            byte[] raw = Files.readAllBytes(cfgPath);
+            dev.chiffonupdater.core.json.JsonValue.JsonObject obj =
+                    dev.chiffonupdater.core.json.StrictJsonParser.parseObject(raw);
+            dev.chiffonupdater.core.json.JsonValue hostsVal = obj.get("allowed_hosts");
+            if (hostsVal instanceof dev.chiffonupdater.core.json.JsonValue.JsonArray arr && !arr.isEmpty()) {
+                Set<String> hosts = new LinkedHashSet<>();
+                for (int i = 0; i < arr.size(); i++) {
+                    if (arr.get(i) instanceof dev.chiffonupdater.core.json.JsonValue.JsonString s && !s.value().isBlank()) {
+                        hosts.add(s.value().trim());
+                    }
+                }
+                if (!hosts.isEmpty()) {
+                    return new dev.chiffonupdater.core.security.HostPolicy(hosts);
+                }
+            }
+        } catch (IOException | dev.chiffonupdater.core.json.JsonParseException | SecurityPolicyException ignored) {
+            return null;
+        }
+        return null;
     }
 
     public static String contentAddressedPath(String sourceRelativePath, String sha256Hex) {

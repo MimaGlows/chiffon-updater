@@ -10,6 +10,9 @@ logoFile = "assets/chiffon_updater/icon.png"
 authors = "${mod_authors}"
 description = '''${mod_description}'''
 
+[[mixins]]
+config = "chiffon_updater.mixins.json"
+
 [[dependencies.${mod_id}]]
 modId = "neoforge"
 type = "required"

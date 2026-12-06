@@ -12,7 +12,7 @@
 - 任意 **HTTPS 静态站点 / 对象存储 + CDN**（如腾讯云 COS、OSS、Cloudflare R2、Nginx 静态站等）
 
 ### 产物区分与命令总览
-- **放进玩家整合包 `mods/` 的文件**：`chiffon-updater-1.21.1-0.1.0.jar`（已内嵌 `core` 与 Windows 独立提交进程 `chiffon-helper.jar`）
+- **放进玩家整合包 `mods/` 的文件**：`chiffon-updater-1.21.1-0.1.2.jar`（已内嵌 `core` 与 Windows 独立提交进程 `chiffon-helper.jar`）
 - **服主本机 / 服务端使用的工具**：
   - `chiffon-updater-tools.jar`（**严禁**放进玩家整合包）
   - `chiffon-server.jar`（精简独立握手与运维服务端 JAR，零 `:cli`/MC 依赖，适合生产容器/VPS 独立部署）
@@ -63,7 +63,7 @@ java -jar chiffon-updater-tools.jar keygen \
 | `background` | 否 | 单张 `background.png` | 客户端加载屏两级背景配置：`primary`（可选 MCEF 软桥接，`type: "mcef"`、`mode: "local_html" \| "remote_url"`、`entry` / `remote_url`、`muted` 默认 `true`、`fps_limit` 默认 `30`）与 `fallback`（多图幻灯片 `type: "slideshow"`、`images`、`interval_seconds`、`fade_ms`，单图 ≤4 MB、≤4096px）。未装 MCEF / 超时 >2 秒 / 玩家开启省电模式 / 条款未同意时自动无感退回幻灯片；省略时向下兼容单张 `config/chiffon-updater/background.png` |
 | `branding` | 否 | 纯文字包名 | 客户端加载屏左上角品牌素材：`icon`（`24×24` / `28×28` 图标）或 `logo`（最大高度 `24`、最大宽度不超过左区 `80%`），路径相对于 `config/chiffon-updater/`；缺失或损坏自动回退纯文字包名 |
 
-> 可选自定义背景图：未配置 `background` 时，只需在整合包中放置 `config/chiffon-updater/background.png`（≤8 MB、≤4096×4096）即可自动生效。若整合包配合可选 MCEF 模组使用，**严禁**将 `mods/mcef-libraries/` 打入整合包（默认构建规则已自动排除 `mods/mcef-libraries/**` 与 `mods/mcef-cache/**`）。
+> 可选自定义背景图：未配置 `background` 时，只需在整合包中放置 `config/chiffon-updater/background.png`（≤8 MB、≤4096×4096）即可自动生效。若整合包配合可选 MCEF 模组使用，**严禁**直接将 `mods/mcef-libraries/` 打入普通整合包文件（默认构建规则已自动排除 `mods/mcef-libraries/**`、`mods/mcef-cache/**` 与 `config/mcef/mcef.properties`）；请改用下方第 3.1.1 节的签名 `mcef_runtime` 托管机制，由更新器按平台校验下载、写入 `skip-download=true` 并与 `optional_groups` 联动安全启停。
 
 ---
 
@@ -100,7 +100,8 @@ java -jar chiffon-updater-tools.jar build \
 - `--body-zh-file <md>` / `--body-en-file <md>`：从 UTF-8 Markdown 文件读取公告正文（支持纯文本 Markdown 子集，图片外链将被客户端安全忽略）
 - `--optional-groups <file.json>`：声明可选内容组 JSON 数组，每项字段：`id`、`label`、`path_prefixes`、`requires`、`conflicts`，以及可选 `apply_mode`（`restart` | `reload_resources` | `immediate`；省略时自动推断：`resourcepacks/`、`shaderpacks/` 走 `reload_resources` 免重启重载，`mods/`、`config/` 等强制 `restart`）
 - `--agreement <file.json>`：声明可选的下载前「使用政策与隐私条款」确认页配置 JSON（字段：`version`、双语 `title`、`content_file` 指向 UTF-8 Markdown 文件、可选 `external_links` 数组且仅允许 `https://` 链接）。构建时会自动计算 `agreement.sha256` 并将条款文件输出到 `agreements/`，写入受 Key A 原始字节签名保护的 `release.json`；未传该参数时客户端完全跳过条款确认页
-- `--ffmpeg <file.json>`：声明跨平台 FFmpeg 清单（`win32-x64` / `darwin-arm64` / `darwin-x64` / `linux-x64` 等，包含 `version`、`url`、`archive_sha256`、`binary_path_in_archive`、`binary_sha256`）
+- `--ffmpeg <file.json>`：声明跨平台 FFmpeg 清单（`win32-x64` / `win32-arm64` / `darwin-arm64` / `darwin-x64` / `linux-x64` 等，包含 `version`、`url`、`archive_sha256`、`binary_path_in_archive`、`binary_sha256`）
+- `--mcef-runtime <file.json>`：声明跨平台 MCEF 原生运行时清单（也可直接写在 `.chiffon-build.json` 的 `mcef_runtime` 块中，支持 `.zip` 与 `.tar.gz`，强制 HTTPS、`allowed_hosts`、`mods/mcef-libraries/` 路径边界及 `required_files` 逐文件 SHA-256 校验）
 - `--max-file-bytes <bytes>`：收紧单文件流式下载字节上限
 - `--assumed-instance-root <dir>`：用于预检 Windows 下实例绝对路径长度（≤220 字符）
 
@@ -214,6 +215,53 @@ java -jar chiffon-updater-tools.jar verify \
   "server_mods_dir": "server-mods"
 }
 ```
+
+#### 3.1.1 原生托管 MCEF 运行时（`mcef_runtime` 与 `optional_groups` 联动）
+
+推荐将 `mods/mcef-*.jar`（或对应的 `.pw.toml`）与 `mcef_runtime` 绑定至**同一个默认关闭的可选组**（如 `web_background`），让不需要网页背景的玩家零 234 MB 负担；启用该组时由 Chiffon 通过自有 CDN 校验下载并自动在 `config/mcef/mcef.properties` 写入 `skip-download=true`（避免每次启动联网 `cinemamod.com`），关闭该组时通过退出交权安全清理托管原生库并复位 `skip-download=false`（绝不误删非托管文件）。同时，客户端内置极早期 `McefStartupPreflight` 自愈：若杀毒软件隔离了 `d3dcompiler_47.dll` 等核心文件，会在 `CefInitMixin` 抢跑前自动清理残损缓存与 `.sha256` 标记并复位 `skip-download=false`，彻底打破启动死循环崩溃。
+
+`.chiffon-build.json` 示例片段（请确保 `url` 与 `fallback_mirror` 的域名已加入 `config/chiffon-updater.json` 的 `allowed_hosts`）：
+
+```json
+{
+  "use_defaults": true,
+  "optional_groups": [
+    {
+      "id": "web_background",
+      "name": { "zh_cn": "网页动态背景（MCEF）", "en_us": "Web Background (MCEF)" },
+      "description": {
+        "zh_cn": "启用后将下载 MCEF 模组与约 234 MB 原生浏览器运行时（需重启生效）",
+        "en_us": "Downloads MCEF mod and ~234 MB native Chromium runtime (restart required)"
+      },
+      "default_enabled": false,
+      "apply_mode": "restart",
+      "paths": ["mods/mcef-*.pw.toml", "mods/mcef-*.jar"]
+    }
+  ],
+  "mcef_runtime": {
+    "win32-x64": {
+      "version": "2.1.6",
+      "url": "https://cdn.example.com/mcef/windows_amd64-2.1.6.tar.gz",
+      "archive_sha256": "<64位小写十六进制 SHA-256>",
+      "archive_bytes": 94371840,
+      "uncompressed_bytes": 245760000,
+      "target_dir": "mods/mcef-libraries/windows_amd64",
+      "checksum_file": "mods/mcef-libraries/windows_amd64.tar.gz.sha256",
+      "required_files": {
+        "d3dcompiler_47.dll": "<64位 SHA-256>",
+        "libcef.dll": "<64位 SHA-256>",
+        "chrome_elf.dll": "<64位 SHA-256>",
+        "jcef.dll": "<64位 SHA-256>"
+      },
+      "group": "web_background",
+      "fallback_mirror": "https://cdn.example.com/mcef-mirror",
+      "manage_mcef_properties": true
+    }
+  }
+}
+```
+
+> `verify` 命令会自动校验 `mcef_runtime` 契约与归档哈希（离线或仅检契约时可加 `--skip-mcef`）。
 
 ### 3.2 服务端自动同步（`sync-server`）
 

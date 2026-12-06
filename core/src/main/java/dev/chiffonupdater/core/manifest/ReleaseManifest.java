@@ -29,9 +29,47 @@ public record ReleaseManifest(
         Optional<ServerIndexReference> serverIndex,
         Optional<AgreementManifest> agreement,
         Optional<EnvironmentSpec> environment,
-        Optional<String> packId
+        Optional<String> packId,
+        Map<String, McefRuntimeArtifact> mcefRuntime
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
+
+    public ReleaseManifest(
+            int schemaVersion,
+            String version,
+            String channel,
+            OffsetDateTime published,
+            String publishedRaw,
+            String keyId,
+            PackReference pack,
+            Optional<AnnouncementContent> announcement,
+            Map<String, FfmpegArtifact> ffmpeg,
+            OptionalLong maxFileBytes,
+            List<OptionalGroupSpec> optionalGroups,
+            Optional<ServerIndexReference> serverIndex,
+            Optional<AgreementManifest> agreement,
+            Optional<EnvironmentSpec> environment,
+            Optional<String> packId
+    ) {
+        this(
+                schemaVersion,
+                version,
+                channel,
+                published,
+                publishedRaw,
+                keyId,
+                pack,
+                announcement,
+                ffmpeg,
+                maxFileBytes,
+                optionalGroups,
+                serverIndex,
+                agreement,
+                environment,
+                packId,
+                Map.of()
+        );
+    }
 
     public ReleaseManifest(
             int schemaVersion,
@@ -179,5 +217,6 @@ public record ReleaseManifest(
         agreement = Objects.requireNonNullElse(agreement, Optional.empty());
         environment = Objects.requireNonNullElse(environment, Optional.empty());
         packId = Objects.requireNonNullElse(packId, Optional.empty());
+        mcefRuntime = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNullElse(mcefRuntime, Map.of())));
     }
 }

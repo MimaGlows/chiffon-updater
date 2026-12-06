@@ -7,6 +7,7 @@ import dev.chiffonupdater.core.crypto.TrustedKeyRing;
 import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -117,6 +118,7 @@ public final class UpstreamReleasePoller {
     private final Clock clock;
     private final SsrfGuard.DnsResolver dnsResolver;
     private final Consumer<String> warnSink;
+    private final int maxReleaseBytes;
     private final HttpClient httpClient;
 
     private final ReentrantLock syncLock = new ReentrantLock();
@@ -140,12 +142,24 @@ public final class UpstreamReleasePoller {
             SsrfGuard.DnsResolver dnsResolver,
             Consumer<String> warnSink
     ) {
+        this(config, releaseApplier, clock, dnsResolver, warnSink, MAX_RELEASE_BYTES);
+    }
+
+    public UpstreamReleasePoller(
+            UpstreamConfig config,
+            ReleaseApplier releaseApplier,
+            Clock clock,
+            SsrfGuard.DnsResolver dnsResolver,
+            Consumer<String> warnSink,
+            int maxReleaseBytes
+    ) {
         this.config = Objects.requireNonNull(config, "config");
         this.keyARing = config.keyARing();
         this.releaseApplier = Objects.requireNonNull(releaseApplier, "releaseApplier");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.dnsResolver = dnsResolver != null ? dnsResolver : SsrfGuard.SYSTEM_DNS;
         this.warnSink = warnSink != null ? warnSink : LOG::warning;
+        this.maxReleaseBytes = Math.max(MAX_RELEASE_BYTES, maxReleaseBytes);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(REQUEST_TIMEOUT)
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -275,7 +289,7 @@ public final class UpstreamReleasePoller {
                     config.releaseUrl(),
                     lastReleaseEtag,
                     lastReleaseModified,
-                    MAX_RELEASE_BYTES,
+                    maxReleaseBytes,
                     "release.json"
             );
             if (relRes.statusCode() == 304) {
@@ -441,7 +455,12 @@ public final class UpstreamReleasePoller {
                     if (hop == MAX_REDIRECTS) {
                         throw new IOException("Too many redirects (>" + MAX_REDIRECTS + ") fetching upstream " + label);
                     }
-                    currentUri = currentUri.resolve(loc.trim());
+                    try {
+                        currentUri = PackUrlEncoder.resolveRedirectLocation(currentUri, loc);
+                    } catch (IllegalArgumentException iae) {
+                        throw new IOException("Upstream redirect HTTP " + status + " has invalid Location for "
+                                + label + ": " + iae.getMessage(), iae);
+                    }
                     continue;
                 }
                 break;

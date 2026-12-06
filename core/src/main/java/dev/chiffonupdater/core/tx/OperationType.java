@@ -8,5 +8,7 @@ public enum OperationType {
     UPDATE,
     DELETE,
     EXTRACT_ZIP,
-    INSTALL_FFMPEG
+    INSTALL_FFMPEG,
+    INSTALL_MCEF_RUNTIME,
+    REMOVE_MCEF_RUNTIME
 }

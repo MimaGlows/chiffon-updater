@@ -1,6 +1,7 @@
 package dev.chiffonupdater.core.security;
 
 import dev.chiffonupdater.core.crypto.HashUtil;
+import dev.chiffonupdater.core.mcef.McefPlatformSpec;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -461,6 +462,86 @@ public final class PathSafetyPolicy {
         }
 
         return resolveAndVerifyInsideRoot(instanceRoot, normalizedRelative);
+    }
+
+    /**
+     * Validates a relative path intended to live strictly inside {@code mods/mcef-libraries/}.
+     * Executable extensions are permitted here ONLY because callers must pair this with
+     * {@link McefRuntimeAllowance} when resolving disk targets.
+     */
+    public String validateMcefLibraryPath(String rawPath) {
+        String normalized = normalizeAndValidateSegments(rawPath, true);
+        if (!McefPlatformSpec.isUnderMcefLibraries(normalized)) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.DISALLOWED_DIRECTORY,
+                    rawPath,
+                    "MCEF runtime path must reside inside '" + McefPlatformSpec.MCEF_LIBRARIES_PREFIX
+                            + "': " + normalized
+            );
+        }
+        return normalized;
+    }
+
+    /**
+     * Validates a relative subpath beneath an MCEF runtime {@code target_dir} (for {@code required_files}
+     * keys and archive entry paths). Rejects absolute paths, backslashes, traversal, control chars,
+     * illegal Windows characters, and reserved device names.
+     */
+    public String validateMcefRelativeSubpath(String rawSubpath) {
+        return normalizeAndValidateSegments(rawSubpath, true);
+    }
+
+    /**
+     * Resolves an MCEF runtime directory ({@code mods/mcef-libraries/<platformDir>}) inside
+     * {@code instanceRoot}, enforcing containment, length limits, and symlink/junction protection.
+     */
+    public Path resolveMcefRuntimeDirectory(Path instanceRoot, String rawTargetDir) {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        String normalizedDir = validateMcefLibraryPath(rawTargetDir);
+        return resolveAndVerifyInsideRoot(instanceRoot, normalizedDir);
+    }
+
+    /**
+     * Resolves an MCEF runtime native library or checksum file inside {@code instanceRoot}.
+     * Permits executable extensions (.dll/.exe/.so/.dylib/etc.) ONLY when {@code allowance} is
+     * non-null and the normalized path lies strictly inside {@code allowance.normalizedTargetDir() + "/"}
+     * or matches {@code allowance.normalizedChecksumFile()}.
+     */
+    public Path resolveMcefRuntimeFile(Path instanceRoot, String rawPath, McefRuntimeAllowance allowance) {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        String normalizedRelative = validateMcefLibraryPath(rawPath);
+        if (allowance == null) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.EXECUTABLE_NOT_ALLOWED,
+                    rawPath,
+                    "MCEF runtime file requires a signed McefRuntimeAllowance: " + normalizedRelative
+            );
+        }
+        String allowedDir = validateMcefLibraryPath(allowance.normalizedTargetDir());
+        String allowedDirPrefix = allowedDir.toLowerCase(Locale.ROOT) + "/";
+        String lowerRel = normalizedRelative.toLowerCase(Locale.ROOT);
+        boolean insideTargetDir = lowerRel.startsWith(allowedDirPrefix)
+                && lowerRel.length() > allowedDirPrefix.length();
+        boolean matchesChecksum = allowance.normalizedChecksumFile().isPresent()
+                && validateMcefLibraryPath(allowance.normalizedChecksumFile().get()).equalsIgnoreCase(normalizedRelative);
+        if (!insideTargetDir && !matchesChecksum) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.EXECUTABLE_NOT_ALLOWED,
+                    rawPath,
+                    "MCEF runtime path '" + normalizedRelative + "' is outside allowed target '" + allowedDir + "'"
+            );
+        }
+        return resolveAndVerifyInsideRoot(instanceRoot, normalizedRelative);
+    }
+
+    /**
+     * Resolves {@code config/mcef/mcef.properties} inside {@code instanceRoot} with full
+     * containment and segment-by-segment symlink/junction verification.
+     */
+    public Path resolveMcefPropertiesFile(Path instanceRoot) {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        String normalized = normalizeAndValidateSegments(McefPlatformSpec.MCEF_PROPERTIES_PATH, false);
+        return resolveAndVerifyInsideRoot(instanceRoot, normalized);
     }
 
     private String normalizeAndValidateSegments(String rawPath, boolean allowFfmpegExecutable) {

@@ -3,6 +3,7 @@ package dev.chiffonupdater.core.bootstrap;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.Ed25519Verifier;
+import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.security.HostPolicy;
 
 import java.io.ByteArrayOutputStream;
@@ -347,7 +348,7 @@ public final class ChiffonUriResolver {
                 }
                 URI nextUri;
                 try {
-                    nextUri = currentUri.resolve(location.trim());
+                    nextUri = PackUrlEncoder.resolveRedirectLocation(currentUri, location);
                 } catch (IllegalArgumentException e) {
                     throw new BootstrapException(
                             BootstrapErrorCode.REDIRECT_BLOCKED,

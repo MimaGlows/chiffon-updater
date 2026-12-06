@@ -6,10 +6,12 @@ import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.progress.ProgressTracker;
 import dev.chiffonupdater.core.progress.SyncPhase;
 import dev.chiffonupdater.core.security.FfmpegBinaryAllowance;
+import dev.chiffonupdater.core.security.McefRuntimeAllowance;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 import dev.chiffonupdater.core.state.InstalledFfmpegRecord;
+import dev.chiffonupdater.core.state.InstalledMcefRuntimeRecord;
 import dev.chiffonupdater.core.state.LocalState;
 import dev.chiffonupdater.core.state.ManagedFileRecord;
 import dev.chiffonupdater.core.state.SameVersionLoopRecord;
@@ -156,6 +158,100 @@ public final class TransactionCommitter {
 
     private CommitFailure verifySingleOpStagingOrAlreadyCommitted(Path normalizedRoot, JournalOperation op) {
         try {
+            if (op.type() == JournalOperation.Type.DELETE_MCEF_RUNTIME) {
+                Path manifestPath = resolveStagingChild(normalizedRoot, op.manifestRelativePath());
+                if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)) {
+                    return CommitErrorClassifier.stagingMissing(
+                            op.targetRelativePath(),
+                            "MCEF uninstall manifest missing at " + manifestPath
+                    );
+                }
+                try {
+                    McefRuntimeCommitManifest.loadAndVerify(manifestPath, op.expectedHash());
+                } catch (IOException e) {
+                    return CommitErrorClassifier.stagingCorrupted(op.targetRelativePath(), op.expectedHash(), e.getMessage());
+                }
+                return null;
+            }
+
+            if (op.type() == JournalOperation.Type.REPLACE_MCEF_DIR) {
+                Path targetDir = pathPolicy.resolveMcefRuntimeDirectory(normalizedRoot, op.targetRelativePath());
+                Path stagedDir = resolveStagingChild(normalizedRoot, op.stagedRelativePath());
+                Path manifestPath = resolveStagingChild(normalizedRoot, op.manifestRelativePath());
+                if (!Files.isRegularFile(manifestPath, LinkOption.NOFOLLOW_LINKS)) {
+                    return CommitErrorClassifier.stagingMissing(
+                            op.targetRelativePath(),
+                            "MCEF runtime commit manifest missing at " + manifestPath
+                    );
+                }
+                McefRuntimeCommitManifest manifest;
+                try {
+                    manifest = McefRuntimeCommitManifest.loadAndVerify(manifestPath, op.expectedHash());
+                } catch (IOException e) {
+                    return CommitErrorClassifier.stagingCorrupted(op.targetRelativePath(), op.expectedHash(), e.getMessage());
+                }
+                if (Files.isDirectory(stagedDir, LinkOption.NOFOLLOW_LINKS)) {
+                    for (McefRuntimeCommitManifest.FileEntry entry : manifest.entries()) {
+                        Path stagedFile = pathPolicy.resolveInsideTrustedDir(stagedDir, entry.relativeSubpath());
+                        if (!Files.isRegularFile(stagedFile, LinkOption.NOFOLLOW_LINKS)) {
+                            return CommitErrorClassifier.stagingMissing(
+                                    entry.targetRelativePath(),
+                                    "Staged MCEF runtime file missing at " + stagedFile
+                            );
+                        }
+                        String actual = HashUtil.sha256Hex(stagedFile);
+                        if (!HashUtil.constantTimeEqualsHex(entry.sha256(), actual)) {
+                            return CommitErrorClassifier.stagingCorrupted(
+                                    entry.targetRelativePath(),
+                                    entry.sha256(),
+                                    actual
+                            );
+                        }
+                    }
+                    if (manifest.stagedChecksumPath() != null && manifest.checksumFileSha256() != null) {
+                        Path stagedCs = resolveStagingChild(normalizedRoot, manifest.stagedChecksumPath());
+                        if (!Files.isRegularFile(stagedCs, LinkOption.NOFOLLOW_LINKS)) {
+                            return CommitErrorClassifier.stagingMissing(
+                                    manifest.checksumFile(),
+                                    "Staged MCEF checksum file missing at " + stagedCs
+                            );
+                        }
+                        String actualCs = HashUtil.sha256Hex(stagedCs);
+                        if (!HashUtil.constantTimeEqualsHex(manifest.checksumFileSha256(), actualCs)) {
+                            return CommitErrorClassifier.stagingCorrupted(
+                                    manifest.checksumFile(),
+                                    manifest.checksumFileSha256(),
+                                    actualCs
+                            );
+                        }
+                    }
+                    return null;
+                }
+                if (Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+                    for (McefRuntimeCommitManifest.FileEntry entry : manifest.entries()) {
+                        Path targetFile = pathPolicy.resolveInsideTrustedDir(targetDir, entry.relativeSubpath());
+                        if (!Files.isRegularFile(targetFile, LinkOption.NOFOLLOW_LINKS)) {
+                            return CommitErrorClassifier.stagingMissing(
+                                    entry.targetRelativePath(),
+                                    "Staged MCEF directory missing at " + stagedDir + " and target file missing at " + targetFile
+                            );
+                        }
+                        String actual = HashUtil.sha256Hex(targetFile);
+                        if (!HashUtil.constantTimeEqualsHex(entry.sha256(), actual)) {
+                            return CommitErrorClassifier.stagingMissing(
+                                    entry.targetRelativePath(),
+                                    "Staged MCEF directory missing at " + stagedDir + " and target hash does not match"
+                            );
+                        }
+                    }
+                    return null;
+                }
+                return CommitErrorClassifier.stagingMissing(
+                        op.targetRelativePath(),
+                        "Staged MCEF runtime directory missing at " + stagedDir
+                );
+            }
+
             if (op.type() == JournalOperation.Type.REPLACE_DIR) {
                 Path targetDir = pathPolicy.resolveManagedDirectory(normalizedRoot, op.targetRelativePath());
                 Path stagedDir = resolveStagingChild(normalizedRoot, op.stagedRelativePath());
@@ -226,6 +322,8 @@ public final class TransactionCommitter {
             if (op.type() == JournalOperation.Type.REPLACE_EXECUTABLE) {
                 FfmpegBinaryAllowance allowance = new FfmpegBinaryAllowance(op.targetRelativePath(), op.expectedHash());
                 target = pathPolicy.resolveFfmpegBinary(normalizedRoot, op.targetRelativePath(), allowance, op.expectedHash());
+            } else if (op.type() == JournalOperation.Type.UPDATE_MCEF_PROPERTIES) {
+                target = pathPolicy.resolveMcefPropertiesFile(normalizedRoot);
             } else {
                 target = pathPolicy.resolveManagedFile(normalizedRoot, op.targetRelativePath());
             }
@@ -287,6 +385,7 @@ public final class TransactionCommitter {
 
         Map<String, ManagedFileRecord> newManagedFiles = new LinkedHashMap<>(activeJournal.retainedManagedFiles());
         Optional<InstalledFfmpegRecord> newFfmpeg = activeJournal.retainedFfmpeg();
+        Optional<InstalledMcefRuntimeRecord> newMcefRuntime = activeJournal.retainedMcefRuntime();
 
         int committedCount = 0;
         List<BackupMove> executedBackupMoves = new ArrayList<>();
@@ -394,6 +493,32 @@ public final class TransactionCommitter {
                             commitDelete(normalizedRoot, rollbackDir, op, executedOps, log, i, total);
                             newManagedFiles.remove(op.targetRelativePath());
                         }
+                        case REPLACE_MCEF_DIR -> {
+                            InstalledMcefRuntimeRecord mcefRec = commitReplaceMcefDir(
+                                    normalizedRoot,
+                                    rollbackDir,
+                                    platform,
+                                    op,
+                                    executedOps,
+                                    log,
+                                    i,
+                                    total
+                            );
+                            newMcefRuntime = Optional.of(mcefRec);
+                        }
+                        case DELETE_MCEF_RUNTIME -> {
+                            commitDeleteMcefRuntime(normalizedRoot, rollbackDir, op, executedOps, log, i, total);
+                            newMcefRuntime = Optional.empty();
+                        }
+                        case UPDATE_MCEF_PROPERTIES -> commitUpdateMcefProperties(
+                                normalizedRoot,
+                                rollbackDir,
+                                op,
+                                executedOps,
+                                log,
+                                i,
+                                total
+                        );
                     }
 
                     committedCount++;
@@ -444,7 +569,8 @@ public final class TransactionCommitter {
                         Optional.empty(), // Clear restart_attempts on successful commit
                         nextSameVersionLoop,
                         nextSourceId,
-                        preservedAgreement
+                        preservedAgreement,
+                        newMcefRuntime
                 );
                 StateStore.save(normalizedRoot, updatedState);
             } catch (Throwable error) {
@@ -703,6 +829,254 @@ public final class TransactionCommitter {
         }
     }
 
+    private InstalledMcefRuntimeRecord commitReplaceMcefDir(
+            Path instanceRoot,
+            Path rollbackDir,
+            RuntimePlatform platform,
+            JournalOperation op,
+            List<ExecutedOp> executedOps,
+            CommitLogWriter log,
+            int idx,
+            int total
+    ) throws IOException {
+        Path targetDir = pathPolicy.resolveMcefRuntimeDirectory(instanceRoot, op.targetRelativePath());
+        Path stagedDir = resolveStagingChild(instanceRoot, op.stagedRelativePath());
+        Path manifestPath = resolveStagingChild(instanceRoot, op.manifestRelativePath());
+        McefRuntimeCommitManifest manifest = McefRuntimeCommitManifest.loadAndVerify(manifestPath, op.expectedHash());
+
+        McefRuntimeAllowance allowance = new McefRuntimeAllowance(
+                manifest.targetDir(),
+                Optional.ofNullable(manifest.checksumFile()),
+                manifest.archiveSha256(),
+                manifest.requiredFiles()
+        );
+
+        Path checksumTarget = manifest.checksumFile() != null
+                ? pathPolicy.resolveMcefRuntimeFile(instanceRoot, manifest.checksumFile(), allowance)
+                : null;
+        Path stagedChecksum = manifest.stagedChecksumPath() != null
+                ? resolveStagingChild(instanceRoot, manifest.stagedChecksumPath())
+                : null;
+
+        if (Files.isDirectory(stagedDir, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+                ensureDirectoryFilesUnlockedOnWindows(targetDir);
+            }
+            if (checksumTarget != null && Files.exists(checksumTarget, LinkOption.NOFOLLOW_LINKS)) {
+                ensureUnlockedOnWindows(checksumTarget);
+            }
+
+            Path rollbackDirBackup = pathPolicy.resolveInsideTrustedDir(rollbackDir, "mcef-dir-" + idx);
+            boolean existedBefore = Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS);
+            ExecutedOp record;
+            if (existedBefore) {
+                AtomicFileOps.moveDirectoryAtomicallyWithFallback(targetDir, rollbackDirBackup);
+                record = new ExecutedOp(idx, op, targetDir, stagedDir, rollbackDirBackup, true, false, false);
+                executedOps.add(record);
+            } else if (Files.exists(rollbackDirBackup, LinkOption.NOFOLLOW_LINKS)) {
+                record = new ExecutedOp(idx, op, targetDir, stagedDir, rollbackDirBackup, true, false, false);
+                executedOps.add(record);
+            } else {
+                record = new ExecutedOp(idx, op, targetDir, stagedDir, null, false, false, false);
+            }
+
+            AtomicFileOps.moveDirectoryAtomicallyWithFallback(stagedDir, targetDir);
+            record.stagedMovedToTarget = true;
+            if (!record.existedBefore) {
+                executedOps.add(record);
+            }
+
+            if (platform.isPosix()) {
+                for (McefRuntimeCommitManifest.FileEntry entry : manifest.entries()) {
+                    if (entry.posixExecutable()) {
+                        Path liveFile = pathPolicy.resolveInsideTrustedDir(targetDir, entry.relativeSubpath());
+                        if (Files.isRegularFile(liveFile, LinkOption.NOFOLLOW_LINKS)) {
+                            AtomicFileOps.setPosixExecutable755(liveFile);
+                        }
+                    }
+                }
+            }
+
+            // Write checksum_file LAST, strictly after all runtime files are committed in place
+            if (checksumTarget != null && stagedChecksum != null && Files.isRegularFile(stagedChecksum, LinkOption.NOFOLLOW_LINKS)) {
+                if (manifest.checksumFileSha256() != null) {
+                    String actualCs = HashUtil.sha256Hex(stagedChecksum);
+                    if (!HashUtil.constantTimeEqualsHex(manifest.checksumFileSha256(), actualCs)) {
+                        throw new CommitAbortException(CommitErrorClassifier.stagingCorrupted(
+                                manifest.checksumFile(),
+                                manifest.checksumFileSha256(),
+                                actualCs
+                        ));
+                    }
+                }
+                record.secondaryTarget = checksumTarget;
+                record.secondaryStaged = stagedChecksum;
+                Path rollbackCsBackup = pathPolicy.resolveInsideTrustedDir(rollbackDir, "mcef-cs-" + idx);
+                if (Files.exists(checksumTarget, LinkOption.NOFOLLOW_LINKS)) {
+                    AtomicFileOps.moveAtomicallyVerifiedWithFallback(checksumTarget, rollbackCsBackup);
+                    record.secondaryRollbackBackup = rollbackCsBackup;
+                    record.secondaryExistedBefore = true;
+                }
+                AtomicFileOps.moveAtomicallyWithFallback(stagedChecksum, checksumTarget);
+                record.secondaryMovedToTarget = true;
+            }
+            log.logOperation(idx, total, op, "COMMITTED_MCEF_DIR", "version=" + manifest.version()
+                    + " files=" + manifest.entries().size());
+        } else if (Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+            if (checksumTarget != null && stagedChecksum != null && Files.isRegularFile(stagedChecksum, LinkOption.NOFOLLOW_LINKS)) {
+                AtomicFileOps.moveAtomicallyWithFallback(stagedChecksum, checksumTarget);
+            }
+            log.logOperation(idx, total, op, "ALREADY_COMMITTED_MCEF_DIR", "version=" + manifest.version());
+        } else {
+            throw new CommitAbortException(CommitErrorClassifier.stagingMissing(
+                    op.targetRelativePath(),
+                    "Staged MCEF runtime directory missing at " + stagedDir
+            ));
+        }
+
+        return manifest.toInstalledRecord();
+    }
+
+    private void commitDeleteMcefRuntime(
+            Path instanceRoot,
+            Path rollbackDir,
+            JournalOperation op,
+            List<ExecutedOp> executedOps,
+            CommitLogWriter log,
+            int idx,
+            int total
+    ) throws IOException {
+        Path manifestPath = resolveStagingChild(instanceRoot, op.manifestRelativePath());
+        McefRuntimeCommitManifest manifest = McefRuntimeCommitManifest.loadAndVerify(manifestPath, op.expectedHash());
+        Path targetDir = pathPolicy.resolveMcefRuntimeDirectory(instanceRoot, manifest.targetDir());
+        McefRuntimeAllowance allowance = manifest.requiredFiles().isEmpty()
+                ? null
+                : new McefRuntimeAllowance(
+                manifest.targetDir(),
+                Optional.ofNullable(manifest.checksumFile()),
+                manifest.archiveSha256(),
+                manifest.requiredFiles()
+        );
+
+        Path rollbackDeleteRoot = pathPolicy.resolveInsideTrustedDir(rollbackDir, "mcef-del-" + idx);
+        ExecutedOp record = new ExecutedOp(idx, op, targetDir, null, rollbackDeleteRoot, true, false, false);
+        List<MovedBackupPair> movedPairs = new ArrayList<>();
+        record.deletedFilePairs = movedPairs;
+        executedOps.add(record);
+
+        List<String> filesToDelete = new ArrayList<>(manifest.managedFilesToDelete());
+        if (manifest.checksumFile() != null && !filesToDelete.contains(manifest.checksumFile())) {
+            filesToDelete.add(manifest.checksumFile());
+        }
+
+        int fileSeq = 0;
+        for (String relPath : filesToDelete) {
+            Path liveFile = allowance != null
+                    ? pathPolicy.resolveMcefRuntimeFile(instanceRoot, relPath, allowance)
+                    : pathPolicy.resolveInsideTrustedDir(instanceRoot, pathPolicy.validateMcefLibraryPath(relPath));
+            if (!Files.exists(liveFile, LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isRegularFile(liveFile, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            ensureUnlockedOnWindows(liveFile);
+            Path backupFile = pathPolicy.resolveInsideTrustedDir(rollbackDeleteRoot, "f-" + (fileSeq++));
+            AtomicFileOps.moveAtomicallyVerifiedWithFallback(liveFile, backupFile);
+            movedPairs.add(new MovedBackupPair(liveFile, backupFile));
+        }
+
+        // Remove empty subdirectories inside targetDir and targetDir itself ONLY if completely empty
+        // (never deletes non-Chiffon user files!).
+        pruneEmptyDirectoriesUnder(targetDir);
+        log.logOperation(idx, total, op, "DELETED_MCEF_RUNTIME", "deleted=" + movedPairs.size());
+    }
+
+    private void commitUpdateMcefProperties(
+            Path instanceRoot,
+            Path rollbackDir,
+            JournalOperation op,
+            List<ExecutedOp> executedOps,
+            CommitLogWriter log,
+            int idx,
+            int total
+    ) throws IOException {
+        Path target = pathPolicy.resolveMcefPropertiesFile(instanceRoot);
+        Path staged = resolveStagingChild(instanceRoot, op.stagedRelativePath());
+
+        if (Files.exists(staged, LinkOption.NOFOLLOW_LINKS)) {
+            verifyStagedHash(staged, op);
+            Path rollbackBackup = pathPolicy.resolveInsideTrustedDir(rollbackDir, Integer.toString(idx));
+            boolean existedBefore = Files.exists(target, LinkOption.NOFOLLOW_LINKS);
+            ExecutedOp record;
+            if (existedBefore) {
+                ensureUnlockedOnWindows(target);
+                AtomicFileOps.moveAtomicallyVerifiedWithFallback(target, rollbackBackup);
+                record = new ExecutedOp(idx, op, target, staged, rollbackBackup, true, false, false);
+                executedOps.add(record);
+            } else if (Files.exists(rollbackBackup, LinkOption.NOFOLLOW_LINKS)) {
+                record = new ExecutedOp(idx, op, target, staged, rollbackBackup, true, false, false);
+                executedOps.add(record);
+            } else {
+                record = new ExecutedOp(idx, op, target, staged, null, false, false, false);
+            }
+            AtomicFileOps.moveAtomicallyWithFallback(staged, target);
+            record.stagedMovedToTarget = true;
+            if (!record.existedBefore) {
+                executedOps.add(record);
+            }
+            log.logOperation(idx, total, op, "UPDATED_MCEF_PROPERTIES", null);
+        } else if (Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+            String actualTargetHash = HashUtil.hashHex(op.hashFormat(), target);
+            if (HashUtil.constantTimeEqualsHex(op.expectedHash(), actualTargetHash)) {
+                log.logOperation(idx, total, op, "ALREADY_UPDATED_MCEF_PROPERTIES", null);
+            } else {
+                throw new CommitAbortException(CommitErrorClassifier.stagingMissing(
+                        op.targetRelativePath(),
+                        "Staged mcef.properties missing at " + staged + " and target hash does not match"
+                ));
+            }
+        } else {
+            throw new CommitAbortException(CommitErrorClassifier.stagingMissing(
+                    op.targetRelativePath(),
+                    "Staged mcef.properties missing at " + staged
+            ));
+        }
+    }
+
+    private void ensureDirectoryFilesUnlockedOnWindows(Path dir) throws IOException {
+        if (!IS_WINDOWS_HOST || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        List<Path> files = new ArrayList<>();
+        Files.walkFileTree(dir, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                if (!Files.isSymbolicLink(file) && attrs.isRegularFile()) {
+                    files.add(file);
+                }
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        for (Path file : files) {
+            ensureUnlockedOnWindows(file);
+        }
+    }
+
+    private static void pruneEmptyDirectoriesUnder(Path dir) {
+        if (dir == null || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (var stream = Files.walk(dir)) {
+            List<Path> dirs = stream
+                    .filter(p -> Files.isDirectory(p, LinkOption.NOFOLLOW_LINKS))
+                    .sorted(java.util.Comparator.reverseOrder())
+                    .toList();
+            for (Path d : dirs) {
+                deleteDirectoryIfEmptyQuietly(d);
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
     private int preserveUntrackedOrModifiedFilesFromBackup(
             Path rollbackBackupDir,
             Path liveTargetDir,
@@ -816,14 +1190,25 @@ public final class TransactionCommitter {
         if (previousState == null || !Objects.equals(targetVersion, previousState.installedVersion())) {
             return Optional.empty();
         }
-        List<String> replacedPaths = new ArrayList<>();
+        java.util.LinkedHashSet<String> uniqueReplaced = new java.util.LinkedHashSet<>();
         for (JournalOperation op : ops) {
-            if (op.type() != JournalOperation.Type.DELETE && replacedPaths.size() < SameVersionLoopRecord.MAX_RECORDED_PATHS) {
-                replacedPaths.add(op.targetRelativePath());
+            if (op.type() != JournalOperation.Type.DELETE
+                    && op.type() != JournalOperation.Type.DELETE_MCEF_RUNTIME
+                    && op.targetRelativePath() != null
+                    && !op.targetRelativePath().isBlank()) {
+                uniqueReplaced.add(op.targetRelativePath());
             }
         }
-        if (replacedPaths.isEmpty()) {
+        if (uniqueReplaced.isEmpty()) {
             return Optional.empty();
+        }
+        int totalOffendingCount = uniqueReplaced.size();
+        List<String> replacedPaths = new ArrayList<>(Math.min(totalOffendingCount, SameVersionLoopRecord.MAX_RECORDED_PATHS));
+        for (String path : uniqueReplaced) {
+            if (replacedPaths.size() >= SameVersionLoopRecord.MAX_RECORDED_PATHS) {
+                break;
+            }
+            replacedPaths.add(path);
         }
         Optional<SameVersionLoopRecord> prevOpt = previousState.sameVersionLoop();
         if (prevOpt.isPresent()
@@ -835,10 +1220,18 @@ public final class TransactionCommitter {
                     prev.cycles() + 1,
                     prev.firstAt(),
                     now,
-                    replacedPaths
+                    replacedPaths,
+                    totalOffendingCount
             ));
         }
-        return Optional.of(new SameVersionLoopRecord(targetVersion, 1, now, now, replacedPaths));
+        return Optional.of(new SameVersionLoopRecord(
+                targetVersion,
+                1,
+                now,
+                now,
+                replacedPaths,
+                totalOffendingCount
+        ));
     }
 
     private void rollbackExecutedOps(
@@ -850,7 +1243,42 @@ public final class TransactionCommitter {
             for (int r = executedOps.size() - 1; r >= 0; r--) {
                 ExecutedOp exec = executedOps.get(r);
                 try {
-                    if (exec.op.type() == JournalOperation.Type.REPLACE_DIR) {
+                    if (exec.op.type() == JournalOperation.Type.DELETE_MCEF_RUNTIME) {
+                        if (exec.deletedFilePairs != null) {
+                            for (int p = exec.deletedFilePairs.size() - 1; p >= 0; p--) {
+                                MovedBackupPair pair = exec.deletedFilePairs.get(p);
+                                if (Files.exists(pair.backupFile(), LinkOption.NOFOLLOW_LINKS)) {
+                                    AtomicFileOps.moveAtomicallyVerifiedWithFallback(pair.backupFile(), pair.liveFile());
+                                }
+                            }
+                        }
+                        log.logEvent("OP_ROLLBACK", "opIndex=" + exec.opIndex
+                                + " type=" + exec.op.type()
+                                + " target=" + exec.op.targetRelativePath()
+                                + " status=RESTORED");
+                        continue;
+                    }
+
+                    if (exec.op.type() == JournalOperation.Type.REPLACE_DIR
+                            || exec.op.type() == JournalOperation.Type.REPLACE_MCEF_DIR) {
+                        if (exec.secondaryMovedToTarget && exec.secondaryTarget != null
+                                && Files.exists(exec.secondaryTarget, LinkOption.NOFOLLOW_LINKS)) {
+                            boolean csRestoredToStage = false;
+                            if (exec.secondaryStaged != null && !Files.exists(exec.secondaryStaged, LinkOption.NOFOLLOW_LINKS)) {
+                                try {
+                                    AtomicFileOps.moveAtomicallyWithFallback(exec.secondaryTarget, exec.secondaryStaged);
+                                    csRestoredToStage = true;
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                            if (!csRestoredToStage) {
+                                Files.deleteIfExists(exec.secondaryTarget);
+                            }
+                        }
+                        if (exec.secondaryExistedBefore && exec.secondaryRollbackBackup != null
+                                && Files.exists(exec.secondaryRollbackBackup, LinkOption.NOFOLLOW_LINKS)) {
+                            AtomicFileOps.moveAtomicallyVerifiedWithFallback(exec.secondaryRollbackBackup, exec.secondaryTarget);
+                        }
                         if (exec.stagedMovedToTarget && Files.exists(exec.target, LinkOption.NOFOLLOW_LINKS)) {
                             boolean restoredToStaging = false;
                             if (!exec.userFilesMerged && exec.staged != null && !Files.exists(exec.staged, LinkOption.NOFOLLOW_LINKS)) {
@@ -1044,6 +1472,9 @@ public final class TransactionCommitter {
         return resolved;
     }
 
+    private record MovedBackupPair(Path liveFile, Path backupFile) {
+    }
+
     private static final class ExecutedOp {
         final int opIndex;
         final JournalOperation op;
@@ -1054,6 +1485,12 @@ public final class TransactionCommitter {
         boolean stagedMovedToTarget;
         boolean userFilesMerged;
         final boolean restorePosixExecutable;
+        Path secondaryTarget;
+        Path secondaryStaged;
+        Path secondaryRollbackBackup;
+        boolean secondaryExistedBefore;
+        boolean secondaryMovedToTarget;
+        List<MovedBackupPair> deletedFilePairs;
 
         ExecutedOp(
                 int opIndex,

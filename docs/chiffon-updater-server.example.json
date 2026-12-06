@@ -20,6 +20,7 @@
   "global_rate_limit_per_minute": 120,
   "auth_max_failed_attempts": 5,
   "auth_lockout_seconds": 60,
+  "max_publish_body_bytes": 1048576,
   "bootstrap_file_path": "",
   "cdn_signer": {
     "type": "none"

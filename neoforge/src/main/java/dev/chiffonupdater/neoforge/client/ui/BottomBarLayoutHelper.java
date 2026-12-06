@@ -1,16 +1,19 @@
 package dev.chiffonupdater.neoforge.client.ui;
 
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.ToIntFunction;
 
 /**
- * Pure-Java layout calculator for the bottom-left brand version label ({@code Chiffon Updater Ver.<version>})
- * and bottom-right verified key fingerprint, guaranteeing at least {@link #MIN_GAP_PX} logical pixels
- * between left and right texts even on narrow {@code 427x240} viewports.
+ * Pure-Java layout calculator for the bottom bar below the progress bar:
+ * bottom-left dynamic brand version ({@code Chiffon Updater Ver <version>}) and
+ * bottom-right fixed copyright notice ({@code © 2026 MimaGlows}), guaranteeing at least
+ * {@link #MIN_GAP_PX} logical pixels between left and right texts even on narrow {@code 427x240} viewports.
  */
 public final class BottomBarLayoutHelper {
     public static final int MIN_GAP_PX = 12;
     public static final int SHORT_FINGERPRINT_LEN = 8;
+    public static final String COPYRIGHT_TEXT = "\u00A9 2026 MimaGlows";
 
     public record BottomBarTexts(String leftText, String rightText) {
     }
@@ -20,17 +23,62 @@ public final class BottomBarLayoutHelper {
 
     public static String formatBrandVersion(String modVersion) {
         String ver = (modVersion == null || modVersion.isBlank()) ? "dev" : modVersion.trim();
-        return "Chiffon Updater Ver." + ver;
+        return "Chiffon Updater Ver " + ver;
     }
 
     /**
-     * Resolves non-overlapping left/right bottom-bar texts:
+     * Resolves the standard v0.1.1 bottom bar: {@code Chiffon Updater Ver <version>} on the left
+     * and {@value #COPYRIGHT_TEXT} on the right, with narrow-screen anti-overlap protection.
+     */
+    public static BottomBarTexts resolveWithCopyright(
+            String modVersion,
+            int barWidth,
+            ToIntFunction<String> widthMeasurer,
+            BiFunction<String, Integer, String> trimWithEllipsis
+    ) {
+        return resolveFixedRight(modVersion, COPYRIGHT_TEXT, barWidth, widthMeasurer, trimWithEllipsis);
+    }
+
+    /**
+     * Resolves non-overlapping left brand version and fixed right text:
      * <ol>
-     *   <li>Keep full left brand version + full right fingerprint if {@code leftW + 12 + rightFullW <= barWidth}</li>
-     *   <li>Otherwise shorten the right fingerprint to its first 8 hex characters first to preserve the full
-     *       {@code Chiffon Updater Ver.<version>} label</li>
-     *   <li>If still too tight, trim the left label with ellipsis so left and right NEVER overlap</li>
+     *   <li>Keep full left + full right if {@code leftW + 12 + rightW <= barWidth}</li>
+     *   <li>Otherwise trim left with ellipsis to {@code barWidth - rightW - 12} so right remains intact</li>
+     *   <li>If {@code barWidth} is narrower than {@code rightW}, drop left and trim right as last resort</li>
      * </ol>
+     */
+    public static BottomBarTexts resolveFixedRight(
+            String modVersion,
+            String rightText,
+            int barWidth,
+            ToIntFunction<String> widthMeasurer,
+            BiFunction<String, Integer, String> trimWithEllipsis
+    ) {
+        String fullLeft = formatBrandVersion(modVersion);
+        if (rightText == null || rightText.isBlank()) {
+            String left = widthMeasurer.applyAsInt(fullLeft) <= barWidth
+                    ? fullLeft
+                    : trimWithEllipsis.apply(fullLeft, Math.max(0, barWidth));
+            return new BottomBarTexts(left, "");
+        }
+
+        int leftW = widthMeasurer.applyAsInt(fullLeft);
+        int rightW = widthMeasurer.applyAsInt(rightText);
+        if (leftW + MIN_GAP_PX + rightW <= barWidth) {
+            return new BottomBarTexts(fullLeft, rightText);
+        }
+
+        if (rightW > barWidth) {
+            return new BottomBarTexts("", trimWithEllipsis.apply(rightText, Math.max(0, barWidth)));
+        }
+
+        int maxLeftW = Math.max(0, barWidth - rightW - MIN_GAP_PX);
+        String trimmedLeft = maxLeftW > 0 ? trimWithEllipsis.apply(fullLeft, maxLeftW) : "";
+        return new BottomBarTexts(trimmedLeft, rightText);
+    }
+
+    /**
+     * Legacy overload preserved for callers formatting a dynamic fingerprint on the right.
      */
     public static BottomBarTexts resolve(
             String modVersion,
@@ -38,7 +86,7 @@ public final class BottomBarLayoutHelper {
             Function<String, String> rightTextFormatter,
             int barWidth,
             ToIntFunction<String> widthMeasurer,
-            java.util.function.BiFunction<String, Integer, String> trimWithEllipsis
+            BiFunction<String, Integer, String> trimWithEllipsis
     ) {
         String fullLeft = formatBrandVersion(modVersion);
         if (verifiedFingerprint == null || verifiedFingerprint.isBlank()) {

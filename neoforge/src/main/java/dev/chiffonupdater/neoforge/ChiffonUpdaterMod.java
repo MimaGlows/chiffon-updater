@@ -3,6 +3,7 @@ package dev.chiffonupdater.neoforge;
 import dev.chiffonupdater.core.ChiffonCore;
 import dev.chiffonupdater.neoforge.client.ClientBootstrap;
 import dev.chiffonupdater.neoforge.client.runtime.EarlyCommitLockGuard;
+import dev.chiffonupdater.neoforge.client.runtime.McefStartupPreflight;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
@@ -22,6 +23,8 @@ public final class ChiffonUpdaterMod {
     public ChiffonUpdaterMod(IEventBus modEventBus, ModContainer modContainer) {
         // P1-4: Detect active helper commit lock at earliest mod construction time before FMLClientSetup/TitleScreen
         EarlyCommitLockGuard.guardClientStartup(FMLPaths.GAMEDIR.get());
+        // Idempotent fallback: McefStartupPreflight normally runs much earlier inside ChiffonMixinConfigPlugin.onLoad()
+        McefStartupPreflight.ensureExecuted(FMLPaths.GAMEDIR.get());
         ClientBootstrap.init(modContainer);
     }
 }

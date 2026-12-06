@@ -5,6 +5,7 @@ package dev.chiffonupdater.core.ffmpeg;
  */
 public enum RuntimePlatform {
     WIN32_X64("win32-x64", "ffmpeg/bin/ffmpeg.exe", false),
+    WIN32_ARM64("win32-arm64", "ffmpeg/bin/ffmpeg.exe", false),
     DARWIN_X64("darwin-x64", "ffmpeg/bin/ffmpeg", true),
     DARWIN_ARM64("darwin-arm64", "ffmpeg/bin/ffmpeg", true),
     LINUX_X64("linux-x64", "ffmpeg/bin/ffmpeg", true),
@@ -44,7 +45,7 @@ public enum RuntimePlatform {
         }
         throw new IllegalArgumentException(
                 "Unsupported platform key '" + key
-                        + "' (expected one of: win32-x64, darwin-x64, darwin-arm64, linux-x64, linux-arm64)"
+                        + "' (expected one of: win32-x64, win32-arm64, darwin-x64, darwin-arm64, linux-x64, linux-arm64)"
         );
     }
 }

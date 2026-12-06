@@ -80,6 +80,7 @@ public final class HandshakeServer implements AutoCloseable {
     public static final String ROUTE_WELL_KNOWN_BOOTSTRAP = "/.well-known/chiffon.json";
     public static final String ROUTE_WELL_KNOWN_BOOTSTRAP_SIG = "/.well-known/chiffon.json.sig";
     public static final String ROUTE_PUBLISH = "/api/publish";
+    public static final String ROUTE_RELEASE = "/api/release";
     public static final String ROUTE_NOTICE = "/api/notice";
     public static final String ROUTE_AUTH_CONFIG = "/api/auth-config";
 
@@ -256,7 +257,8 @@ public final class HandshakeServer implements AutoCloseable {
                         if (bootstrapOut != null) {
                             bootstrapOut.println("[WARN] " + msg);
                         }
-                    }
+                    },
+                    Math.max(UpstreamReleasePoller.MAX_RELEASE_BYTES, config.maxPublishBodyBytes())
             );
             this.upstreamPoller = poller;
             poller.start();
@@ -625,7 +627,14 @@ public final class HandshakeServer implements AutoCloseable {
             if (config.upstream() == null) {
                 throw new IllegalStateException("Upstream polling is not configured in server config");
             }
-            poller = new UpstreamReleasePoller(config.upstream(), this::applyUpstreamVerifiedRelease, clock, null, null);
+            poller = new UpstreamReleasePoller(
+                    config.upstream(),
+                    this::applyUpstreamVerifiedRelease,
+                    clock,
+                    null,
+                    null,
+                    Math.max(UpstreamReleasePoller.MAX_RELEASE_BYTES, config.maxPublishBodyBytes())
+            );
             this.upstreamPoller = poller;
         }
         return poller.triggerManualRefresh();
@@ -943,7 +952,7 @@ public final class HandshakeServer implements AutoCloseable {
                     }
                     handleGetStaticBootstrap(exchange, true);
                 }
-                case ROUTE_PUBLISH -> {
+                case ROUTE_PUBLISH, ROUTE_RELEASE -> {
                     if (!"POST".equalsIgnoreCase(method)) {
                         sendMethodNotAllowed(exchange, "POST");
                         return;
@@ -967,7 +976,7 @@ public final class HandshakeServer implements AutoCloseable {
                 default -> sendErrorJson(exchange, 404, "not_found", "Route not found", Map.of());
             }
         } catch (ServerApiException apiEx) {
-            sendErrorJson(exchange, apiEx.httpStatus, apiEx.errorCode, apiEx.getMessage(), Map.of());
+            sendErrorJson(exchange, apiEx.httpStatus, apiEx.errorCode, apiEx.getMessage(), apiEx.extras);
         } catch (Exception e) {
             String safeMsg = SensitiveDataRedactor.redactText(
                     e.getMessage() != null ? e.getMessage() : "Internal server error",
@@ -1377,7 +1386,7 @@ public final class HandshakeServer implements AutoCloseable {
 
     private void handlePostPublish(HttpExchange exchange) throws IOException {
         verifyAdminTokenOrThrow(exchange);
-        byte[] rawBody = readBoundedBody(exchange);
+        byte[] rawBody = readBoundedBody(exchange, config.maxPublishBodyBytes());
         String sigHeader = exchange.getRequestHeaders().getFirst(HEADER_SIGNATURE);
         if (sigHeader == null || sigHeader.isBlank()) {
             throw new ServerApiException(403, "missing_signature", "Missing " + HEADER_SIGNATURE + " header");
@@ -1582,13 +1591,21 @@ public final class HandshakeServer implements AutoCloseable {
     }
 
     private byte[] readBoundedBody(HttpExchange exchange) throws IOException {
+        return readBoundedBody(exchange, MAX_REQUEST_BODY_BYTES);
+    }
+
+    private byte[] readBoundedBody(HttpExchange exchange, int maxBytes) throws IOException {
         String contentLengthHeader = exchange.getRequestHeaders().getFirst("Content-Length");
         if (contentLengthHeader != null && !contentLengthHeader.isBlank()) {
             try {
                 long declared = Long.parseLong(contentLengthHeader.trim());
-                if (declared > MAX_REQUEST_BODY_BYTES) {
+                if (declared > maxBytes) {
+                    Map<String, JsonValue> extras = new LinkedHashMap<>();
+                    extras.put("max_bytes", JsonValue.JsonNumber.of(maxBytes));
+                    extras.put("actual_bytes", JsonValue.JsonNumber.of(declared));
                     throw new ServerApiException(413, "payload_too_large",
-                            "Request body exceeds 64 KB limit (" + MAX_REQUEST_BODY_BYTES + " bytes)");
+                            "Request body (" + declared + " bytes) exceeds limit (" + maxBytes + " bytes)",
+                            extras);
                 }
             } catch (NumberFormatException ignored) {
             }
@@ -1600,9 +1617,12 @@ public final class HandshakeServer implements AutoCloseable {
             int read;
             while ((read = in.read(buf)) != -1) {
                 total += read;
-                if (total > MAX_REQUEST_BODY_BYTES) {
+                if (total > maxBytes) {
+                    Map<String, JsonValue> extras = new LinkedHashMap<>();
+                    extras.put("max_bytes", JsonValue.JsonNumber.of(maxBytes));
                     throw new ServerApiException(413, "payload_too_large",
-                            "Request body exceeds 64 KB limit (" + MAX_REQUEST_BODY_BYTES + " bytes)");
+                            "Request body exceeds limit (" + maxBytes + " bytes)",
+                            extras);
                 }
                 out.write(buf, 0, read);
             }
@@ -1721,11 +1741,17 @@ public final class HandshakeServer implements AutoCloseable {
     private static final class ServerApiException extends RuntimeException {
         final int httpStatus;
         final String errorCode;
+        final Map<String, JsonValue> extras;
 
         ServerApiException(int httpStatus, String errorCode, String message) {
+            this(httpStatus, errorCode, message, Map.of());
+        }
+
+        ServerApiException(int httpStatus, String errorCode, String message, Map<String, JsonValue> extras) {
             super(message);
             this.httpStatus = httpStatus;
             this.errorCode = errorCode;
+            this.extras = extras != null ? Map.copyOf(extras) : Map.of();
         }
     }
 }

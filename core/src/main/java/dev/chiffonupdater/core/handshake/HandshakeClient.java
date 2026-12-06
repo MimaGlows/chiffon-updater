@@ -5,6 +5,7 @@ import dev.chiffonupdater.core.config.VerifyConfig;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.manifest.VerifiedRelease;
+import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
@@ -249,7 +250,16 @@ public final class HandshakeClient {
                                 "Too many redirects (>" + MAX_REDIRECTS + ") fetching handshake"
                         );
                     }
-                    URI next = currentUri.resolve(location.trim());
+                    URI next;
+                    try {
+                        next = PackUrlEncoder.resolveRedirectLocation(currentUri, location);
+                    } catch (IllegalArgumentException e) {
+                        throw new HandshakeVerificationException(
+                                HandshakeVerificationException.ErrorCode.HTTP_ERROR,
+                                "Malformed handshake redirect Location: " + e.getMessage(),
+                                e
+                        );
+                    }
                     URI validatedNext = validateHandshakeUri(next, "Handshake redirect target rejected: ");
                     String nextHost = normalizeHost(validatedNext.getHost());
                     boolean sameOriginalHost = initialHost != null && initialHost.equals(nextHost);

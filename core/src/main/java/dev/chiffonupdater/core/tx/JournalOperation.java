@@ -22,7 +22,10 @@ public record JournalOperation(
         REPLACE,
         REPLACE_EXECUTABLE,
         REPLACE_DIR,
-        DELETE
+        DELETE,
+        REPLACE_MCEF_DIR,
+        DELETE_MCEF_RUNTIME,
+        UPDATE_MCEF_PROPERTIES
     }
 
     public JournalOperation(
@@ -42,14 +45,17 @@ public record JournalOperation(
         Objects.requireNonNull(targetRelativePath, "targetRelativePath");
         Objects.requireNonNull(hashFormat, "hashFormat");
         expectedHash = HashUtil.normalizeHex(hashFormat, expectedHash);
-        if (type != Type.DELETE && (stagedRelativePath == null || stagedRelativePath.isBlank())) {
+        if (type != Type.DELETE
+                && type != Type.DELETE_MCEF_RUNTIME
+                && (stagedRelativePath == null || stagedRelativePath.isBlank())) {
             throw new IllegalArgumentException("Required string field 'staged_path' is missing or blank for " + type);
         }
         if (type == Type.REPLACE_EXECUTABLE && (ffmpegVersion == null || ffmpegVersion.isBlank())) {
             throw new IllegalArgumentException("Required string field 'ffmpeg_version' is missing or blank for REPLACE_EXECUTABLE");
         }
-        if (type == Type.REPLACE_DIR && (manifestRelativePath == null || manifestRelativePath.isBlank())) {
-            throw new IllegalArgumentException("Required string field 'manifest_path' is missing or blank for REPLACE_DIR");
+        if ((type == Type.REPLACE_DIR || type == Type.REPLACE_MCEF_DIR || type == Type.DELETE_MCEF_RUNTIME)
+                && (manifestRelativePath == null || manifestRelativePath.isBlank())) {
+            throw new IllegalArgumentException("Required string field 'manifest_path' is missing or blank for " + type);
         }
         if (sizeBytes < 0) {
             throw new IllegalArgumentException("'size_bytes' must not be negative");
