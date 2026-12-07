@@ -697,6 +697,17 @@ public final class UpdaterConfigLoader {
             List<FieldViolation> violations
     ) {
         try {
+            // P1-03: Respect boundSignedOrigin before applying loopback-only HTTP shortcut so CLI
+            // verify --config / sync-server --config can load signed-HTTP LAN/FRP configs cleanly.
+            if (boundSignedOrigin != null && isLoopbackHttpCandidate(rawUrl)) {
+                URI candidate = HostPolicy.validateUrlStructure(rawUrl);
+                if (boundSignedOrigin.matchesHttpUri(candidate)) {
+                    if (requireAllowedHost && hostPolicy != null) {
+                        return hostPolicy.validateAllowedUrl(rawUrl, boundSignedOrigin);
+                    }
+                    return HostPolicy.validateHttpOrHttpsUrl(rawUrl, boundSignedOrigin);
+                }
+            }
             if (allowLoopbackHttp && isLoopbackHttpCandidate(rawUrl)) {
                 URI uri = validateLoopbackHttpUrl(rawUrl);
                 if (requireAllowedHost && hostPolicy != null) {

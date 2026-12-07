@@ -538,7 +538,7 @@ public final class WorkspacePublisher implements AutoCloseable {
                 }
                 if (dense.packAsArchive()) {
                     Path tmpZip = jobStagingDir.resolve(".dense-" + dense.dirName() + ".zip");
-                    packDirectoryToDeterministicZip(srcDir, tmpZip, dense.extractDir(), pathPolicy);
+                    long actualUncompressedBytes = packDirectoryToDeterministicZip(srcDir, tmpZip, dense.extractDir(), pathPolicy);
                     String sha256 = HashUtil.sha256Hex(tmpZip);
                     long size = Files.size(tmpZip);
                     String contentRel = PackArtifactPaths.contentAddressedPath(dense.archiveRelPath(), sha256);
@@ -551,7 +551,10 @@ public final class WorkspacePublisher implements AutoCloseable {
                     serverEntries.add(new PackwizTomlWriter.IndexEntryData(
                             contentRel, dense.archiveRelPath(), sha256, false, false, true, dense.extractDir(), size, null
                     ));
-                    maxObservedBytes = Math.max(maxObservedBytes, size);
+                    // The client's ZIP extraction cap is derived from release.max_file_bytes, so the
+                    // dense directory's exact *uncompressed* byte total must be covered as well as the archive size.
+                    long requiredCap = Math.max(size, Math.max(actualUncompressedBytes, dense.totalBytes()));
+                    maxObservedBytes = Math.max(maxObservedBytes, requiredCap);
                 } else {
                     List<Path> individualFiles = collectFilesSorted(srcDir);
                     for (Path f : individualFiles) {
@@ -1124,7 +1127,7 @@ public final class WorkspacePublisher implements AutoCloseable {
         return Math.max(maxObserved, size);
     }
 
-    private static void packDirectoryToDeterministicZip(
+    private static long packDirectoryToDeterministicZip(
             Path sourceDir,
             Path outputZip,
             String extractDir,
@@ -1133,6 +1136,7 @@ public final class WorkspacePublisher implements AutoCloseable {
         List<Path> files = collectFilesSorted(sourceDir);
         Files.createDirectories(outputZip.getParent());
         byte[] buf = new byte[16 * 1024];
+        long totalUncompressed = 0L;
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(outputZip))) {
             for (Path file : files) {
                 String entryRel = toForwardSlashRelative(sourceDir, file);
@@ -1147,11 +1151,13 @@ public final class WorkspacePublisher implements AutoCloseable {
                     int n;
                     while ((n = in.read(buf)) != -1) {
                         zos.write(buf, 0, n);
+                        totalUncompressed += n;
                     }
                 }
                 zos.closeEntry();
             }
         }
+        return totalUncompressed;
     }
 
     private static JsonValue.JsonArray buildOptionalGroupsJson(

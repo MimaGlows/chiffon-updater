@@ -281,9 +281,10 @@ public final class StaticPackHttpHandler {
             }
         }
         String lowerRaw = rawRelativePath.toLowerCase(Locale.ROOT);
+        // Traversal is defined per path segment, not by any ".." substring: real packs may legally
+        // contain filenames such as "litematica_Spleef..json". Encoded dots are decoded below and
+        // rejected only when the whole decoded segment is "." or "..".
         if (lowerRaw.contains("//")
-                || lowerRaw.contains("..")
-                || lowerRaw.contains("%2e")
                 || lowerRaw.contains("%2f")
                 || lowerRaw.contains("%5c")
                 || lowerRaw.contains("%00")) {

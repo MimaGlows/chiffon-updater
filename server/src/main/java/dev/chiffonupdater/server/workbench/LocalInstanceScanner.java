@@ -261,10 +261,10 @@ public final class LocalInstanceScanner {
 
         List<String> skippedSymlinks = new ArrayList<>();
 
-        // 2. Scan mods/, resourcepacks/, shaderpacks/
+        // 2. Scan mods/, resourcepacks/, shaderpacks/ (archives only; skip Iris *.zip.txt sidecar files - P2-02)
         List<RawFileInfo> rawMods = scanFlatDir(instanceDir, "mods", ".jar", skippedSymlinks);
-        List<RawFileInfo> rawResourcePacks = scanFlatDir(instanceDir, "resourcepacks", null, skippedSymlinks);
-        List<RawFileInfo> rawShaderPacks = scanFlatDir(instanceDir, "shaderpacks", null, skippedSymlinks);
+        List<RawFileInfo> rawResourcePacks = scanFlatDir(instanceDir, "resourcepacks", ".zip", skippedSymlinks);
+        List<RawFileInfo> rawShaderPacks = scanFlatDir(instanceDir, "shaderpacks", ".zip", skippedSymlinks);
 
         // 3. Optional batch Modrinth SHA-512 lookup across mods + resourcepacks + shaderpacks
         Map<String, ModrinthModels.HashMatch> modrinthMatches = Map.of();
@@ -323,7 +323,7 @@ public final class LocalInstanceScanner {
                         mrMatch.version().projectId(),
                         mrMatch.version().id(),
                         slug,
-                        mrMatch.matchedFile().url()
+                        canonicalizeMatchedUrl(mrMatch.matchedFile().url())
                 );
             }
 
@@ -760,7 +760,14 @@ public final class LocalInstanceScanner {
         return files;
     }
 
-    private static List<ScannedPackAsset> toScannedAssets(
+    private String canonicalizeMatchedUrl(String rawUrl) {
+        if (rawUrl == null || modrinthClient == null) {
+            return rawUrl;
+        }
+        return modrinthClient.config().canonicalizeDownloadUrl(rawUrl);
+    }
+
+    private List<ScannedPackAsset> toScannedAssets(
             WorkspaceModels.ExtraItemCategory category,
             List<RawFileInfo> files,
             Map<String, ModrinthModels.HashMatch> mrMatches
@@ -775,7 +782,7 @@ public final class LocalInstanceScanner {
                         match.version().projectId(),
                         match.version().id(),
                         slug,
-                        match.matchedFile().url()
+                        canonicalizeMatchedUrl(match.matchedFile().url())
                 );
             }
             out.add(new ScannedPackAsset(category, f.relativePath(), f.filename(), f.sizeBytes(), f.sha256(), f.sha512(), ref));

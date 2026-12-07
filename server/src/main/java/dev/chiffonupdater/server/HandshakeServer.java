@@ -329,7 +329,7 @@ public final class HandshakeServer implements AutoCloseable {
         if (bootstrapOut != null) {
             InetSocketAddress addr = server.getAddress();
             bootstrapOut.println("[Chiffon HandshakeServer] Listening on http://"
-                    + addr.getHostString() + ":" + addr.getPort()
+                    + formatBindHostForUrl(addr) + ":" + addr.getPort()
                     + " (mode=" + config.mode().jsonValue()
                     + ", cdn_signer=" + cdnSigner.type() + ")");
             if (config.isStandalone()) {
@@ -349,7 +349,7 @@ public final class HandshakeServer implements AutoCloseable {
             if (adminServer != null) {
                 InetSocketAddress adminAddr = adminServer.getAddress();
                 bootstrapOut.println("[Chiffon Admin WebUI] Listening on http://"
-                        + adminAddr.getHostString() + ":" + adminAddr.getPort()
+                        + formatBindHostForUrl(adminAddr) + ":" + adminAddr.getPort()
                         + (config.isStandalone()
                         ? " (standalone loopback-only isolation)"
                         : " (trust_proxy_headers=" + config.trustProxyHeaders() + ")"));
@@ -364,6 +364,20 @@ public final class HandshakeServer implements AutoCloseable {
                         + "s) — ensure all players have upgraded to a client supporting 'previous_release'.");
             }
         }
+    }
+
+    private static String formatBindHostForUrl(InetSocketAddress addr) {
+        if (addr == null) {
+            return "127.0.0.1";
+        }
+        String host = addr.getHostString();
+        if (host == null || host.isBlank() || "0:0:0:0:0:0:0:0".equals(host) || "::".equals(host)) {
+            return "0.0.0.0";
+        }
+        if (host.contains(":") && !host.startsWith("[")) {
+            return "[" + host + "]";
+        }
+        return host;
     }
 
     /**

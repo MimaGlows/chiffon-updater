@@ -469,10 +469,20 @@ public final class WorkbenchApiHandler {
             boolean nextOffline = hasAllowOffline ? allowOfflineVal : cur.allowOfflineFallback();
             String nextMirror = rawMirror == null ? cur.modrinthMirrorHost() : (rawMirror.isBlank() ? null : rawMirror.trim());
             boolean nextRewrite = hasRewriteDl ? rewriteDlVal : cur.modrinthRewriteDownloads();
+            String prevMirror = cur.modrinthMirrorHost();
+            // P1-01: When mirror host changes/clears or download rewrite is disabled, canonicalize any
+            // previously persisted mirror URLs back to cdn.modrinth.com so republishing reflects the toggle.
+            List<WorkspaceModels.WorkspaceMod> nextMods = ws.mods();
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = ws.extraItems();
+            if (prevMirror != null && !prevMirror.isBlank()
+                    && (!nextRewrite || !prevMirror.equalsIgnoreCase(nextMirror != null ? nextMirror : ""))) {
+                nextMods = canonicalizeModList(ws.mods(), prevMirror);
+                nextExtras = canonicalizeExtraList(ws.extraItems(), prevMirror);
+            }
             return new WorkspaceModels.WorkspaceState(
                     ws.schemaVersion(), ws.updatedAt(),
                     new WorkspaceModels.WorkspaceSetup(nextPublic, nextOffline, nextMirror, nextRewrite, cur.updaterModAssetRelPath()),
-                    ws.pack(), ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
+                    ws.pack(), nextMods, ws.configs(), ws.optionalGroups(), nextExtras,
                     ws.denseDirectories(), ws.ignores(), ws.branding()
             );
         });
@@ -833,8 +843,11 @@ public final class WorkbenchApiHandler {
         String title = proj != null ? proj.title() : chosen.name();
         ModSide side = proj != null ? proj.toModSide() : ModSide.BOTH;
 
+        String canonicalUrl = ModrinthClientConfig.canonicalizeModrinthCdnUrl(
+                file.url(), ws.setup().modrinthMirrorHost(), ModrinthClientConfig.DEFAULT_CDN_HOST
+        );
         WorkspaceModels.ModrinthRef ref = new WorkspaceModels.ModrinthRef(
-                chosen.projectId(), chosen.id(), slug, file.url()
+                chosen.projectId(), chosen.id(), slug, canonicalUrl
         );
 
         Map<String, JsonValue> resp = new LinkedHashMap<>();
@@ -1240,9 +1253,20 @@ public final class WorkbenchApiHandler {
                     }
                 }
 
-                WorkspaceModels.WorkspaceAgreement ag = bObj.get("agreement") instanceof JsonValue.JsonObject agObj
-                        ? WorkspaceModels.WorkspaceAgreement.fromJson(agObj)
-                        : curB.agreement();
+                // P2-09: Merge partial agreement fields against existing agreement instead of resetting omitted 'enabled' to false
+                WorkspaceModels.WorkspaceAgreement curAg = curB.agreement();
+                WorkspaceModels.WorkspaceAgreement ag = curAg;
+                if (bObj.get("agreement") instanceof JsonValue.JsonObject agObj) {
+                    ag = new WorkspaceModels.WorkspaceAgreement(
+                            agObj.members().containsKey("enabled") ? optBool(agObj, "enabled", curAg.enabled()) : curAg.enabled(),
+                            agObj.members().containsKey("version") ? optStr(agObj, "version", curAg.version()) : curAg.version(),
+                            agObj.members().containsKey("title") ? WorkspaceModels.readStringMap(agObj.get("title")) : curAg.title(),
+                            agObj.members().containsKey("terms_zh") ? optStr(agObj, "terms_zh", "") : curAg.termsZh(),
+                            agObj.members().containsKey("terms_en") ? optStr(agObj, "terms_en", "") : curAg.termsEn(),
+                            agObj.members().containsKey("privacy_zh") ? optStr(agObj, "privacy_zh", "") : curAg.privacyZh(),
+                            agObj.members().containsKey("privacy_en") ? optStr(agObj, "privacy_en", "") : curAg.privacyEn()
+                    );
+                }
 
                 nextB = new WorkspaceModels.WorkspaceBranding(
                         optStr(bObj, "theme_accent", curB.themeAccent()),
@@ -1443,6 +1467,60 @@ public final class WorkbenchApiHandler {
     }
 
     // ==================== Streaming & HTTP Helpers ====================
+
+    private static List<WorkspaceModels.WorkspaceMod> canonicalizeModList(
+            List<WorkspaceModels.WorkspaceMod> mods,
+            String prevMirrorHost
+    ) {
+        List<WorkspaceModels.WorkspaceMod> out = new ArrayList<>(mods.size());
+        for (WorkspaceModels.WorkspaceMod m : mods) {
+            if (m.modrinth() != null && m.modrinth().downloadUrl() != null) {
+                String canonical = ModrinthClientConfig.canonicalizeModrinthCdnUrl(
+                        m.modrinth().downloadUrl(), prevMirrorHost, ModrinthClientConfig.DEFAULT_CDN_HOST
+                );
+                if (!canonical.equals(m.modrinth().downloadUrl())) {
+                    WorkspaceModels.ModrinthRef nextRef = new WorkspaceModels.ModrinthRef(
+                            m.modrinth().projectId(), m.modrinth().versionId(), m.modrinth().slug(), canonical
+                    );
+                    out.add(new WorkspaceModels.WorkspaceMod(
+                            m.id(), m.modId(), m.displayName(), m.version(), m.filename(), m.side(),
+                            m.sourceType(), m.assetRelPath(), m.sha256(), m.sha512(), m.sizeBytes(),
+                            m.optionalGroupId(), m.serverOnlyDetected(), nextRef
+                    ));
+                    continue;
+                }
+            }
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static List<WorkspaceModels.WorkspaceExtraItem> canonicalizeExtraList(
+            List<WorkspaceModels.WorkspaceExtraItem> extras,
+            String prevMirrorHost
+    ) {
+        List<WorkspaceModels.WorkspaceExtraItem> out = new ArrayList<>(extras.size());
+        for (WorkspaceModels.WorkspaceExtraItem item : extras) {
+            if (item.modrinth() != null && item.modrinth().downloadUrl() != null) {
+                String canonical = ModrinthClientConfig.canonicalizeModrinthCdnUrl(
+                        item.modrinth().downloadUrl(), prevMirrorHost, ModrinthClientConfig.DEFAULT_CDN_HOST
+                );
+                if (!canonical.equals(item.modrinth().downloadUrl())) {
+                    WorkspaceModels.ModrinthRef nextRef = new WorkspaceModels.ModrinthRef(
+                            item.modrinth().projectId(), item.modrinth().versionId(), item.modrinth().slug(), canonical
+                    );
+                    out.add(new WorkspaceModels.WorkspaceExtraItem(
+                            item.id(), item.category(), item.targetRelPath(), item.filename(), item.sourceType(),
+                            item.assetRelPath(), item.sha256(), item.sha512(), item.sizeBytes(),
+                            item.optionalGroupId(), nextRef
+                    ));
+                    continue;
+                }
+            }
+            out.add(item);
+        }
+        return out;
+    }
 
     private ModrinthApiClient resolveModrinthClient(WorkspaceModels.WorkspaceState ws) {
         if (customModrinthClient != null) {

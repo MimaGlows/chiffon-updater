@@ -578,6 +578,13 @@ function openScanImportModal(onCommitted) {
 
       // Mods selection list (server-only dimmed and unchecked by default)
       if (modsArr.length > 0) {
+        const serverOnlyCount = modsArr.filter((m) => !!m.server_only).length;
+        if (serverOnlyCount > 0) {
+          body.appendChild(el('div', {
+            className: 'callout warn-callout',
+            text: '提示：检测到 ' + serverOnlyCount + ' 个在 Modrinth 标注为仅服务端（client_side=unsupported）的模组并已默认取消勾选。少数结构/内容模组可能仍被整合包其它客户端模组依赖；如玩家启动报缺模组，可在此勾选保留或稍后重新加入。'
+          }));
+        }
         const modBox = el('div', { className: 'list-table' });
         for (const m of modsArr) {
           const chk = el('input', {

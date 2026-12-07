@@ -140,6 +140,14 @@ public record ModrinthClientConfig(
      * Normalizes &amp; RFC-3986 percent-encodes a Modrinth CDN download URL, and optionally rewrites
      * {@code cdn.modrinth.com} to {@code mirrorHost} as a same-path reverse proxy (preserving {@code /data/...}
      * directly WITHOUT prepending {@code /modrinth}).
+     *
+     * <p>Safeguards:
+     * <ul>
+     *   <li>When {@code rewriteDownloadUrls} is {@code false}, any URL previously stored on {@code mirrorHost}
+     *       under {@code /data/...} is cleanly reverted back to canonical {@code cdnHost} (P1-01).</li>
+     *   <li>Paths containing non-ASCII bytes (e.g. Chinese filenames like {@code %E6%98%A5...}) skip mirror
+     *       rewriting and stay on canonical {@code cdnHost} to avoid reverse-proxy 302 Location mojibake (P0-02).</li>
+     * </ul>
      */
     public String rewriteDownloadUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
@@ -147,13 +155,72 @@ public record ModrinthClientConfig(
         }
         String normalized = PackUrlEncoder.normalizeRedirectLocation(rawUrl.trim());
         URI uri = URI.create(normalized);
-        if (rewriteDownloadUrls && mirrorHost != null && uri.getHost() != null
-                && uri.getHost().equalsIgnoreCase(cdnHost)) {
-            String rawPath = uri.getRawPath() != null ? uri.getRawPath() : "";
-            String rawQuery = uri.getRawQuery() != null ? ("?" + uri.getRawQuery()) : "";
+        String host = uri.getHost();
+        String rawPath = uri.getRawPath() != null ? uri.getRawPath() : "";
+        String rawQuery = uri.getRawQuery() != null ? ("?" + uri.getRawQuery()) : "";
+
+        // Revert previously persisted mirror URL back to canonical CDN when rewrite is disabled OR path has non-ASCII bytes
+        boolean hasNonAsciiPercent = containsPercentEncodedNonAscii(rawPath);
+        if (mirrorHost != null && host != null && host.equalsIgnoreCase(mirrorHost) && rawPath.startsWith("/data/")) {
+            if (!rewriteDownloadUrls || hasNonAsciiPercent) {
+                return "https://" + cdnHost + rawPath + rawQuery;
+            }
+            return normalized;
+        }
+
+        if (rewriteDownloadUrls && mirrorHost != null && host != null && host.equalsIgnoreCase(cdnHost)) {
+            if (hasNonAsciiPercent) {
+                return normalized;
+            }
             return "https://" + mirrorHost + rawPath + rawQuery;
         }
         return normalized;
+    }
+
+    /**
+     * Normalizes a Modrinth download URL to its canonical {@code cdnHost} form (reverting {@code mirrorHost/data/...}
+     * back to {@code cdnHost/data/...} when present) so workspace state stays mirror-independent (P1-01).
+     */
+    public String canonicalizeDownloadUrl(String rawUrl) {
+        return canonicalizeModrinthCdnUrl(rawUrl, mirrorHost, cdnHost);
+    }
+
+    public static String canonicalizeModrinthCdnUrl(String rawUrl, String knownMirrorHost, String canonicalCdnHost) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return rawUrl;
+        }
+        String normalized = PackUrlEncoder.normalizeRedirectLocation(rawUrl.trim());
+        URI uri = URI.create(normalized);
+        String host = uri.getHost();
+        String rawPath = uri.getRawPath() != null ? uri.getRawPath() : "";
+        String rawQuery = uri.getRawQuery() != null ? ("?" + uri.getRawQuery()) : "";
+        String targetCdn = (canonicalCdnHost == null || canonicalCdnHost.isBlank()) ? DEFAULT_CDN_HOST : canonicalCdnHost;
+        if (knownMirrorHost != null && !knownMirrorHost.isBlank()
+                && host != null && host.equalsIgnoreCase(knownMirrorHost.trim())
+                && rawPath.startsWith("/data/")) {
+            return "https://" + targetCdn + rawPath + rawQuery;
+        }
+        return normalized;
+    }
+
+    private static boolean containsPercentEncodedNonAscii(String rawPath) {
+        if (rawPath == null) {
+            return false;
+        }
+        for (int i = 0; i < rawPath.length(); i++) {
+            char c = rawPath.charAt(i);
+            if (c >= 0x80) {
+                return true;
+            }
+            if (c == '%' && i + 2 < rawPath.length()) {
+                int hi = Character.digit(rawPath.charAt(i + 1), 16);
+                int lo = Character.digit(rawPath.charAt(i + 2), 16);
+                if (hi >= 8 && lo >= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

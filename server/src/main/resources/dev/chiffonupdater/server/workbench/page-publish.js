@@ -346,6 +346,15 @@ export async function renderPublishPage(container, ctx) {
         ? el('span', { className: 'badge badge-green', text: '✓ 已配置更新器 Mod JAR' })
         : el('span', { className: 'badge badge-amber', text: '需先上传 chiffon-updater-*.jar' })
     ),
+    el('div', { className: 'callout info-callout', text: '说明：导出的 .mrpack 是轻量级「玩家引导包」（内含更新器 Mod、连接配置与首屏品牌素材，不含全部模组本体）；玩家在启动器导入后首次启动游戏，更新器会自动验签并拉取全部模组与配置。' }),
+    (!setup.updater_mod_jar_configured || !setup.current_published_version)
+      ? el('div', {
+          className: 'callout warn-callout',
+          text: '发包前检查：'
+            + (!setup.updater_mod_jar_configured ? '尚未上传 chiffon-updater-*.jar（导出的引导包将不含更新器 Mod）；' : '')
+            + (!setup.current_published_version ? '尚未完成首次发布（请先点击上方「一键发布」再发给玩家，以免首次同步 404）。' : '')
+        })
+      : null,
     el('div', { className: 'row' },
       el('button', {
         type: 'button',

@@ -678,7 +678,10 @@ public final class DownloadEngine implements AutoCloseable {
         }
 
         DownloadRuntimeControl.ActiveTransferHandle transferHandle = runtimeControl.registerTransfer();
+        boolean triedCanonicalModrinthFallback = false;
+        URI safeUri;
         try {
+            while (true) {
             for (int redirectCount = 0; redirectCount <= config.maxRedirects(); redirectCount++) {
                 if (transferHandle.wasAbortedForMirrorSwitch()) {
                     return AttemptOutcome.mirrorSwitchedOutcome();
@@ -819,7 +822,7 @@ public final class DownloadEngine implements AutoCloseable {
                 );
             }
 
-            URI safeUri = SensitiveDataRedactor.redactUrl(currentUri, activeRedactKeys);
+            safeUri = SensitiveDataRedactor.redactUrl(currentUri, activeRedactKeys);
 
             // Handle 416 Range Not Satisfiable when partial file may already be complete or stale
             if (status == 416 && resumeOffset > 0L) {
@@ -854,6 +857,22 @@ public final class DownloadEngine implements AutoCloseable {
                         ? parseRetryAfterMillis(response.headers().firstValue("Retry-After").orElse(null))
                         : 0L;
                 closeQuietly(response.body());
+                // P0-02 resilience: if a Modrinth mirror (e.g. mod.mcimirror.top/data/...) or its 302
+                // target fails with 400/404/5xx, fall back once to canonical cdn.modrinth.com (validated
+                // through urlValidator so allowed_hosts and HTTPS-only red lines remain strictly enforced).
+                if (!triedCanonicalModrinthFallback && (status == 400 || status == 404 || status >= 500)) {
+                    URI canonicalFallback = resolveCanonicalModrinthFallbackUri(initialUri);
+                    if (canonicalFallback != null) {
+                        triedCanonicalModrinthFallback = true;
+                        try {
+                            currentUri = urlValidator.validate(canonicalFallback.toASCIIString());
+                            response = null;
+                            continue;
+                        } catch (SecurityPolicyException ignored) {
+                            // Fall through to report the original HTTP error if cdn.modrinth.com is not allowlisted
+                        }
+                    }
+                }
                 return AttemptOutcome.fail(
                         DownloadFailureReason.HTTP_ERROR,
                         status,
@@ -862,6 +881,8 @@ public final class DownloadEngine implements AutoCloseable {
                         null,
                         retryAfterMs
                 );
+            }
+            break;
             }
 
             boolean appendingResume = false;
@@ -1145,6 +1166,22 @@ public final class DownloadEngine implements AutoCloseable {
 
     private static boolean isRedirect(int status) {
         return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+    }
+
+    public static URI resolveCanonicalModrinthFallbackUri(URI initialUri) {
+        if (initialUri == null || !"https".equalsIgnoreCase(initialUri.getScheme())) {
+            return null;
+        }
+        String host = initialUri.getHost();
+        if (host == null || host.equalsIgnoreCase(dev.chiffonupdater.core.modrinth.ModrinthClientConfig.DEFAULT_CDN_HOST)) {
+            return null;
+        }
+        String rawPath = initialUri.getRawPath();
+        if (rawPath == null || !rawPath.startsWith("/data/") || !rawPath.contains("/versions/")) {
+            return null;
+        }
+        String rawQuery = initialUri.getRawQuery() != null ? ("?" + initialUri.getRawQuery()) : "";
+        return URI.create("https://" + dev.chiffonupdater.core.modrinth.ModrinthClientConfig.DEFAULT_CDN_HOST + rawPath + rawQuery);
     }
 
     private static void closeQuietly(InputStream in) {

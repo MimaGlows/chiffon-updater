@@ -161,6 +161,7 @@ public final class ProductionDeployKitGenerator {
                     working_dir: %s
                     volumes:
                       - %s:%s
+                      - %s:%s
                     command:
                       - java
                       - -Xms64m
@@ -174,6 +175,7 @@ public final class ProductionDeployKitGenerator {
                 req.uid(), req.gid(),
                 req.dataDir(),
                 req.dataDir(), req.dataDir(),
+                req.packDir(), req.packDir(),
                 req.dataDir(),
                 req.dataDir()
         );
@@ -185,7 +187,8 @@ public final class ProductionDeployKitGenerator {
         sb.append("## 1. Directory Permissions (Aligned with Container UID/GID ").append(req.uid()).append(":").append(req.gid()).append(")\n\n");
         sb.append("```bash\n");
         sb.append("sudo mkdir -p ").append(req.dataDir()).append(" ").append(req.packDir()).append("\n");
-        sb.append("sudo chown -R ").append(req.uid()).append(":").append(req.gid()).append(" ").append(req.dataDir()).append("\n");
+        sb.append("sudo chown -R ").append(req.uid()).append(":").append(req.gid()).append(" ")
+                .append(req.dataDir()).append(" ").append(req.packDir()).append("\n");
         sb.append("```\n\n");
         sb.append("## 2. Security & CDN Architecture Rules\n\n");
         sb.append("- **Static domain (`").append(req.staticDomain()).append("`)**: Serves `/pack/*` via `handle_path /pack/*` with two-tier `Cache-Control` headers.");

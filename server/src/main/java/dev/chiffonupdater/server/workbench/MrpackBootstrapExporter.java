@@ -161,11 +161,19 @@ public final class MrpackBootstrapExporter {
             }
         }
 
-        String safePack = ws.pack().name().replaceAll("[^A-Za-z0-9._-]", "_");
-        if (safePack.isBlank()) {
+        // P2-04: Preserve clean ASCII portion; avoid ugly leading underscores like "______Ver5.3"
+        String safePack = ws.pack().name()
+                .replaceAll("[^A-Za-z0-9._-]+", "_")
+                .replaceAll("^[_.-]+|[_.-]+$", "");
+        if (safePack.isBlank() || !safePack.matches(".*[A-Za-z0-9].*")) {
             safePack = "chiffon-modpack";
         }
-        String safeVer = ws.pack().version().replaceAll("[^A-Za-z0-9._-]", "_");
+        String safeVer = ws.pack().version()
+                .replaceAll("[^A-Za-z0-9._-]+", "_")
+                .replaceAll("^[_.-]+|[_.-]+$", "");
+        if (safeVer.isBlank()) {
+            safeVer = "1.0.0";
+        }
         String outName = safePack + "-" + safeVer + ".mrpack";
         return new ExportedMrpack(outName, baos.toByteArray());
     }

@@ -1,6 +1,9 @@
 package dev.chiffonupdater.core.packwiz;
 
 import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 
@@ -200,6 +203,12 @@ public final class PackUrlEncoder {
     }
 
     private static void encodeRedirectComponent(String input, boolean isQueryOrFragment, StringBuilder out) {
+        // HTTP/1.1 headers are decoded by Java's HttpClient as ISO-8859-1 (each raw byte -> char in 0x00..0xFF).
+        // Some reverse-proxy mirrors (e.g. mod.mcimirror.top) emit raw unescaped UTF-8 bytes in Location headers,
+        // which arrive as ISO-8859-1 mojibake chars (e.g. 0xE6 0x98 0xA5 = "æ˜¥" for "春").
+        // When the component contains no chars > 0xFF and a contiguous run of 0x80..0xFF chars forms valid
+        // multi-byte UTF-8, percent-encode the original raw UTF-8 bytes directly instead of double-encoding.
+        boolean pureLatin1Range = isAllLatin1Range(input);
         int i = 0;
         int len = input.length();
         while (i < len) {
@@ -214,6 +223,29 @@ public final class PackUrlEncoder {
                 i++;
                 continue;
             }
+            if (pureLatin1Range && c >= 0x80) {
+                int runEnd = i;
+                while (runEnd < len && input.charAt(runEnd) >= 0x80) {
+                    runEnd++;
+                }
+                int runLen = runEnd - i;
+                if (runLen >= 2) {
+                    byte[] rawRun = new byte[runLen];
+                    for (int k = 0; k < runLen; k++) {
+                        rawRun[k] = (byte) (input.charAt(i + k) & 0xFF);
+                    }
+                    if (isStrictValidUtf8(rawRun)) {
+                        for (byte b : rawRun) {
+                            int ub = b & 0xFF;
+                            out.append('%');
+                            out.append(HEX[(ub >>> 4) & 0x0F]);
+                            out.append(HEX[ub & 0x0F]);
+                        }
+                        i = runEnd;
+                        continue;
+                    }
+                }
+            }
             int cp = input.codePointAt(i);
             int charCount = Character.charCount(cp);
             byte[] utf8 = new String(Character.toChars(cp)).getBytes(StandardCharsets.UTF_8);
@@ -224,6 +256,27 @@ public final class PackUrlEncoder {
                 out.append(HEX[ub & 0x0F]);
             }
             i += charCount;
+        }
+    }
+
+    private static boolean isAllLatin1Range(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0xFF) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isStrictValidUtf8(byte[] bytes) {
+        try {
+            StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes));
+            return true;
+        } catch (CharacterCodingException e) {
+            return false;
         }
     }
 
