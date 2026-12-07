@@ -238,6 +238,7 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
   let linkedConfigs = (data.configs || []).map((c) => Object.assign({}, c));
   const unassignedConfigs = data.unassigned_configs || [];
   let selectedGroupId = mod.optional_group_id || '';
+  let isOptionalMod = !!(mod.optional || mod.optional_group_id);
   const strategyEdits = {};
   const bindPaths = new Set();
   const unbindPaths = new Set();
@@ -249,22 +250,37 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
     const { body } = drawerHandle;
     clearEl(body);
 
-    // 1. Required / Optional group membership
-    const groupSelect = el('select', {
-      onChange: (e) => { selectedGroupId = e.target.value; }
+    // 1. Required / Optional membership
+    const membershipSelect = el('select', {
+      onChange: (e) => {
+        const val = e.target.value;
+        if (val === '__required__') {
+          isOptionalMod = false;
+          selectedGroupId = '';
+        } else if (val === '__optional__') {
+          isOptionalMod = true;
+          selectedGroupId = '';
+        } else {
+          isOptionalMod = true;
+          selectedGroupId = val;
+        }
+      }
     },
-      el('option', { value: '', text: '必装模组（所有玩家默认同步）', selected: !selectedGroupId }),
+      el('option', { value: '__required__', text: '必装模组（所有玩家默认同步）', selected: !isOptionalMod }),
+      el('option', { value: '__optional__', text: '可选模组（放入「模组」可选文件夹）', selected: isOptionalMod && !selectedGroupId }),
       groups.map((g) => el('option', {
         value: g.id,
-        text: '可选组：' + ((g.name && (g.name.zh_cn || g.name.en_us)) || g.id),
-        selected: selectedGroupId === g.id
+        text: '可选模组 · 兼容分组：' + ((g.name && (g.name.zh_cn || g.name.en_us)) || g.id),
+        selected: isOptionalMod && selectedGroupId === g.id
       }))
     );
 
     body.appendChild(el('div', { className: 'subcard stack-sm' },
-      el('strong', { text: '安装归属（必装 / 可选组）' }),
-      groupSelect,
-      el('div', { className: 'field-hint', text: '与「可选下载内容」页实时互通，可随时移入可选组或移回必装。' })
+      el('strong', { text: '安装归属（必装 / 可选模组）' }),
+      membershipSelect,
+      mod.side === 'both'
+        ? el('div', { className: 'callout warn-callout', text: '提示：该模组为双端（both）模组，仅建议将纯客户端模组设为可选；若强制移入可选，玩家未勾选时可能无法进服。' })
+        : el('div', { className: 'field-hint', text: '与「可选下载内容」页实时互通，可随时移入可选模组文件夹或移回必装。' })
     ));
 
     // 2. Linked /config/* files with tri-state strategy
@@ -387,6 +403,20 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
     ));
   }
 
+  const saveModChanges = async (forceBothSide) => {
+    await apiRequest('/api/workbench/mods/' + encodeURIComponent(modId) + '/configs', {
+      method: 'PUT',
+      json: {
+        strategies: strategyEdits,
+        bind_paths: Array.from(bindPaths),
+        unbind_paths: Array.from(unbindPaths),
+        optional: isOptionalMod,
+        optional_group_id: isOptionalMod ? (selectedGroupId || null) : null,
+        force_both_side: !!forceBothSide
+      }
+    });
+  };
+
   const saveBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
@@ -394,21 +424,23 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
     onClick: async () => {
       try {
         saveBtn.disabled = true;
-        await apiRequest('/api/workbench/mods/' + encodeURIComponent(modId) + '/configs', {
-          method: 'PUT',
-          json: {
-            strategies: strategyEdits,
-            bind_paths: Array.from(bindPaths),
-            unbind_paths: Array.from(unbindPaths),
-            optional_group_id: selectedGroupId || null
-          }
-        });
+        await saveModChanges(false);
         showToast('已保存模组配置策略并与「配置与特殊文件」页同步', 'ok');
         ctx.emit('configsChanged', { modId });
         drawerHandle.close();
         if (typeof onSaved === 'function') await onSaved();
       } catch (e) {
-        showToast(e.message, 'err');
+        if (e.status === 409 && e.code === 'both_side_confirmation_required') {
+          openBothSideConfirmModal(mod.display_name || mod.filename, async () => {
+            await saveModChanges(true);
+            showToast('已强制将双端模组移入可选模组并保存配置', 'warn');
+            ctx.emit('configsChanged', { modId });
+            drawerHandle.close();
+            if (typeof onSaved === 'function') await onSaved();
+          });
+        } else {
+          showToast(e.message, 'err');
+        }
       } finally {
         saveBtn.disabled = false;
       }
@@ -659,10 +691,45 @@ function openScanImportModal(onCommitted) {
   renderBody();
 }
 
+export function openBothSideConfirmModal(modDisplayName, onConfirm) {
+  let handle = null;
+  const confirmBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-danger',
+    text: '我已知晓风险，强制移入可选',
+    onClick: async () => {
+      try {
+        confirmBtn.disabled = true;
+        await onConfirm();
+        handle.close();
+      } catch (err) {
+        showToast(err.message || '操作失败', 'err');
+      } finally {
+        confirmBtn.disabled = false;
+      }
+    }
+  });
+  handle = openModal({
+    title: '⚠️ 双端模组设为可选风险警告',
+    sizeClass: 'modal-sm',
+    bodyNodes: [
+      el('div', {
+        className: 'callout danger-callout',
+        text: '模组「' + modDisplayName + '」被识别为双端（both）模组！将其移入可选后，该模组不会进入服务端索引，且未勾选该模组的玩家可能无法连接服务器。建议仅将纯客户端（client）模组设为可选。'
+      })
+    ],
+    footerNodes: [
+      el('button', { type: 'button', className: 'btn', text: '取消', onClick: () => handle.close() }),
+      confirmBtn
+    ]
+  });
+}
+
 /**
  * Reusable Modrinth search + version picker + install modal (shared by Page 1 & Page 2).
  */
-export function openModrinthSearchModal({ projectType, category, optionalGroupId, mcVersion, onInstalled }) {
+export function openModrinthSearchModal({ projectType, category, optionalGroupId, optional, mcVersion, onInstalled }) {
+  const isOptionalInstall = !!optional || !!optionalGroupId;
   let query = '';
   let hits = [];
   let loading = false;
@@ -711,20 +778,29 @@ export function openModrinthSearchModal({ projectType, category, optionalGroupId
         className: 'btn btn-sm btn-primary',
         text: '一键安装最新',
         onClick: async () => {
-          try {
-            installLatestBtn.disabled = true;
+          const doInstall = async (forceBoth) => {
             await apiRequest('/api/workbench/modrinth/install', {
               method: 'POST',
               json: {
                 project_id: h.project_id,
                 category,
-                optional_group_id: optionalGroupId || null
+                optional: isOptionalInstall,
+                optional_group_id: optionalGroupId || null,
+                force_both_side: !!forceBoth
               }
             });
             showToast('已从 Modrinth 添加：' + h.title, 'ok');
             if (typeof onInstalled === 'function') await onInstalled();
+          };
+          try {
+            installLatestBtn.disabled = true;
+            await doInstall(false);
           } catch (e) {
-            showToast(e.message, 'err');
+            if (e.status === 409 && e.code === 'both_side_confirmation_required') {
+              openBothSideConfirmModal(h.title, () => doInstall(true));
+            } else {
+              showToast(e.message, 'err');
+            }
           } finally {
             installLatestBtn.disabled = false;
           }
@@ -760,21 +836,30 @@ export function openModrinthSearchModal({ projectType, category, optionalGroupId
                   className: 'btn btn-sm',
                   text: '安装此版本',
                   onClick: async () => {
-                    try {
-                      vBtn.disabled = true;
+                    const doVerInstall = async (forceBoth) => {
                       await apiRequest('/api/workbench/modrinth/install', {
                         method: 'POST',
                         json: {
                           project_id: h.project_id,
                           version_id: v.id,
                           category,
-                          optional_group_id: optionalGroupId || null
+                          optional: isOptionalInstall,
+                          optional_group_id: optionalGroupId || null,
+                          force_both_side: !!forceBoth
                         }
                       });
                       showToast('已安装：' + h.title + ' (' + v.version_number + ')', 'ok');
                       if (typeof onInstalled === 'function') await onInstalled();
+                    };
+                    try {
+                      vBtn.disabled = true;
+                      await doVerInstall(false);
                     } catch (e) {
-                      showToast(e.message, 'err');
+                      if (e.status === 409 && e.code === 'both_side_confirmation_required') {
+                        openBothSideConfirmModal(h.title, () => doVerInstall(true));
+                      } else {
+                        showToast(e.message, 'err');
+                      }
                     } finally {
                       vBtn.disabled = false;
                     }

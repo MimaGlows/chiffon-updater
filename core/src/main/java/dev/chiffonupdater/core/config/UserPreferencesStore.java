@@ -167,6 +167,7 @@ public final class UserPreferencesStore {
 
         SourceOverrideConfig sourceOverride = parseSourceOverride(root.get("source_override"), warnings);
         Map<String, Boolean> optionalGroupSelections = parseOptionalGroupSelections(root.get("optional_group_selections"), warnings);
+        Map<String, Boolean> optionalItemSelections = parseOptionalGroupSelections(root.get("optional_item_selections"), warnings);
 
         return new LoadResult(
                 new UserPreferences(
@@ -177,7 +178,8 @@ public final class UserPreferencesStore {
                         sourceOverride,
                         disableWebBackground,
                         dismissSetupWizard,
-                        optionalGroupSelections
+                        optionalGroupSelections,
+                        optionalItemSelections
                 ),
                 warnings,
                 true
@@ -244,6 +246,13 @@ public final class UserPreferencesStore {
                 ogsObj.put(e.getKey(), new JsonValue.JsonBoolean(Boolean.TRUE.equals(e.getValue())));
             }
             root.put("optional_group_selections", new JsonValue.JsonObject(ogsObj));
+        }
+        if (!prefs.optionalItemSelections().isEmpty()) {
+            Map<String, JsonValue> oisObj = new LinkedHashMap<>();
+            for (Map.Entry<String, Boolean> e : prefs.optionalItemSelections().entrySet()) {
+                oisObj.put(e.getKey(), new JsonValue.JsonBoolean(Boolean.TRUE.equals(e.getValue())));
+            }
+            root.put("optional_item_selections", new JsonValue.JsonObject(oisObj));
         }
 
         SourceOverrideConfig so = prefs.sourceOverride();

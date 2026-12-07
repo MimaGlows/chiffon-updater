@@ -3,9 +3,11 @@ package dev.chiffonupdater.core.tx;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.core.config.UserPreferencesStore;
+import dev.chiffonupdater.core.crypto.HashAlgorithm;
 import dev.chiffonupdater.core.download.AtomicFileOps;
 import dev.chiffonupdater.core.download.DiskSpaceChecker;
 import dev.chiffonupdater.core.download.DownloadEngine;
+import dev.chiffonupdater.core.download.DownloadRequest;
 import dev.chiffonupdater.core.download.SafeZipExtractor;
 import dev.chiffonupdater.core.ffmpeg.FfmpegInstaller;
 import dev.chiffonupdater.core.ffmpeg.PlatformDetector;
@@ -14,12 +16,14 @@ import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.FfmpegArtifact;
 import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
 import dev.chiffonupdater.core.manifest.OptionalGroupSpec;
+import dev.chiffonupdater.core.manifest.OptionalItemSpec;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.manifest.VerifiedSignatureChain;
 import dev.chiffonupdater.core.mcef.McefRuntimeInstaller;
 import dev.chiffonupdater.core.options.OptionalGroupResolver;
 import dev.chiffonupdater.core.options.OptionalGroupSelection;
 import dev.chiffonupdater.core.options.OptionalGroupStore;
+import dev.chiffonupdater.core.options.OptionalItemResolver;
 import dev.chiffonupdater.core.packwiz.IndexToml;
 import dev.chiffonupdater.core.packwiz.IndexTomlParser;
 import dev.chiffonupdater.core.packwiz.PackFileSpec;
@@ -28,6 +32,8 @@ import dev.chiffonupdater.core.packwiz.PackwizResolver;
 import dev.chiffonupdater.core.progress.ChangeSummary;
 import dev.chiffonupdater.core.progress.ProgressTracker;
 import dev.chiffonupdater.core.progress.SyncPhase;
+import dev.chiffonupdater.core.saves.OptionalSaveInstaller;
+import dev.chiffonupdater.core.saves.SaveArchiveInspector;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.TofuKeyGuard;
 import dev.chiffonupdater.core.security.VersionGuard;
@@ -44,10 +50,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 
 /**
  * High-level synchronization orchestrator combining:
@@ -356,26 +365,63 @@ public final class SyncEngine {
                 metaFetcher
         );
 
-        // Apply optional content group selection (§4.4, §12.4, A13, Stage 11)
-        // Driven by manifest.optionalGroups(): uses config/chiffon-updater-user.json optional_group_selections
-        // with legacy .chiffon-options.json fallback, defaulting to each group's default_enabled.
+        // Apply optional content selection (§4.4, §12.4, A13, Stage 11, v0.2.1 UX-OPT-001)
+        // Prefers per-item optional_items[] when declared, with lossless migration from optional_group_selections
+        // and full backward compatibility for legacy optional_groups[]-only manifests.
         List<PackFileSpec> desiredFiles = allResolvedFiles;
         Set<String> enabledGroups = Set.of();
-        if (!manifest.optionalGroups().isEmpty()) {
+        Set<String> enabledItems = Set.of();
+        List<OptionalItemSpec> desiredSaveItems = List.of();
+        if (manifest.hasOptionalContent()) {
             UserPreferences userPrefs = UserPreferencesStore.load(instanceRoot).preferences();
             Optional<OptionalGroupSelection> legacyOptions = Files.exists(OptionalGroupStore.optionsFilePath(instanceRoot))
                     ? Optional.of(OptionalGroupStore.load(instanceRoot))
                     : Optional.empty();
-            enabledGroups = OptionalGroupResolver.resolveEnabledGroupIds(
-                    manifest.optionalGroups(),
-                    userPrefs.optionalGroupSelections(),
-                    legacyOptions
-            );
-            desiredFiles = OptionalGroupResolver.filterDesiredFiles(
-                    allResolvedFiles,
-                    manifest.optionalGroups(),
-                    enabledGroups
-            );
+            if (!manifest.optionalGroups().isEmpty()) {
+                enabledGroups = OptionalGroupResolver.resolveEnabledGroupIds(
+                        manifest.optionalGroups(),
+                        userPrefs.optionalGroupSelections(),
+                        legacyOptions
+                );
+            }
+            if (!manifest.optionalItems().isEmpty()) {
+                enabledItems = OptionalItemResolver.resolveEnabledItemIds(
+                        manifest.optionalItems(),
+                        manifest.optionalGroups(),
+                        userPrefs.optionalItemSelections(),
+                        userPrefs.optionalGroupSelections(),
+                        legacyOptions
+                );
+                desiredFiles = OptionalItemResolver.filterDesiredFiles(
+                        allResolvedFiles,
+                        manifest.optionalItems(),
+                        manifest.optionalGroups(),
+                        enabledItems,
+                        enabledGroups
+                );
+                desiredSaveItems = OptionalItemResolver.selectDesiredSaveItems(
+                        manifest.optionalItems(),
+                        enabledItems
+                );
+            } else if (!manifest.optionalGroups().isEmpty()) {
+                desiredFiles = OptionalGroupResolver.filterDesiredFiles(
+                        allResolvedFiles,
+                        manifest.optionalGroups(),
+                        enabledGroups
+                );
+            }
+        }
+
+        OptionalSaveInstaller saveInstaller = new OptionalSaveInstaller(
+                pathPolicy,
+                SaveArchiveInspector.DEFAULT_MAX_UNCOMPRESSED_BYTES,
+                SaveArchiveInspector.DEFAULT_MAX_ENTRIES
+        );
+        List<OptionalItemSpec> missingSaveItems = new ArrayList<>();
+        for (OptionalItemSpec saveItem : desiredSaveItems) {
+            if (saveInstaller.findInstalledSave(instanceRoot, saveItem.id()).isEmpty()) {
+                missingSaveItems.add(saveItem);
+            }
         }
 
         // Optional pre-download confirmation hook (e.g. legacy unmanaged mods backup confirmation before any download)
@@ -402,7 +448,12 @@ public final class SyncEngine {
         }
 
         Optional<FfmpegArtifact> platformFfmpeg = Optional.ofNullable(manifest.ffmpeg().get(platform.manifestKey()));
-        Optional<McefRuntimeArtifact> desiredMcefRuntime = resolveDesiredMcefRuntime(manifest, platform, enabledGroups);
+        Optional<McefRuntimeArtifact> desiredMcefRuntime = resolveDesiredMcefRuntime(
+                manifest,
+                platform,
+                enabledGroups,
+                enabledItems
+        );
 
         // 6. Phase 1: plan (FR-9.5, FR-9.10, FR-9.13)
         if (progress != null) {
@@ -425,7 +476,7 @@ public final class SyncEngine {
         }
 
         // Fast no-op exit (A39): refresh state if metadata/version changed (e.g. first run of a complete pack)
-        if (plan.isNoOp()) {
+        if (plan.isNoOp() && missingSaveItems.isEmpty()) {
             LocalState refreshedState = refreshNoOpStateIfNeeded(
                     instanceRoot,
                     currentState,
@@ -446,6 +497,44 @@ public final class SyncEngine {
                     null,
                     existingGuard,
                     false
+            );
+        }
+
+        // Dedicated save-only fast path: install missing optional client saves immediately (no restart needed)
+        if (plan.isNoOp() && !missingSaveItems.isEmpty()) {
+            long saveBytes = installMissingOptionalSaves(instanceRoot, missingSaveItems, maxFileBytes, saveInstaller, progress);
+            LocalState refreshedState = refreshNoOpStateIfNeeded(
+                    instanceRoot,
+                    currentState,
+                    stateLoad,
+                    plan,
+                    platformFfmpeg,
+                    effectiveSourceId
+            );
+            if (progress != null) {
+                progress.setPhase(SyncPhase.COMPLETED, "Installed optional client saves: " + missingSaveItems.size());
+            }
+            ChangeSummary saveSummary = new ChangeSummary(
+                    missingSaveItems.size(),
+                    0,
+                    0,
+                    plan.summary().preservedCount(),
+                    plan.summary().upToDateCount(),
+                    plan.summary().skippedUserModifiedCount(),
+                    false,
+                    saveBytes,
+                    0
+            );
+            return new SyncResult(
+                    SyncResult.Status.COMMITTED_IN_PROCESS,
+                    targetVersion,
+                    saveSummary,
+                    refreshedState,
+                    null,
+                    null,
+                    existingGuard,
+                    false,
+                    ApplyMode.IMMEDIATE
             );
         }
 
@@ -524,8 +613,13 @@ public final class SyncEngine {
         }
 
         // 7. Phase 2: stage into <instance>/.chiffon-staging/<version>/ + fsync journal (FR-5.1~5.6)
-        ApplyMode effectiveApplyMode = resolveEffectiveApplyMode(plan, manifest.optionalGroups());
+        ApplyMode effectiveApplyMode = resolveEffectiveApplyMode(plan, manifest.optionalGroups(), manifest.optionalItems());
         StagedTransaction staged = stager.stage(instanceRoot, plan, currentState, maxFileBytes, progress, effectiveSourceId);
+
+        // Install any newly enabled client-side optional saves via dedicated safe channel (never touches index/managedFiles)
+        if (!missingSaveItems.isEmpty()) {
+            installMissingOptionalSaves(instanceRoot, missingSaveItems, maxFileBytes, saveInstaller, progress);
+        }
 
         // 8. Phase 3: commit
         // On Windows (unless forceInProcessCommit is set):
@@ -605,7 +699,69 @@ public final class SyncEngine {
         );
     }
 
-    private static ApplyMode resolveEffectiveApplyMode(SyncPlan plan, List<OptionalGroupSpec> optionalGroups) {
+    private long installMissingOptionalSaves(
+            Path instanceRoot,
+            List<OptionalItemSpec> missingSaveItems,
+            long maxFileBytes,
+            OptionalSaveInstaller saveInstaller,
+            ProgressTracker progress
+    ) throws IOException {
+        if (missingSaveItems == null || missingSaveItems.isEmpty()) {
+            return 0L;
+        }
+        Path stagingSavesDir = instanceRoot.toAbsolutePath().normalize()
+                .resolve(".chiffon-staging")
+                .resolve("saves-dl");
+        Files.createDirectories(stagingSavesDir);
+        pathPolicy.verifyDirectoryNotSymlink(stagingSavesDir);
+
+        long effectiveSaveCap = Math.max(maxFileBytes, 512L * 1024L * 1024L);
+        List<DownloadRequest> requests = new ArrayList<>(missingSaveItems.size());
+        List<Path> tempZips = new ArrayList<>(missingSaveItems.size());
+        long totalBytes = 0L;
+        try {
+            if (progress != null) {
+                progress.setPhase(SyncPhase.STAGING_DOWNLOADS, "Downloading optional client saves (" + missingSaveItems.size() + ")");
+            }
+            for (OptionalItemSpec saveItem : missingSaveItems) {
+                Path tmpZip = stagingSavesDir.resolve("save-" + UUID.randomUUID() + ".zip");
+                tempZips.add(tmpZip);
+                String authKey = saveItem.downloadUrl().getPath();
+                requests.add(new DownloadRequest(
+                        saveItem.targetRelPath(),
+                        saveItem.downloadUrl(),
+                        List.of(),
+                        tmpZip,
+                        HashAlgorithm.SHA256,
+                        saveItem.sha256(),
+                        effectiveSaveCap,
+                        authKey,
+                        saveItem.sizeBytes()
+                ));
+                if (saveItem.sizeBytes() > 0L) {
+                    totalBytes += saveItem.sizeBytes();
+                }
+            }
+            downloadEngine.downloadAll(requests, progress);
+
+            for (int i = 0; i < missingSaveItems.size(); i++) {
+                OptionalItemSpec saveItem = missingSaveItems.get(i);
+                Path tmpZip = tempZips.get(i);
+                saveInstaller.installSaveArchive(instanceRoot, saveItem, tmpZip);
+            }
+            return totalBytes;
+        } finally {
+            for (Path tmpZip : tempZips) {
+                AtomicFileOps.deleteQuietly(tmpZip);
+            }
+        }
+    }
+
+    private static ApplyMode resolveEffectiveApplyMode(
+            SyncPlan plan,
+            List<OptionalGroupSpec> optionalGroups,
+            List<OptionalItemSpec> optionalItems
+    ) {
         if (!plan.backupMoves().isEmpty()) {
             // Moving legacy JARs out of mods/ always requires restart (and Windows helper commit after JVM exit)
             return ApplyMode.RESTART;
@@ -624,12 +780,22 @@ public final class SyncEngine {
             if (pathFloor == ApplyMode.RESTART) {
                 return ApplyMode.RESTART;
             }
-            ApplyMode matchedGroupMode = null;
+            ApplyMode matchedMode = null;
+            String opItemId = op.packFileSpec() != null ? op.packFileSpec().optionalItemId() : null;
+            if (optionalItems != null) {
+                String lowerTarget = op.targetRelativePath().toLowerCase(Locale.ROOT);
+                for (OptionalItemSpec item : optionalItems) {
+                    if ((opItemId != null && opItemId.equals(item.id()))
+                            || lowerTarget.equals(item.targetRelPath().toLowerCase(Locale.ROOT))) {
+                        matchedMode = ApplyMode.stricter(matchedMode, item.applyMode());
+                    }
+                }
+            }
             String opGroupId = op.packFileSpec() != null ? op.packFileSpec().group() : null;
             if (optionalGroups != null) {
                 for (OptionalGroupSpec group : optionalGroups) {
                     if (opGroupId != null && opGroupId.equals(group.id())) {
-                        matchedGroupMode = ApplyMode.stricter(matchedGroupMode, group.applyMode());
+                        matchedMode = ApplyMode.stricter(matchedMode, group.applyMode());
                         continue;
                     }
                     for (String prefix : group.pathPrefixes()) {
@@ -638,14 +804,14 @@ public final class SyncEngine {
                             normPrefix = normPrefix + "/";
                         }
                         if (op.targetRelativePath().equals(prefix) || op.targetRelativePath().startsWith(normPrefix)) {
-                            matchedGroupMode = ApplyMode.stricter(matchedGroupMode, group.applyMode());
+                            matchedMode = ApplyMode.stricter(matchedMode, group.applyMode());
                             break;
                         }
                     }
                 }
             }
-            ApplyMode effectiveForOp = matchedGroupMode != null
-                    ? ApplyMode.stricter(matchedGroupMode, pathFloor == ApplyMode.RESTART ? ApplyMode.RESTART : matchedGroupMode)
+            ApplyMode effectiveForOp = matchedMode != null
+                    ? ApplyMode.stricter(matchedMode, pathFloor == ApplyMode.RESTART ? ApplyMode.RESTART : matchedMode)
                     : pathFloor;
             overall = ApplyMode.stricter(overall, effectiveForOp);
             if (overall == ApplyMode.RESTART) {
@@ -803,14 +969,21 @@ public final class SyncEngine {
     private static Optional<McefRuntimeArtifact> resolveDesiredMcefRuntime(
             ReleaseManifest manifest,
             RuntimePlatform platform,
-            Set<String> enabledGroups
+            Set<String> enabledGroups,
+            Set<String> enabledItems
     ) {
         Optional<McefRuntimeArtifact> candidate = McefRuntimeInstaller.selectArtifact(manifest.mcefRuntime(), platform);
         if (candidate.isEmpty()) {
             return Optional.empty();
         }
         McefRuntimeArtifact artifact = candidate.get();
-        if (artifact.group().isPresent() && !enabledGroups.contains(artifact.group().get())) {
+        if (artifact.group().isPresent()
+                && !OptionalItemResolver.isMcefBindingEnabled(
+                artifact.group().get(),
+                manifest.optionalItems(),
+                enabledItems,
+                enabledGroups
+        )) {
             return Optional.empty();
         }
         return Optional.of(artifact);

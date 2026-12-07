@@ -107,6 +107,65 @@ public final class LayeredBackgroundController implements BackgroundRenderer {
         fallbackRenderer.render(graphics, screenWidth, screenHeight, partialTick);
     }
 
+    private boolean isSlideshowInteractive() {
+        return (mcefRenderer == null || mcefRenderer.isFailed() || !mcefRenderer.isReadyToDisplay())
+                && fallbackRenderer.supportsInteractiveSlideshow();
+    }
+
+    @Override
+    public boolean supportsInteractiveSlideshow() {
+        return isSlideshowInteractive();
+    }
+
+    @Override
+    public SlideshowHudSnapshot slideshowHudSnapshot() {
+        return isSlideshowInteractive() ? fallbackRenderer.slideshowHudSnapshot() : SlideshowHudSnapshot.EMPTY;
+    }
+
+    @Override
+    public void nextSlide() {
+        if (isSlideshowInteractive()) {
+            fallbackRenderer.nextSlide();
+        }
+    }
+
+    @Override
+    public void prevSlide() {
+        if (isSlideshowInteractive()) {
+            fallbackRenderer.prevSlide();
+        }
+    }
+
+    @Override
+    public void jumpToSlide(int index) {
+        if (isSlideshowInteractive()) {
+            fallbackRenderer.jumpToSlide(index);
+        }
+    }
+
+    @Override
+    public boolean onSlideshowPointerDown(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        return isSlideshowInteractive()
+                && fallbackRenderer.onSlideshowPointerDown(mouseX, mouseY, button, screenWidth, screenHeight);
+    }
+
+    @Override
+    public boolean onSlideshowPointerDrag(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        return isSlideshowInteractive()
+                && fallbackRenderer.onSlideshowPointerDrag(mouseX, mouseY, button, screenWidth, screenHeight);
+    }
+
+    @Override
+    public boolean onSlideshowPointerUp(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        return isSlideshowInteractive()
+                && fallbackRenderer.onSlideshowPointerUp(mouseX, mouseY, button, screenWidth, screenHeight);
+    }
+
+    @Override
+    public boolean onSlideshowKeyPressed(int keyCode) {
+        return isSlideshowInteractive() && fallbackRenderer.onSlideshowKeyPressed(keyCode);
+    }
+
     private void maybeActivateMcef(int screenWidth, int screenHeight) {
         mcefAttempted = true;
         if (config.primary().isEmpty()) {

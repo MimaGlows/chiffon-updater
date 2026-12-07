@@ -18,8 +18,24 @@ public record IndexFileEntry(
         boolean extract,
         String extractDir,
         long sizeBytes,
-        String group
+        String group,
+        String optionalItemId
 ) {
+    public IndexFileEntry(
+            String file,
+            HashAlgorithm hashFormat,
+            String hash,
+            boolean metafile,
+            boolean preserve,
+            String alias,
+            boolean extract,
+            String extractDir,
+            long sizeBytes,
+            String group
+    ) {
+        this(file, hashFormat, hash, metafile, preserve, alias, extract, extractDir, sizeBytes, group, null);
+    }
+
     public IndexFileEntry(
             String file,
             HashAlgorithm hashFormat,
@@ -31,7 +47,7 @@ public record IndexFileEntry(
             String extractDir,
             long sizeBytes
     ) {
-        this(file, hashFormat, hash, metafile, preserve, alias, extract, extractDir, sizeBytes, null);
+        this(file, hashFormat, hash, metafile, preserve, alias, extract, extractDir, sizeBytes, null, null);
     }
 
     public IndexFileEntry(
@@ -44,7 +60,7 @@ public record IndexFileEntry(
             boolean extract,
             String extractDir
     ) {
-        this(file, hashFormat, hash, metafile, preserve, alias, extract, extractDir, -1L, null);
+        this(file, hashFormat, hash, metafile, preserve, alias, extract, extractDir, -1L, null, null);
     }
 
     public IndexFileEntry {
@@ -58,6 +74,11 @@ public record IndexFileEntry(
             group = null;
         } else if (group != null) {
             group = group.trim();
+        }
+        if (optionalItemId != null && optionalItemId.isBlank()) {
+            optionalItemId = null;
+        } else if (optionalItemId != null) {
+            optionalItemId = optionalItemId.trim();
         }
     }
 

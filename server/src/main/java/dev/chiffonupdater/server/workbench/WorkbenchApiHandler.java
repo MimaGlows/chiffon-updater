@@ -213,6 +213,48 @@ public final class WorkbenchApiHandler {
                 }
                 return;
             }
+            if ("/api/workbench/optional-content".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetOptionalContent(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if ("/api/workbench/optional-content/items".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleAddOptionalContentItem(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if (path.startsWith("/api/workbench/optional-content/items/")) {
+                String tail = path.substring("/api/workbench/optional-content/items/".length());
+                if (!tail.isBlank() && !tail.contains("/")) {
+                    String itemId = decodeSegment(tail);
+                    if ("PUT".equalsIgnoreCase(method)) {
+                        handleUpdateOptionalContentItem(exchange, itemId, clientIp);
+                    } else if ("DELETE".equalsIgnoreCase(method)) {
+                        handleDeleteOptionalContentItem(exchange, itemId, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "PUT, DELETE");
+                    }
+                    return;
+                }
+            }
+            if (path.startsWith("/api/workbench/optional-content/categories/")) {
+                String tail = path.substring("/api/workbench/optional-content/categories/".length());
+                if (!tail.isBlank() && !tail.contains("/")) {
+                    String catRaw = decodeSegment(tail);
+                    if ("PUT".equalsIgnoreCase(method)) {
+                        handleUpdateOptionalCategory(exchange, catRaw, clientIp);
+                    } else {
+                        sendMethodNotAllowed(exchange, "PUT");
+                    }
+                    return;
+                }
+            }
             if ("/api/workbench/optional-groups".equals(path)) {
                 if ("GET".equalsIgnoreCase(method)) {
                     handleListOptionalGroups(exchange);
@@ -364,6 +406,14 @@ public final class WorkbenchApiHandler {
             sendError(exchange, 404, "not_found", "Workbench route not found: " + path);
         } catch (ApiErrorException apiEx) {
             sendError(exchange, apiEx.status, apiEx.code, apiEx.getMessage());
+        } catch (WorkspaceStore.BothSideModConfirmationRequiredException bse) {
+            Map<String, JsonValue> errObj = new LinkedHashMap<>();
+            errObj.put("error", new JsonValue.JsonString("both_side_confirmation_required"));
+            errObj.put("message", new JsonValue.JsonString(bse.getMessage()));
+            errObj.put("mod_id", WorkspaceModels.strOrNull(bse.modId()));
+            errObj.put("display_name", WorkspaceModels.strOrNull(bse.displayName()));
+            errObj.put("filename", WorkspaceModels.strOrNull(bse.filename()));
+            sendJson(exchange, 409, new JsonValue.JsonObject(errObj));
         } catch (WorkspaceIgnoreRules.ForbiddenUnignoreException fue) {
             sendError(exchange, 403, "sensitive_file_forbidden", fue.getMessage());
         } catch (WorkspacePublisher.PublishConflictException pce) {
@@ -710,10 +760,23 @@ public final class WorkbenchApiHandler {
         List<String> unbindPaths = WorkspaceModels.readStringList(root.get("unbind_paths"));
         boolean hasGroupField = root.members().containsKey("optional_group_id");
         String nextGroupId = hasGroupField ? optStr(root, "optional_group_id", null) : null;
+        boolean hasOptionalField = root.members().containsKey("optional");
+        boolean nextOptional = hasOptionalField && optBool(root, "optional", false);
+        boolean forceBothSide = optBool(root, "force_both_side", false);
 
         WorkspaceModels.WorkspaceState updated = store.updateModConfigsAndMembership(
-                modId, strategies, bindPaths, unbindPaths, hasGroupField, nextGroupId
+                modId, strategies, bindPaths, unbindPaths, hasGroupField && !hasOptionalField, nextGroupId
         );
+        if (hasOptionalField) {
+            if (nextOptional) {
+                boolean defEnabled = optBool(root, "optional_default_enabled", false);
+                ApplyMode mode = ApplyMode.parse(optStr(root, "optional_apply_mode", "restart"));
+                store.moveExistingModToOptional(modId, defEnabled, mode, nextGroupId, forceBothSide);
+            } else {
+                store.deleteOptionalItem(modId, true);
+            }
+            updated = store.load();
+        }
         auditLogger.record(clientIp, "WORKBENCH_MOD_CONFIGS_UPDATE", "SUCCESS",
                 "mod=" + modId + " updates=" + strategies.size());
         WorkspaceModels.WorkspaceMod updatedMod = updated.mods().stream()
@@ -817,6 +880,9 @@ public final class WorkbenchApiHandler {
                 optStr(root, "category", "MOD")
         );
         String optionalGroupId = optStr(root, "optional_group_id", null);
+        boolean optionalFlag = optBool(root, "optional", optionalGroupId != null);
+        boolean defaultEnabled = optBool(root, "default_enabled", false);
+        boolean forceBothSide = optBool(root, "force_both_side", false);
 
         WorkspaceModels.WorkspaceState ws = store.load();
         ModrinthApiClient client = resolveModrinthClient(ws);
@@ -853,19 +919,28 @@ public final class WorkbenchApiHandler {
         Map<String, JsonValue> resp = new LinkedHashMap<>();
         resp.put("status", new JsonValue.JsonString("installed"));
         if (category == WorkspaceModels.ExtraItemCategory.MOD) {
-            WorkspaceModels.WorkspaceMod added = store.addModrinthMod(
+            WorkspaceModels.WorkspaceMod added = optionalFlag
+                    ? store.addOptionalModrinthMod(
+                    slug, title, chosen.versionNumber(), file.filename(), side,
+                    file.sha512(), file.size(), defaultEnabled, optionalGroupId, forceBothSide, ref
+            )
+                    : store.addModrinthMod(
                     slug, title, chosen.versionNumber(), file.filename(), side,
                     file.sha512(), file.size(), optionalGroupId, ref
             );
             auditLogger.record(clientIp, "WORKBENCH_MODRINTH_INSTALL", "SUCCESS",
-                    "type=MOD project=" + chosen.projectId() + " version=" + chosen.id());
+                    "type=MOD project=" + chosen.projectId() + " version=" + chosen.id() + " optional=" + optionalFlag);
             resp.put("mod", added.toJson());
         } else {
-            WorkspaceModels.WorkspaceExtraItem added = store.addModrinthExtraItem(
+            WorkspaceModels.WorkspaceExtraItem added = optionalFlag
+                    ? store.addOptionalModrinthExtraItem(
+                    category, title, file.filename(), file.sha512(), file.size(), defaultEnabled, optionalGroupId, ref
+            )
+                    : store.addModrinthExtraItem(
                     category, file.filename(), file.sha512(), file.size(), optionalGroupId, ref
             );
             auditLogger.record(clientIp, "WORKBENCH_MODRINTH_INSTALL", "SUCCESS",
-                    "type=" + category.name() + " project=" + chosen.projectId() + " version=" + chosen.id());
+                    "type=" + category.name() + " project=" + chosen.projectId() + " version=" + chosen.id() + " optional=" + optionalFlag);
             resp.put("item", added.toJson());
         }
         sendJson(exchange, 200, new JsonValue.JsonObject(resp));
@@ -895,7 +970,378 @@ public final class WorkbenchApiHandler {
         return versions.get(0);
     }
 
-    // ==================== 5. Optional Groups & Items ====================
+    // ==================== 5. Optional Content (v0.2.1 Folder-Level) & Legacy Optional Groups ====================
+
+    private void handleGetOptionalContent(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, String> publishedHashesById = loadPublishedOptionalItemHashes();
+
+        Map<WorkspaceModels.ExtraItemCategory, List<JsonValue>> byCat = new LinkedHashMap<>();
+        Map<WorkspaceModels.ExtraItemCategory, Long> catBytes = new LinkedHashMap<>();
+        Map<WorkspaceModels.ExtraItemCategory, Boolean> catUnknownBytes = new LinkedHashMap<>();
+        Map<WorkspaceModels.ExtraItemCategory, Boolean> catAllDefault = new LinkedHashMap<>();
+        List<WorkspaceModels.ExtraItemCategory> folderOrder = List.of(
+                WorkspaceModels.ExtraItemCategory.SHADERPACK,
+                WorkspaceModels.ExtraItemCategory.RESOURCEPACK,
+                WorkspaceModels.ExtraItemCategory.MOD,
+                WorkspaceModels.ExtraItemCategory.SAVES
+        );
+        for (WorkspaceModels.ExtraItemCategory cat : folderOrder) {
+            byCat.put(cat, new ArrayList<>());
+            catBytes.put(cat, 0L);
+            catUnknownBytes.put(cat, Boolean.FALSE);
+            catAllDefault.put(cat, Boolean.TRUE);
+        }
+
+        List<JsonValue> allItems = new ArrayList<>();
+        for (WorkspaceModels.WorkspaceExtraItem item : ws.extraItems()) {
+            if (!item.isOptional()) {
+                continue;
+            }
+            WorkspaceModels.ExtraItemCategory cat = item.category();
+            JsonValue.JsonObject dto = buildOptionalItemDto(item, publishedHashesById);
+            byCat.get(cat).add(dto);
+            allItems.add(dto);
+            if (item.sizeBytes() >= 0L) {
+                catBytes.merge(cat, item.sizeBytes(), Long::sum);
+            } else {
+                catUnknownBytes.put(cat, Boolean.TRUE);
+            }
+            if (!item.optionalDefaultEnabled()) {
+                catAllDefault.put(cat, Boolean.FALSE);
+            }
+        }
+        for (WorkspaceModels.WorkspaceMod mod : ws.mods()) {
+            if (!mod.isOptional()) {
+                continue;
+            }
+            WorkspaceModels.ExtraItemCategory cat = WorkspaceModels.ExtraItemCategory.MOD;
+            JsonValue.JsonObject dto = buildOptionalModDto(mod, publishedHashesById);
+            byCat.get(cat).add(dto);
+            allItems.add(dto);
+            if (mod.sizeBytes() >= 0L) {
+                catBytes.merge(cat, mod.sizeBytes(), Long::sum);
+            } else {
+                catUnknownBytes.put(cat, Boolean.TRUE);
+            }
+            if (!mod.optionalDefaultEnabled()) {
+                catAllDefault.put(cat, Boolean.FALSE);
+            }
+        }
+
+        List<JsonValue> categoriesArr = new ArrayList<>(folderOrder.size());
+        for (WorkspaceModels.ExtraItemCategory cat : folderOrder) {
+            List<JsonValue> items = byCat.get(cat);
+            Map<String, JsonValue> co = new LinkedHashMap<>();
+            co.put("id", new JsonValue.JsonString(cat.name()));
+            co.put("name", WorkspaceModels.stringMapJson(cat.toOptionalCategory().defaultLocalizedName()));
+            co.put("target_dir", new JsonValue.JsonString(cat.targetDir()));
+            co.put("item_count", JsonValue.JsonNumber.of(items.size()));
+            long total = Boolean.TRUE.equals(catUnknownBytes.get(cat)) ? -1L : catBytes.getOrDefault(cat, 0L);
+            co.put("total_bytes", JsonValue.JsonNumber.of(total));
+            co.put("all_default_enabled", new JsonValue.JsonBoolean(!items.isEmpty() && Boolean.TRUE.equals(catAllDefault.get(cat))));
+            co.put("items", new JsonValue.JsonArray(items));
+            categoriesArr.add(new JsonValue.JsonObject(co));
+        }
+
+        Map<String, JsonValue> limits = new LinkedHashMap<>();
+        limits.put("max_mod_upload_bytes", JsonValue.JsonNumber.of(WorkspaceStore.MAX_MOD_UPLOAD_BYTES));
+        limits.put("max_pack_item_upload_bytes", JsonValue.JsonNumber.of(WorkspaceStore.MAX_PACK_ITEM_UPLOAD_BYTES));
+        limits.put("max_save_upload_bytes", JsonValue.JsonNumber.of(WorkspaceStore.MAX_SAVE_UPLOAD_BYTES));
+
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("categories", new JsonValue.JsonArray(categoriesArr));
+        resp.put("items", new JsonValue.JsonArray(allItems));
+        resp.put("legacy_groups", new JsonValue.JsonArray(ws.optionalGroups().stream().map(g -> (JsonValue) g.toJson()).toList()));
+        resp.put("limits", new JsonValue.JsonObject(limits));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleAddOptionalContentItem(HttpExchange exchange, String clientIp) throws IOException {
+        String contentType = exchange.getRequestHeaders().getFirst("Content-Type");
+        Map<String, String> publishedHashes = loadPublishedOptionalItemHashes();
+
+        if (contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith("application/json")) {
+            JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+            String moveExistingModId = optStr(root, "existing_mod_id", null);
+            boolean defaultEnabled = optBool(root, "default_enabled", false);
+            boolean forceBothSide = optBool(root, "force_both_side", false);
+            String legacyGroupId = optStr(root, "legacy_group_id", optStr(root, "optional_group_id", null));
+            String modeRaw = optStr(root, "apply_mode", null);
+            ApplyMode applyMode = modeRaw != null ? ApplyMode.parse(modeRaw) : null;
+
+            if (moveExistingModId != null) {
+                WorkspaceModels.WorkspaceMod moved = store.moveExistingModToOptional(
+                        moveExistingModId, defaultEnabled, applyMode, legacyGroupId, forceBothSide
+                );
+                auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_MOVE_MOD", "SUCCESS",
+                        "mod=" + moved.id() + " side=" + moved.side().name() + " force_both=" + forceBothSide);
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("moved"),
+                        "item", buildOptionalModDto(moved, publishedHashes)
+                )));
+                return;
+            }
+
+            WorkspaceModels.ExtraItemCategory category = WorkspaceModels.ExtraItemCategory.parse(reqStr(root, "category"));
+            String localPath = reqStr(root, "local_path");
+            Path src = Path.of(localPath.trim()).toAbsolutePath().normalize();
+            String filename = optStr(root, "filename", src.getFileName().toString());
+            String displayName = optStr(root, "name", null);
+
+            if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+                WorkspaceModels.WorkspaceMod added = store.addOptionalModFromFile(
+                        src, filename, displayName, defaultEnabled, applyMode, legacyGroupId, forceBothSide
+                );
+                auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_ADD", "SUCCESS", "category=MOD id=" + added.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "item", buildOptionalModDto(added, publishedHashes)
+                )));
+            } else {
+                WorkspaceModels.WorkspaceExtraItem added = store.addOptionalExtraItemFromFile(
+                        src, filename, category, displayName, defaultEnabled, applyMode, legacyGroupId
+                );
+                auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_ADD", "SUCCESS",
+                        "category=" + category.name() + " id=" + added.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "item", buildOptionalItemDto(added, publishedHashes)
+                )));
+            }
+            return;
+        }
+
+        // Streaming binary upload
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String filename = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Filename")),
+                query.get("filename")
+        );
+        String catRaw = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Category")),
+                query.get("category")
+        );
+        String nameOverride = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Name")),
+                query.get("name")
+        );
+        String legacyGroupId = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Group")),
+                query.get("legacy_group_id")
+        );
+        boolean defaultEnabled = "true".equalsIgnoreCase(firstNonBlank(
+                exchange.getRequestHeaders().getFirst("X-Chiffon-Default-Enabled"),
+                query.get("default_enabled")
+        ));
+        boolean forceBothSide = "true".equalsIgnoreCase(firstNonBlank(
+                exchange.getRequestHeaders().getFirst("X-Chiffon-Force-Both-Side"),
+                query.get("force_both_side")
+        ));
+
+        WorkspaceModels.ExtraItemCategory category = WorkspaceModels.ExtraItemCategory.parse(catRaw);
+        long limit;
+        String humanLimit;
+        if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+            limit = WorkspaceStore.MAX_MOD_UPLOAD_BYTES;
+            humanLimit = "64 MB";
+        } else if (category == WorkspaceModels.ExtraItemCategory.SAVES) {
+            limit = WorkspaceStore.MAX_SAVE_UPLOAD_BYTES;
+            humanLimit = "512 MB";
+        } else {
+            limit = WorkspaceStore.MAX_PACK_ITEM_UPLOAD_BYTES;
+            humanLimit = "256 MB";
+        }
+        Path tmp = streamBodyToTempFile(exchange, store.stagingDir(), limit, humanLimit);
+        try {
+            if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+                WorkspaceModels.WorkspaceMod added = store.addOptionalModFromFile(
+                        tmp, filename, nameOverride, defaultEnabled, null, legacyGroupId, forceBothSide
+                );
+                auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_UPLOAD", "SUCCESS", "category=MOD id=" + added.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "item", buildOptionalModDto(added, publishedHashes)
+                )));
+            } else {
+                WorkspaceModels.WorkspaceExtraItem added = store.addOptionalExtraItemFromFile(
+                        tmp, filename, category, nameOverride, defaultEnabled, null, legacyGroupId
+                );
+                auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_UPLOAD", "SUCCESS",
+                        "category=" + category.name() + " id=" + added.id());
+                sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                        "status", new JsonValue.JsonString("added"),
+                        "item", buildOptionalItemDto(added, publishedHashes)
+                )));
+            }
+        } finally {
+            AtomicFileOps.deleteQuietly(tmp);
+        }
+    }
+
+    private void handleUpdateOptionalContentItem(HttpExchange exchange, String itemId, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String name = root.members().containsKey("name") ? optStr(root, "name", null) : null;
+        Boolean defaultEnabled = root.members().containsKey("default_enabled")
+                ? Boolean.valueOf(optBool(root, "default_enabled", false))
+                : null;
+        ApplyMode applyMode = root.members().containsKey("apply_mode")
+                ? ApplyMode.parse(optStr(root, "apply_mode", "restart"))
+                : null;
+        boolean updateGroup = root.members().containsKey("legacy_group_id") || root.members().containsKey("optional_group_id");
+        String legacyGroupId = root.members().containsKey("legacy_group_id")
+                ? optStr(root, "legacy_group_id", null)
+                : optStr(root, "optional_group_id", null);
+        List<String> requires = root.members().containsKey("requires")
+                ? WorkspaceModels.readStringList(root.get("requires"))
+                : null;
+        List<String> conflicts = root.members().containsKey("conflicts")
+                ? WorkspaceModels.readStringList(root.get("conflicts"))
+                : null;
+        String worldFolderName = root.members().containsKey("world_folder_name")
+                ? optStr(root, "world_folder_name", null)
+                : null;
+
+        Optional<WorkspaceStore.UpdatedOptionalItem> updatedOpt = store.updateOptionalItem(
+                itemId, name, defaultEnabled, applyMode, updateGroup, legacyGroupId, requires, conflicts, worldFolderName
+        );
+        if (updatedOpt.isEmpty()) {
+            throw new ApiErrorException(404, "not_found", "Optional item not found: " + itemId);
+        }
+        Map<String, String> publishedHashes = loadPublishedOptionalItemHashes();
+        WorkspaceStore.UpdatedOptionalItem u = updatedOpt.get();
+        JsonValue.JsonObject dto = u.mod() != null
+                ? buildOptionalModDto(u.mod(), publishedHashes)
+                : buildOptionalItemDto(u.extraItem(), publishedHashes);
+        auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_UPDATE", "SUCCESS", "id=" + itemId);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("updated"),
+                "item", dto
+        )));
+    }
+
+    private void handleDeleteOptionalContentItem(HttpExchange exchange, String itemId, String clientIp) throws IOException {
+        Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        boolean moveToRequired = "true".equalsIgnoreCase(q.get("move_to_required"));
+        boolean removed = store.deleteOptionalItem(itemId, moveToRequired);
+        if (!removed) {
+            throw new ApiErrorException(404, "not_found", "Optional item not found: " + itemId);
+        }
+        auditLogger.record(clientIp, "WORKBENCH_OPT_CONTENT_DELETE", "SUCCESS",
+                "id=" + itemId + " move_to_required=" + moveToRequired);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString(moveToRequired ? "moved_to_required" : "deleted"),
+                "item_id", new JsonValue.JsonString(itemId)
+        )));
+    }
+
+    private void handleUpdateOptionalCategory(HttpExchange exchange, String catRaw, String clientIp) throws IOException {
+        WorkspaceModels.ExtraItemCategory category = WorkspaceModels.ExtraItemCategory.parse(catRaw);
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        boolean defaultEnabled = optBool(root, "default_enabled", false);
+        int updated = store.setCategoryDefaultEnabled(category, defaultEnabled);
+        auditLogger.record(clientIp, "WORKBENCH_OPT_CATEGORY_TOGGLE", "SUCCESS",
+                "category=" + category.name() + " default_enabled=" + defaultEnabled + " count=" + updated);
+        sendJson(exchange, 200, new JsonValue.JsonObject(Map.of(
+                "status", new JsonValue.JsonString("updated"),
+                "category", new JsonValue.JsonString(category.name()),
+                "default_enabled", new JsonValue.JsonBoolean(defaultEnabled),
+                "updated_count", JsonValue.JsonNumber.of(updated)
+        )));
+    }
+
+    private Map<String, String> loadPublishedOptionalItemHashes() {
+        Path packDir = runtime.staticPackDir();
+        if (packDir == null) {
+            return Map.of();
+        }
+        Path releaseFile = packDir.resolve("release.json");
+        if (!Files.isRegularFile(releaseFile, LinkOption.NOFOLLOW_LINKS)) {
+            return Map.of();
+        }
+        try {
+            JsonValue.JsonObject root = StrictJsonParser.parseObject(Files.readAllBytes(releaseFile));
+            if (!(root.get("optional_items") instanceof JsonValue.JsonArray arr)) {
+                return Map.of();
+            }
+            Map<String, String> map = new LinkedHashMap<>();
+            for (int i = 0; i < arr.size(); i++) {
+                if (arr.get(i) instanceof JsonValue.JsonObject obj) {
+                    String id = optStr(obj, "id", null);
+                    String hash = optStr(obj, "sha256", optStr(obj, "sha512", ""));
+                    if (id != null) {
+                        map.put(id, hash);
+                    }
+                }
+            }
+            return map;
+        } catch (IOException | JsonParseException ignored) {
+            return Map.of();
+        }
+    }
+
+    private static JsonValue.JsonObject buildOptionalModDto(
+            WorkspaceModels.WorkspaceMod mod,
+            Map<String, String> publishedHashesById
+    ) {
+        String effectiveHash = mod.sha256() != null ? mod.sha256() : (mod.sha512() != null ? mod.sha512() : "");
+        String pubHash = publishedHashesById.get(mod.id());
+        String pubState = (pubHash != null && (pubHash.isEmpty() || pubHash.equalsIgnoreCase(effectiveHash)))
+                ? "published" : "unpublished";
+
+        Map<String, JsonValue> m = new LinkedHashMap<>();
+        m.put("id", new JsonValue.JsonString(mod.id()));
+        m.put("category", new JsonValue.JsonString("MOD"));
+        m.put("name", new JsonValue.JsonString(mod.displayName()));
+        m.put("filename", new JsonValue.JsonString(mod.filename()));
+        m.put("target_rel_path", new JsonValue.JsonString("mods/" + mod.filename()));
+        m.put("size_bytes", JsonValue.JsonNumber.of(mod.sizeBytes()));
+        m.put("sha256", WorkspaceModels.strOrNull(mod.sha256()));
+        m.put("sha512", WorkspaceModels.strOrNull(mod.sha512()));
+        m.put("default_enabled", new JsonValue.JsonBoolean(mod.optionalDefaultEnabled()));
+        m.put("apply_mode", new JsonValue.JsonString(mod.optionalApplyMode().jsonValue()));
+        m.put("archive_format", new JsonValue.JsonString("raw"));
+        m.put("legacy_group_id", WorkspaceModels.strOrNull(mod.optionalGroupId()));
+        m.put("side", new JsonValue.JsonString(WorkspaceModels.sideToString(mod.side())));
+        m.put("source_type", new JsonValue.JsonString(mod.sourceType().name()));
+        m.put("requires", WorkspaceModels.stringListJson(mod.optionalRequires()));
+        m.put("conflicts", WorkspaceModels.stringListJson(mod.optionalConflicts()));
+        m.put("published_state", new JsonValue.JsonString(pubState));
+        return new JsonValue.JsonObject(m);
+    }
+
+    private static JsonValue.JsonObject buildOptionalItemDto(
+            WorkspaceModels.WorkspaceExtraItem item,
+            Map<String, String> publishedHashesById
+    ) {
+        String effectiveHash = item.sha256() != null ? item.sha256() : (item.sha512() != null ? item.sha512() : "");
+        String pubHash = publishedHashesById.get(item.id());
+        String pubState = (pubHash != null && (pubHash.isEmpty() || pubHash.equalsIgnoreCase(effectiveHash)))
+                ? "published" : "unpublished";
+
+        Map<String, JsonValue> m = new LinkedHashMap<>();
+        m.put("id", new JsonValue.JsonString(item.id()));
+        m.put("category", new JsonValue.JsonString(item.category().name()));
+        m.put("name", new JsonValue.JsonString(item.displayName()));
+        m.put("filename", new JsonValue.JsonString(item.filename()));
+        m.put("target_rel_path", new JsonValue.JsonString(item.targetRelPath()));
+        if (item.worldFolderName() != null) {
+            m.put("world_folder_name", new JsonValue.JsonString(item.worldFolderName()));
+        }
+        m.put("size_bytes", JsonValue.JsonNumber.of(item.sizeBytes()));
+        m.put("sha256", WorkspaceModels.strOrNull(item.sha256()));
+        m.put("sha512", WorkspaceModels.strOrNull(item.sha512()));
+        m.put("default_enabled", new JsonValue.JsonBoolean(item.optionalDefaultEnabled()));
+        m.put("apply_mode", new JsonValue.JsonString(item.optionalApplyMode().jsonValue()));
+        m.put("archive_format", new JsonValue.JsonString(item.archiveFormat()));
+        m.put("legacy_group_id", WorkspaceModels.strOrNull(item.optionalGroupId()));
+        m.put("side", new JsonValue.JsonString("client"));
+        m.put("source_type", new JsonValue.JsonString(item.sourceType().name()));
+        m.put("requires", WorkspaceModels.stringListJson(item.optionalRequires()));
+        m.put("conflicts", WorkspaceModels.stringListJson(item.optionalConflicts()));
+        m.put("published_state", new JsonValue.JsonString(pubState));
+        return new JsonValue.JsonObject(m);
+    }
 
     private void handleListOptionalGroups(HttpExchange exchange) throws IOException {
         WorkspaceModels.WorkspaceState ws = store.load();

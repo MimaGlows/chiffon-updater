@@ -19,8 +19,23 @@ public final class TomlWriter {
             boolean extract,
             String extractDir,
             long sizeBytes,
-            String group
+            String group,
+            String optionalItemId
     ) {
+        public IndexEntryData(
+                String file,
+                String alias,
+                String sha256,
+                boolean metafile,
+                boolean preserve,
+                boolean extract,
+                String extractDir,
+                long sizeBytes,
+                String group
+        ) {
+            this(file, alias, sha256, metafile, preserve, extract, extractDir, sizeBytes, group, null);
+        }
+
         public IndexEntryData(
                 String file,
                 String alias,
@@ -31,7 +46,7 @@ public final class TomlWriter {
                 String extractDir,
                 long sizeBytes
         ) {
-            this(file, alias, sha256, metafile, preserve, extract, extractDir, sizeBytes, null);
+            this(file, alias, sha256, metafile, preserve, extract, extractDir, sizeBytes, null, null);
         }
 
         public IndexEntryData(
@@ -43,7 +58,7 @@ public final class TomlWriter {
                 boolean extract,
                 String extractDir
         ) {
-            this(file, alias, sha256, metafile, preserve, extract, extractDir, -1L, null);
+            this(file, alias, sha256, metafile, preserve, extract, extractDir, -1L, null, null);
         }
 
         public IndexEntryData {
@@ -52,11 +67,14 @@ public final class TomlWriter {
             if (group != null && group.isBlank()) {
                 group = null;
             }
+            if (optionalItemId != null && optionalItemId.isBlank()) {
+                optionalItemId = null;
+            }
         }
 
         PackwizTomlWriter.IndexEntryData toCore() {
             return new PackwizTomlWriter.IndexEntryData(
-                    file, alias, sha256, metafile, preserve, extract, extractDir, sizeBytes, group
+                    file, alias, sha256, metafile, preserve, extract, extractDir, sizeBytes, group, optionalItemId
             );
         }
     }

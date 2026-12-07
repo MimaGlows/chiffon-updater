@@ -82,6 +82,8 @@ class WorkbenchWebUiServingTest {
             "/api/workbench/mods",
             "/api/workbench/modrinth/search",
             "/api/workbench/modrinth/install",
+            "/api/workbench/optional-content",
+            "/api/workbench/optional-content/items",
             "/api/workbench/optional-groups",
             "/api/workbench/configs",
             "/api/workbench/ignores",
@@ -99,6 +101,7 @@ class WorkbenchWebUiServingTest {
     private static final List<String> REGISTERED_DYNAMIC_PREFIXES = List.of(
             "/api/workbench/mods/",
             "/api/workbench/modrinth/projects/",
+            "/api/workbench/optional-content/",
             "/api/workbench/optional-groups/",
             "/api/workbench/publish/"
     );

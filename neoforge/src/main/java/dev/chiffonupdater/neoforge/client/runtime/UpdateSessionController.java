@@ -37,6 +37,7 @@ import dev.chiffonupdater.core.manifest.AgreementManifest;
 import dev.chiffonupdater.core.manifest.AnnouncementContent;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.OptionalGroupSpec;
+import dev.chiffonupdater.core.manifest.OptionalItemSpec;
 import dev.chiffonupdater.core.manifest.SignatureChainException;
 import dev.chiffonupdater.core.manifest.SignatureChainVerifier;
 import dev.chiffonupdater.core.manifest.VerifiedIndexToml;
@@ -45,7 +46,10 @@ import dev.chiffonupdater.core.manifest.VerifiedRelease;
 import dev.chiffonupdater.core.manifest.VerifiedSignatureChain;
 import dev.chiffonupdater.core.migration.LegacyModDetector;
 import dev.chiffonupdater.core.options.OptionalGroupResolver;
+import dev.chiffonupdater.core.options.OptionalGroupSelection;
 import dev.chiffonupdater.core.options.OptionalGroupStore;
+import dev.chiffonupdater.core.options.OptionalItemInstallStatusChecker;
+import dev.chiffonupdater.core.options.OptionalItemResolver;
 import dev.chiffonupdater.core.packwiz.IndexToml;
 import dev.chiffonupdater.core.packwiz.IndexTomlParser;
 import dev.chiffonupdater.core.packwiz.PackFileSpec;
@@ -54,6 +58,7 @@ import dev.chiffonupdater.core.packwiz.PackwizResolver;
 import dev.chiffonupdater.core.progress.ProgressSnapshot;
 import dev.chiffonupdater.core.progress.ProgressTracker;
 import dev.chiffonupdater.core.progress.SyncPhase;
+import dev.chiffonupdater.core.saves.OptionalSaveInstaller;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
@@ -279,6 +284,10 @@ public final class UpdateSessionController {
     private volatile List<OptionalGroupSpec> availableOptionalGroups = List.of();
     private volatile List<OptionalGroupResolver.GroupSummary> optionalGroupSummaries = List.of();
     private volatile Set<String> undecidedOptionalGroupIds = Set.of();
+    private volatile List<OptionalItemSpec> availableOptionalItems = List.of();
+    private volatile Set<String> undecidedOptionalItemIds = Set.of();
+    private final OptionalItemInstallStatusChecker installStatusChecker = new OptionalItemInstallStatusChecker();
+    private final OptionalSaveInstaller optionalSaveInstaller = new OptionalSaveInstaller();
     private volatile LegacyModDetector.DetectionResult pendingLegacyDetection = LegacyModDetector.DetectionResult.EMPTY;
     private volatile boolean lastRunWasRepair = false;
     private volatile boolean lastRunWasUserTriggered = false;
@@ -660,11 +669,19 @@ public final class UpdateSessionController {
     }
 
     public boolean hasOptionalGroups() {
-        return !availableOptionalGroups.isEmpty();
+        return !availableOptionalItems.isEmpty() || !availableOptionalGroups.isEmpty();
+    }
+
+    public boolean hasOptionalItems() {
+        return !availableOptionalItems.isEmpty();
     }
 
     public List<OptionalGroupSpec> availableOptionalGroups() {
         return availableOptionalGroups;
+    }
+
+    public List<OptionalItemSpec> availableOptionalItems() {
+        return availableOptionalItems;
     }
 
     public List<OptionalGroupResolver.GroupSummary> optionalGroupSummaries() {
@@ -673,6 +690,23 @@ public final class UpdateSessionController {
 
     public Set<String> undecidedOptionalGroupIds() {
         return undecidedOptionalGroupIds;
+    }
+
+    public Set<String> undecidedOptionalItemIds() {
+        return undecidedOptionalItemIds;
+    }
+
+    public Map<String, OptionalItemInstallStatusChecker.ItemInstallState> computeOptionalItemInstallStates() {
+        LocalState state = StateStore.load(instanceRoot).state();
+        return installStatusChecker.checkAll(instanceRoot, availableOptionalItems, state);
+    }
+
+    public boolean deleteInstalledOptionalSaveIfConfirmed(String itemId) throws java.io.IOException {
+        boolean deleted = optionalSaveInstaller.deleteManagedSaveIfConfirmed(instanceRoot, itemId);
+        if (deleted) {
+            logger.info("Player explicitly confirmed deletion of managed optional save item: " + itemId);
+        }
+        return deleted;
     }
 
     public LegacyModDetector.DetectionResult pendingLegacyDetection() {
@@ -743,6 +777,26 @@ public final class UpdateSessionController {
         Files.deleteIfExists(OptionalGroupStore.optionsFilePath(instanceRoot));
         this.currentUserPrefs = updated;
         logger.info("Saved optional_group_selections to config/chiffon-updater-user.json: " + merged);
+    }
+
+    public void saveOptionalItemSelections(Map<String, Boolean> selections) throws java.io.IOException {
+        UserPreferences latest = loadCurrentUserPreferences();
+        Map<String, Boolean> merged = new LinkedHashMap<>(latest.optionalItemSelections());
+        merged.putAll(selections);
+        UserPreferences updated = latest.withOptionalItemSelections(merged);
+        UserPreferencesStore.save(instanceRoot, updated);
+        this.currentUserPrefs = updated;
+        logger.info("Saved optional_item_selections to config/chiffon-updater-user.json: " + merged.size() + " item(s)");
+    }
+
+    public void applyOptionalItemSelectionsAndSync(Map<String, Boolean> selections) throws java.io.IOException {
+        saveOptionalItemSelections(selections);
+        if (!workerRunning.compareAndSet(false, true)) {
+            return;
+        }
+        gateCleared.set(false);
+        this.lastRunWasUserTriggered = true;
+        spawnWorker(true, false);
     }
 
     /**
@@ -1317,6 +1371,7 @@ public final class UpdateSessionController {
 
             // One-time migration from legacy .chiffon-options.json into config/chiffon-updater-user.json (P3-2)
             List<OptionalGroupSpec> releaseOptionalGroups = verifiedRelease.manifest().optionalGroups();
+            List<OptionalItemSpec> releaseOptionalItems = verifiedRelease.manifest().optionalItems();
             if (!releaseOptionalGroups.isEmpty() && Files.exists(OptionalGroupStore.optionsFilePath(instanceRoot))) {
                 try {
                     userPrefs = UserPreferencesStore.migrateLegacyOptionsIfPresent(instanceRoot, releaseOptionalGroups);
@@ -1326,8 +1381,34 @@ public final class UpdateSessionController {
                     logger.warn("Failed to migrate legacy .chiffon-options.json: " + e.getMessage());
                 }
             }
-            this.startupOptionalGroupsPending = !releaseOptionalGroups.isEmpty()
-                    && OptionalGroupResolver.hasUndecidedGroups(releaseOptionalGroups, userPrefs.optionalGroupSelections());
+            if (!releaseOptionalItems.isEmpty()) {
+                OptionalItemResolver.MigrationResult itemMig = OptionalItemResolver.migrateGroupSelectionsToItems(
+                        releaseOptionalItems,
+                        userPrefs.optionalItemSelections(),
+                        userPrefs.optionalGroupSelections(),
+                        Optional.empty()
+                );
+                if (itemMig.migratedAny()) {
+                    try {
+                        userPrefs = userPrefs.withOptionalItemSelections(itemMig.mergedItemSelections());
+                        UserPreferencesStore.save(instanceRoot, userPrefs);
+                        this.currentUserPrefs = userPrefs;
+                        logger.info("Migrated legacy optional_group_selections into per-item optional_item_selections ("
+                                + itemMig.mergedItemSelections().size() + " item(s))");
+                    } catch (java.io.IOException e) {
+                        logger.warn("Failed to persist migrated optional_item_selections: " + e.getMessage());
+                    }
+                }
+                this.startupOptionalGroupsPending = !OptionalItemResolver.findNewlyDiscoveredItemIds(
+                        releaseOptionalItems,
+                        userPrefs.optionalItemSelections(),
+                        userPrefs.optionalGroupSelections(),
+                        Optional.empty()
+                ).isEmpty();
+            } else {
+                this.startupOptionalGroupsPending = !releaseOptionalGroups.isEmpty()
+                        && OptionalGroupResolver.hasUndecidedGroups(releaseOptionalGroups, userPrefs.optionalGroupSelections());
+            }
 
             // 3b. Strict Pre-Download Agreement Gate (Key A -> Key B -> Environment -> Agreement -> Passcode / Download)
             Optional<AgreementManifest> agreementOpt = verifiedRelease.manifest().agreement();
@@ -1416,13 +1497,13 @@ public final class UpdateSessionController {
             VerifiedIndexToml verifiedIndex = verifier.verifyIndexToml(verifiedPack, rawIndexBytes);
             VerifiedSignatureChain chain = new VerifiedSignatureChain(verifiedRelease, verifiedPack, verifiedIndex);
 
-            // Cache optional groups metadata & known sizes for Startup Gate and Config/Main Menu screens (§4.4, Stage 11)
+            // Cache optional items/groups metadata & known sizes for Startup Gate and Config/Main Menu screens (v0.2.1 UX-OPT-001)
             this.availableOptionalGroups = verifiedRelease.manifest().optionalGroups();
-            this.optionalGroupsEnabled = !this.availableOptionalGroups.isEmpty();
-            if (!this.availableOptionalGroups.isEmpty()) {
+            List<PackFileSpec> directSpecs = List.of();
+            if (verifiedRelease.manifest().hasOptionalContent()) {
                 try {
                     IndexToml parsedIdx = IndexTomlParser.parse(verifiedIndex.rawBytes(), new PathSafetyPolicy());
-                    List<PackFileSpec> directSpecs = parsedIdx.files().stream()
+                    directSpecs = parsedIdx.files().stream()
                             .filter(e -> !e.metafile())
                             .map(e -> new PackFileSpec(
                                     e.effectiveLocalRelativePath(),
@@ -1437,17 +1518,64 @@ public final class UpdateSessionController {
                                     e.extract(),
                                     e.extractDir(),
                                     e.sizeBytes(),
-                                    e.group()
+                                    e.group(),
+                                    e.optionalItemId()
                             ))
                             .toList();
-                    this.optionalGroupSummaries = OptionalGroupResolver.summarizeGroups(directSpecs, this.availableOptionalGroups);
                 } catch (Exception ignored) {
-                    this.optionalGroupSummaries = OptionalGroupResolver.summarizeGroups(List.of(), this.availableOptionalGroups);
+                    directSpecs = List.of();
                 }
+            }
+            List<OptionalItemSpec> resolvedItems = !verifiedRelease.manifest().optionalItems().isEmpty()
+                    ? verifiedRelease.manifest().optionalItems()
+                    : OptionalItemResolver.synthesizeItemsFromLegacyRelease(this.availableOptionalGroups, directSpecs);
+            this.availableOptionalItems = resolvedItems;
+            this.optionalGroupsEnabled = !this.availableOptionalItems.isEmpty() || !this.availableOptionalGroups.isEmpty();
 
-                // Stage 11 Pre-Download Optional Components Gate:
-                // Only prompt when release.json contains optional groups that have NOT yet been decided
-                // in config/chiffon-updater-user.json (optional_group_selections).
+            if (!this.availableOptionalGroups.isEmpty()) {
+                this.optionalGroupSummaries = OptionalGroupResolver.summarizeGroups(directSpecs, this.availableOptionalGroups);
+            } else {
+                this.optionalGroupSummaries = List.of();
+            }
+
+            if (!this.availableOptionalItems.isEmpty()) {
+                Optional<OptionalGroupSelection> legacyDot = Files.exists(OptionalGroupStore.optionsFilePath(instanceRoot))
+                        ? Optional.of(OptionalGroupStore.load(instanceRoot))
+                        : Optional.empty();
+                OptionalItemResolver.MigrationResult mig = OptionalItemResolver.migrateGroupSelectionsToItems(
+                        this.availableOptionalItems,
+                        userPrefs.optionalItemSelections(),
+                        userPrefs.optionalGroupSelections(),
+                        legacyDot
+                );
+                if (mig.migratedAny()) {
+                    userPrefs = userPrefs.withOptionalItemSelections(mig.mergedItemSelections());
+                    UserPreferencesStore.save(instanceRoot, userPrefs);
+                    this.currentUserPrefs = userPrefs;
+                }
+                Set<String> newlyDiscovered = OptionalItemResolver.findNewlyDiscoveredItemIds(
+                        this.availableOptionalItems,
+                        userPrefs.optionalItemSelections(),
+                        userPrefs.optionalGroupSelections(),
+                        legacyDot
+                );
+                if (!newlyDiscovered.isEmpty()) {
+                    this.undecidedOptionalItemIds = newlyDiscovered;
+                    this.undecidedOptionalGroupIds = Set.of();
+                    logger.info("Discovered " + newlyDiscovered.size() + " new optional item(s); prompting folder selection once");
+                    Optional<Map<String, Boolean>> confirmedSelections = awaitUserOptionalGroupSelection();
+                    if (confirmedSelections.isEmpty()) {
+                        logger.info("Player cancelled optional item selection; aborting cleanly with zero downloads");
+                        return;
+                    }
+                    saveOptionalItemSelections(confirmedSelections.get());
+                    userPrefs = this.currentUserPrefs;
+                    this.undecidedOptionalItemIds = Set.of();
+                } else {
+                    this.undecidedOptionalItemIds = Set.of();
+                    this.undecidedOptionalGroupIds = Set.of();
+                }
+            } else if (!this.availableOptionalGroups.isEmpty()) {
                 List<OptionalGroupSpec> undecided = OptionalGroupResolver.findUndecidedGroups(
                         this.availableOptionalGroups,
                         userPrefs.optionalGroupSelections()
@@ -1471,8 +1599,8 @@ public final class UpdateSessionController {
                     this.undecidedOptionalGroupIds = Set.of();
                 }
             } else {
-                this.optionalGroupSummaries = List.of();
                 this.undecidedOptionalGroupIds = Set.of();
+                this.undecidedOptionalItemIds = Set.of();
             }
 
             // 4. Plan -> Stage -> Commit with generic DownloadAuthorizer, PasscodePromptCallback, and live DownloadRuntimeControl

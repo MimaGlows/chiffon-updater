@@ -1,290 +1,363 @@
 import {
   apiRequest,
   clearEl,
-  closeModal,
   el,
   formatBytes,
-  openConfirmModal,
   openModal,
   showToast,
   uploadBinary
 } from './api.js';
-import { openModrinthSearchModal } from './page-content.js';
+import { openBothSideConfirmModal, openModrinthSearchModal } from './page-content.js';
+
+const FOLDER_META = {
+  SHADERPACK: {
+    title: '光影包',
+    dir: 'shaderpacks/',
+    addLabel: '+ 添加光影包',
+    accept: '.zip',
+    supportsModrinth: true,
+    modrinthType: 'shader',
+    desc: '玩家可按显卡性能逐项勾选下载，切换后热重载资源生效。'
+  },
+  RESOURCEPACK: {
+    title: '资源包',
+    dir: 'resourcepacks/',
+    addLabel: '+ 添加资源包',
+    accept: '.zip',
+    supportsModrinth: true,
+    modrinthType: 'resourcepack',
+    desc: '材质、汉化与音效包，支持逐项独立勾选与热重载生效。'
+  },
+  MOD: {
+    title: '模组',
+    dir: 'mods/',
+    addLabel: '+ 添加可选模组',
+    accept: '.jar',
+    supportsModrinth: true,
+    modrinthType: 'mod',
+    desc: '仅建议加入纯客户端（client）模组；所有可选模组均硬性隔离，绝不进入服务端索引。'
+  },
+  SAVES: {
+    title: '存档',
+    dir: 'saves/',
+    addLabel: '+ 添加存档包',
+    accept: '.zip',
+    supportsModrinth: false,
+    modrinthType: null,
+    desc: '玩家客户端可下载的单人世界包（上传时自动校验 level.dat 与防 Zip Slip，绝不同步服务器运行存档）。'
+  }
+};
 
 const APPLY_MODE_LABELS = {
-  restart: '重启游戏生效',
-  reload_resources: '免重启重载资源生效',
+  restart: '需重启游戏',
+  reload_resources: '热重载生效',
   immediate: '立即生效'
 };
 
-const CATEGORY_LABELS = {
-  MOD: '可选模组',
-  SHADERPACK: '光影包',
-  RESOURCEPACK: '资源包'
-};
-
 export async function renderOptionalPage(container, ctx) {
-  const [groupsRes, modsRes] = await Promise.all([
-    apiRequest('/api/workbench/optional-groups', { method: 'GET' }),
-    apiRequest('/api/workbench/mods', { method: 'GET' })
-  ]);
+  const collapsedState = {
+    SHADERPACK: false,
+    RESOURCEPACK: false,
+    MOD: false,
+    SAVES: false
+  };
 
-  const groups = groupsRes.optional_groups || [];
-  const requiredMods = (modsRes.mods || []).filter((m) => !m.optional_group_id);
+  async function reload() {
+    const [optRes, modsRes] = await Promise.all([
+      apiRequest('/api/workbench/optional-content', { method: 'GET' }),
+      apiRequest('/api/workbench/mods', { method: 'GET' })
+    ]);
 
-  clearEl(container);
+    const categories = optRes.categories || [];
+    const allMods = modsRes.mods || [];
+    const requiredMods = allMods.filter((m) => !m.optional && !m.optional_group_id && m.side !== 'server');
+    const limits = optRes.limits || {};
 
-  container.appendChild(el('div', { className: 'card' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: '可选下载内容分组' }),
-        el('p', {
-          className: 'card-desc',
-          text: '把光影包、高清资源包或可选辅助模组放进可选组，玩家在游戏内可按电脑配置自由勾选开关。'
-        })
-      ),
-      el('button', {
-        type: 'button',
-        className: 'btn btn-primary',
-        text: '+ 新建可选分组',
-        onClick: () => openGroupFormModal(null, () => renderOptionalPage(container, ctx))
-      })
-    )
-  ));
+    clearEl(container);
 
-  if (groups.length === 0) {
-    container.appendChild(el('div', { className: 'card' },
-      el('div', { className: 'empty-state' },
-        el('strong', { text: '还没有创建可选分组' }),
-        el('span', { text: '点击右上角「+ 新建可选分组」，例如创建“光影包”或“高清材质包”分组。' })
-      )
-    ));
-    return;
-  }
-
-  for (const g of groups) {
-    const title = (g.name && (g.name.zh_cn || g.name.en_us)) || g.id;
-    const desc = (g.description && (g.description.zh_cn || g.description.en_us)) || '';
-    const items = g.items || [];
-
-    const groupCard = el('div', { className: 'card stack-md' },
+    // Top overview card
+    container.appendChild(el('div', { className: 'card stack-sm' },
       el('div', { className: 'card-header' },
         el('div', null,
-          el('div', { className: 'row-title' },
-            el('h3', { className: 'card-title', text: title }),
-            el('span', { className: 'badge badge-neutral mono', text: g.id }),
-            g.default_enabled
-              ? el('span', { className: 'badge badge-green', text: '默认开启' })
-              : el('span', { className: 'badge badge-neutral', text: '默认关闭' }),
-            el('span', { className: 'badge badge-blue', text: APPLY_MODE_LABELS[g.apply_mode] || g.apply_mode })
-          ),
-          desc ? el('p', { className: 'card-desc', text: desc }) : null
-        ),
-        el('div', { className: 'row' },
-          el('button', {
-            type: 'button',
-            className: 'btn btn-sm',
-            text: '编辑分组',
-            onClick: () => openGroupFormModal(g, () => renderOptionalPage(container, ctx))
-          }),
-          el('button', {
-            type: 'button',
-            className: 'btn btn-sm btn-danger-soft',
-            text: '删除分组',
-            onClick: async () => {
-              const ok = await openConfirmModal({
-                title: '删除可选分组',
-                message: '确认删除可选分组「' + title + '」？分组内的可选模组会自动移回必装模组列表，光影与资源包将从该组移除。',
-                confirmText: '确认删除',
-                danger: true
-              });
-              if (!ok) return;
-              try {
-                await apiRequest('/api/workbench/optional-groups/' + encodeURIComponent(g.id) + '?move_mods_to_required=true', {
-                  method: 'DELETE'
-                });
-                showToast('已删除可选分组：' + title, 'ok');
-                await renderOptionalPage(container, ctx);
-              } catch (e) {
-                showToast(e.message, 'err');
-              }
-            }
+          el('h3', { className: 'card-title', text: '可选下载内容（固定分类文件夹）' }),
+          el('p', {
+            className: 'card-desc',
+            text: '按光影包 / 资源包 / 模组 / 存档四个固定文件夹直接管理条目，无需先建分组；玩家端可对每个条目独立勾选并实时查看本地安装状态。'
           })
         )
-      ),
-
-      // Three explicit entry buttons per group
-      el('div', { className: 'row' },
-        el('button', {
-          type: 'button',
-          className: 'btn btn-sm btn-soft',
-          text: '+ 添加光影包',
-          onClick: () => openAddItemModal({
-            group: g,
-            category: 'SHADERPACK',
-            requiredMods,
-            ctx,
-            onChanged: () => renderOptionalPage(container, ctx)
-          })
-        }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-sm btn-soft',
-          text: '+ 添加资源包',
-          onClick: () => openAddItemModal({
-            group: g,
-            category: 'RESOURCEPACK',
-            requiredMods,
-            ctx,
-            onChanged: () => renderOptionalPage(container, ctx)
-          })
-        }),
-        el('button', {
-          type: 'button',
-          className: 'btn btn-sm btn-soft',
-          text: '+ 添加可选模组',
-          onClick: () => openAddItemModal({
-            group: g,
-            category: 'MOD',
-            requiredMods,
-            ctx,
-            onChanged: () => renderOptionalPage(container, ctx)
-          })
-        })
       )
-    );
+    ));
 
-    if (items.length === 0) {
-      groupCard.appendChild(el('div', { className: 'empty-state', text: '该分组下暂无内容，请点击上方按钮添加光影、资源包或可选模组。' }));
-    } else {
-      const table = el('div', { className: 'list-table' });
-      for (const item of items) {
-        const isMod = item.category === 'MOD';
-        const actions = [];
-        if (isMod) {
-          actions.push(el('button', {
+    // Render 4 fixed collapsible folders
+    for (const catData of categories) {
+      const catId = catData.id;
+      const meta = FOLDER_META[catId] || {
+        title: (catData.name && catData.name.zh_cn) || catId,
+        dir: (catData.target_dir || '') + '/',
+        addLabel: '+ 添加内容',
+        accept: '.zip',
+        supportsModrinth: false,
+        modrinthType: null,
+        desc: ''
+      };
+      const items = catData.items || [];
+      const isCollapsed = !!collapsedState[catId];
+      const totalSizeText = catData.total_bytes >= 0 ? formatBytes(catData.total_bytes) : '含未知大小项';
+
+      const folderCard = el('div', { className: 'card opt-folder' });
+
+      const chevronBtn = el('button', {
+        type: 'button',
+        className: 'opt-folder-toggle',
+        onClick: () => {
+          collapsedState[catId] = !collapsedState[catId];
+          renderFolderBody();
+        }
+      },
+        el('span', { className: 'opt-folder-chevron', text: isCollapsed ? '▸' : '▾' }),
+        el('strong', { className: 'opt-folder-title', text: meta.title }),
+        el('span', { className: 'badge badge-neutral mono', text: meta.dir }),
+        el('span', { className: 'badge badge-blue', text: items.length + ' 项 · ' + totalSizeText })
+      );
+
+      const selectAllBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-ghost',
+        text: '全选默认',
+        disabled: items.length === 0,
+        onClick: async () => {
+          try {
+            await apiRequest('/api/workbench/optional-content/categories/' + encodeURIComponent(catId), {
+              method: 'PUT',
+              json: { default_enabled: true }
+            });
+            showToast('已将「' + meta.title + '」全部条目设为默认勾选', 'ok');
+            await reload();
+          } catch (e) {
+            showToast(e.message, 'err');
+          }
+        }
+      });
+
+      const deselectAllBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-ghost',
+        text: '全不选',
+        disabled: items.length === 0,
+        onClick: async () => {
+          try {
+            await apiRequest('/api/workbench/optional-content/categories/' + encodeURIComponent(catId), {
+              method: 'PUT',
+              json: { default_enabled: false }
+            });
+            showToast('已将「' + meta.title + '」全部条目设为默认不选', 'ok');
+            await reload();
+          } catch (e) {
+            showToast(e.message, 'err');
+          }
+        }
+      });
+
+      const addBtn = el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-primary',
+        text: meta.addLabel,
+        onClick: () => openAddItemModal({
+          category: catId,
+          meta,
+          requiredMods,
+          limits,
+          ctx,
+          onChanged: reload
+        })
+      });
+
+      const head = el('div', { className: 'opt-folder-head' },
+        chevronBtn,
+        el('div', { className: 'row' }, selectAllBtn, deselectAllBtn, addBtn)
+      );
+      folderCard.appendChild(head);
+
+      const bodyWrap = el('div', { className: 'opt-folder-body stack-sm' });
+      folderCard.appendChild(bodyWrap);
+
+      function renderFolderBody() {
+        const collapsedNow = !!collapsedState[catId];
+        const chev = chevronBtn.querySelector('.opt-folder-chevron');
+        if (chev) chev.textContent = collapsedNow ? '▸' : '▾';
+        bodyWrap.classList.toggle('hidden', collapsedNow);
+        if (collapsedNow) return;
+
+        clearEl(bodyWrap);
+        if (meta.desc) {
+          bodyWrap.appendChild(el('p', { className: 'card-desc', text: meta.desc }));
+        }
+
+        if (catId === 'SAVES') {
+          bodyWrap.appendChild(el('div', {
+            className: 'callout warn-callout',
+            text: '⚠️ 隐私与授权提醒：存档包可能包含建筑作品、玩家背包/UUID/坐标等数据，请服主在添加与发布前自行确认内容授权。此处仅面向玩家提供客户端单人世界下载，绝不会同步或覆写专用服务器运行存档。'
+          }));
+        }
+
+        if (items.length === 0) {
+          bodyWrap.appendChild(el('div', {
+            className: 'empty-state',
+            text: '「' + meta.title + '」文件夹暂无条目，点击右上角「' + meta.addLabel + '」直接添加。'
+          }));
+          return;
+        }
+
+        const list = el('div', { className: 'list-table' });
+        for (const item of items) {
+          const defaultChk = el('input', {
+            type: 'checkbox',
+            checked: !!item.default_enabled,
+            title: '玩家首次更新时是否默认勾选',
+            onChange: async (e) => {
+              const nextVal = e.target.checked;
+              try {
+                await apiRequest('/api/workbench/optional-content/items/' + encodeURIComponent(item.id), {
+                  method: 'PUT',
+                  json: { default_enabled: nextVal }
+                });
+                showToast('已更新默认勾选：' + item.name, 'ok');
+                await reload();
+              } catch (err) {
+                e.target.checked = !nextVal;
+                showToast(err.message, 'err');
+              }
+            }
+          });
+
+          const pubBadge = item.published_state === 'published'
+            ? el('span', { className: 'badge badge-green', text: '已发布' })
+            : el('span', { className: 'badge badge-amber', text: '待发布' });
+
+          const modeBadge = el('span', {
+            className: 'badge badge-blue',
+            text: APPLY_MODE_LABELS[item.apply_mode] || item.apply_mode || '需重启'
+          });
+
+          const sideWarnBadge = (catId === 'MOD' && item.side === 'both')
+            ? el('span', { className: 'badge badge-red', text: '双端模组 · 注意进服依赖' })
+            : null;
+
+          const editBtn = el('button', {
             type: 'button',
             className: 'btn btn-sm btn-soft',
-            text: '移回必装',
+            text: '编辑',
+            onClick: () => openEditItemModal(item, reload)
+          });
+
+          const moveBackBtn = catId === 'MOD'
+            ? el('button', {
+                type: 'button',
+                className: 'btn btn-sm',
+                text: '移回必装',
+                onClick: async () => {
+                  try {
+                    await apiRequest(
+                      '/api/workbench/optional-content/items/' + encodeURIComponent(item.id) + '?move_to_required=true',
+                      { method: 'DELETE' }
+                    );
+                    showToast('已移回必装模组：' + item.name, 'ok');
+                    await reload();
+                  } catch (e) {
+                    showToast(e.message, 'err');
+                  }
+                }
+              })
+            : null;
+
+          const delBtn = el('button', {
+            type: 'button',
+            className: 'btn btn-sm btn-danger-soft',
+            text: '删除',
             onClick: async () => {
               try {
                 await apiRequest(
-                  '/api/workbench/optional-groups/' + encodeURIComponent(g.id)
-                  + '/items/' + encodeURIComponent(item.id) + '?move_to_required=true',
+                  '/api/workbench/optional-content/items/' + encodeURIComponent(item.id),
                   { method: 'DELETE' }
                 );
-                showToast('已移回必装模组：' + (item.display_name || item.filename), 'ok');
-                await renderOptionalPage(container, ctx);
+                showToast('已删除单项条目：' + item.name, 'ok');
+                await reload();
               } catch (e) {
                 showToast(e.message, 'err');
               }
             }
-          }));
-        }
-        actions.push(el('button', {
-          type: 'button',
-          className: 'btn btn-sm btn-danger-soft',
-          text: '删除',
-          onClick: async () => {
-            try {
-              await apiRequest(
-                '/api/workbench/optional-groups/' + encodeURIComponent(g.id)
-                + '/items/' + encodeURIComponent(item.id) + '?move_to_required=false',
-                { method: 'DELETE' }
-              );
-              showToast('已移除：' + (item.display_name || item.filename), 'ok');
-              await renderOptionalPage(container, ctx);
-            } catch (e) {
-              showToast(e.message, 'err');
-            }
-          }
-        }));
+          });
 
-        table.appendChild(el('div', { className: 'list-row' },
-          el('div', { className: 'row-main' },
-            el('div', { className: 'row-title' },
-              el('span', { text: item.display_name || item.filename }),
-              el('span', { className: 'badge badge-blue', text: CATEGORY_LABELS[item.category] || item.category }),
-              item.source_type === 'MODRINTH'
-                ? el('span', { className: 'badge badge-green', text: 'Modrinth' })
-                : el('span', { className: 'badge badge-neutral', text: '本地文件' })
+          const metaText = [
+            item.filename || item.target_rel_path,
+            item.world_folder_name ? ('世界目录 saves/' + item.world_folder_name) : item.target_rel_path,
+            item.size_bytes >= 0 ? formatBytes(item.size_bytes) : '大小未知'
+          ].join(' · ');
+
+          list.appendChild(el('div', { className: 'list-row' },
+            el('div', { className: 'row-main' },
+              el('div', { className: 'row-title' },
+                el('label', { className: 'check-row opt-item-check' },
+                  defaultChk,
+                  el('span', { text: item.name || item.filename })
+                ),
+                pubBadge,
+                modeBadge,
+                sideWarnBadge,
+                item.source_type === 'MODRINTH'
+                  ? el('span', { className: 'badge badge-neutral', text: 'Modrinth' })
+                  : el('span', { className: 'badge badge-neutral', text: '本地文件' })
+              ),
+              el('div', { className: 'row-meta mono', text: metaText })
             ),
-            el('div', { className: 'row-meta mono', text: item.filename + ' · ' + formatBytes(item.size_bytes) })
-          ),
-          el('div', { className: 'row-actions' }, actions)
-        ));
+            el('div', { className: 'row-actions' }, editBtn, moveBackBtn, delBtn)
+          ));
+        }
+        bodyWrap.appendChild(list);
       }
-      groupCard.appendChild(table);
+
+      renderFolderBody();
+      container.appendChild(folderCard);
     }
-    container.appendChild(groupCard);
   }
+
+  await reload();
 }
 
-function openGroupFormModal(existing, onSaved) {
-  const isEdit = !!existing;
-  const idInput = el('input', {
-    type: 'text',
-    value: existing ? existing.id : '',
-    disabled: isEdit,
-    placeholder: '英文标识，如 shaders_high 或 hd_resources'
-  });
-  const nameZhInput = el('input', {
-    type: 'text',
-    value: (existing && existing.name && existing.name.zh_cn) || '',
-    placeholder: '例如：高清光影包'
-  });
-  const nameEnInput = el('input', {
-    type: 'text',
-    value: (existing && existing.name && existing.name.en_us) || '',
-    placeholder: '例如：High-End Shaders（可选）'
-  });
-  const descZhInput = el('textarea', {
-    value: (existing && existing.description && existing.description.zh_cn) || '',
-    placeholder: '向玩家说明该可选包的用途和配置要求'
-  });
-  const defaultChk = el('input', {
-    type: 'checkbox',
-    checked: existing ? !!existing.default_enabled : false
-  });
-  const modeSel = el('select', null,
-    el('option', { value: 'reload_resources', text: '免重启重载资源（推荐纯光影/资源包）', selected: !existing || existing.apply_mode === 'reload_resources' }),
-    el('option', { value: 'restart', text: '需重启游戏（包含模组时必选）', selected: existing && existing.apply_mode === 'restart' }),
-    el('option', { value: 'immediate', text: '立即生效', selected: existing && existing.apply_mode === 'immediate' })
-  );
+function openEditItemModal(item, onSaved) {
+  let name = item.name || item.filename || '';
+  let defaultEnabled = !!item.default_enabled;
+  let applyMode = item.apply_mode || 'restart';
+  let worldFolderName = item.world_folder_name || '';
+  let requiresText = (item.requires || []).join(', ');
+  let conflictsText = (item.conflicts || []).join(', ');
+  let handle = null;
+
+  const parseCsv = (s) => s.split(',').map((x) => x.trim()).filter(Boolean);
 
   const saveBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: isEdit ? '保存分组修改' : '创建分组',
+    text: '保存修改',
     onClick: async () => {
-      const id = idInput.value.trim();
-      const nameZh = nameZhInput.value.trim();
-      if (!id || !nameZh) {
-        showToast('请填写分组标识 ID 与中文名称', 'warn');
-        return;
-      }
-      const payload = {
-        id,
-        name: { zh_cn: nameZh, en_us: nameEnInput.value.trim() || nameZh },
-        description: descZhInput.value.trim() ? { zh_cn: descZhInput.value.trim() } : {},
-        default_enabled: defaultChk.checked,
-        apply_mode: modeSel.value
-      };
       try {
         saveBtn.disabled = true;
-        if (isEdit) {
-          await apiRequest('/api/workbench/optional-groups/' + encodeURIComponent(id), {
-            method: 'PUT',
-            json: payload
-          });
-        } else {
-          await apiRequest('/api/workbench/optional-groups', {
-            method: 'POST',
-            json: payload
-          });
+        const payload = {
+          name: name.trim(),
+          default_enabled: defaultEnabled,
+          apply_mode: applyMode,
+          requires: parseCsv(requiresText),
+          conflicts: parseCsv(conflictsText)
+        };
+        if (item.category === 'SAVES' && worldFolderName.trim()) {
+          payload.world_folder_name = worldFolderName.trim();
         }
-        showToast(isEdit ? '分组已更新' : '已创建可选分组', 'ok');
-        closeModal();
+        await apiRequest('/api/workbench/optional-content/items/' + encodeURIComponent(item.id), {
+          method: 'PUT',
+          json: payload
+        });
+        showToast('已更新条目：' + name, 'ok');
+        handle.close();
         if (typeof onSaved === 'function') await onSaved();
       } catch (e) {
         showToast(e.message, 'err');
@@ -294,187 +367,298 @@ function openGroupFormModal(existing, onSaved) {
     }
   });
 
-  openModal({
-    title: isEdit ? '编辑可选分组' : '新建可选分组',
+  const bodyNodes = [
+    el('div', { className: 'field' },
+      el('label', { text: '条目显示名称' }),
+      el('input', { type: 'text', value: name, onInput: (e) => { name = e.target.value; } })
+    ),
+    item.category === 'SAVES'
+      ? el('div', { className: 'field' },
+          el('label', { text: '客户端解压世界目录名（位于 saves/ 下，重名默认另存绝不覆盖）' }),
+          el('input', { type: 'text', value: worldFolderName, onInput: (e) => { worldFolderName = e.target.value; } })
+        )
+      : null,
+    el('div', { className: 'field' },
+      el('label', { text: '生效方式' }),
+      el('select', { onChange: (e) => { applyMode = e.target.value; } },
+        el('option', { value: 'immediate', text: '立即生效（推荐用于存档包）', selected: applyMode === 'immediate' }),
+        el('option', { value: 'reload_resources', text: '热重载资源生效（推荐用于光影/资源包）', selected: applyMode === 'reload_resources' }),
+        el('option', { value: 'restart', text: '需重启游戏生效（推荐用于模组）', selected: applyMode === 'restart' })
+      )
+    ),
+    el('label', { className: 'check-row' },
+      el('input', { type: 'checkbox', checked: defaultEnabled, onChange: (e) => { defaultEnabled = e.target.checked; } }),
+      el('span', { text: '玩家首次更新时默认勾选此条目' })
+    ),
+    el('div', { className: 'field' },
+      el('label', { text: '前置依赖条目/分组 ID（可选，英文逗号分隔）' }),
+      el('input', { type: 'text', value: requiresText, placeholder: '例如 item-xxx, shaders', onInput: (e) => { requiresText = e.target.value; } })
+    ),
+    el('div', { className: 'field' },
+      el('label', { text: '互斥冲突条目/分组 ID（可选，英文逗号分隔）' }),
+      el('input', { type: 'text', value: conflictsText, placeholder: '例如 item-yyy', onInput: (e) => { conflictsText = e.target.value; } })
+    )
+  ].filter(Boolean);
+
+  handle = openModal({
+    title: '编辑可选条目 · ' + (item.name || item.filename),
     sizeClass: 'modal-sm',
-    bodyNodes: [
-      el('div', { className: 'field' }, el('label', { text: '分组 ID *' }), idInput),
-      el('div', { className: 'field' }, el('label', { text: '中文名称 *' }), nameZhInput),
-      el('div', { className: 'field' }, el('label', { text: '英文名称（可选）' }), nameEnInput),
-      el('div', { className: 'field' }, el('label', { text: '简介说明' }), descZhInput),
-      el('div', { className: 'field' }, el('label', { text: '生效方式' }), modeSel),
-      el('label', { className: 'check-row' }, defaultChk, el('span', { text: '新玩家首次安装时默认勾选开启' }))
-    ],
+    bodyNodes,
     footerNodes: [
-      el('button', { type: 'button', className: 'btn', text: '取消', onClick: closeModal }),
+      el('button', { type: 'button', className: 'btn', text: '取消', onClick: () => handle.close() }),
       saveBtn
     ]
   });
 }
 
-function openAddItemModal({ group, category, requiredMods, ctx, onChanged }) {
-  const catLabel = CATEGORY_LABELS[category] || category;
-  const projectType = category === 'SHADERPACK' ? 'shader' : (category === 'RESOURCEPACK' ? 'resourcepack' : 'mod');
-  const acceptExt = category === 'MOD' ? '.jar' : '.zip';
-
-  let activeTab = 'upload';
-  let modalHandle = null;
+function openAddItemModal({ category, meta, requiredMods, limits, ctx, onChanged }) {
+  let tab = 'upload';
+  let localPath = '';
+  let customName = '';
+  let defaultEnabled = false;
+  let handle = null;
 
   function renderBody() {
-    const { body } = modalHandle;
+    const { body } = handle;
     clearEl(body);
 
-    const tabs = el('div', { className: 'tabs-bar' },
+    const tabsBar = el('div', { className: 'tabs-bar' },
       el('button', {
         type: 'button',
-        className: 'tab-pill' + (activeTab === 'upload' ? ' active' : ''),
+        className: 'tab-pill' + (tab === 'upload' ? ' active' : ''),
         text: '本地文件上传 / 路径导入',
-        onClick: () => { activeTab = 'upload'; renderBody(); }
+        onClick: () => { tab = 'upload'; renderBody(); }
       }),
-      el('button', {
-        type: 'button',
-        className: 'tab-pill' + (activeTab === 'modrinth' ? ' active' : ''),
-        text: '从 Modrinth 搜索安装',
-        onClick: () => {
-          closeModal();
-          openModrinthSearchModal({
-            projectType,
-            category,
-            optionalGroupId: group.id,
-            mcVersion: (ctx.packMeta && ctx.packMeta.mc_version) || '1.21.1',
-            onInstalled: onChanged
-          });
-        }
-      }),
+      meta.supportsModrinth
+        ? el('button', {
+            type: 'button',
+            className: 'tab-pill' + (tab === 'modrinth' ? ' active' : ''),
+            text: '从 Modrinth 搜索添加',
+            onClick: () => {
+              handle.close();
+              openModrinthSearchModal({
+                projectType: meta.modrinthType,
+                category,
+                optional: true,
+                mcVersion: (ctx.packMeta && ctx.packMeta.mc_version) || '1.21.1',
+                onInstalled: onChanged
+              });
+            }
+          })
+        : null,
       category === 'MOD'
         ? el('button', {
             type: 'button',
-            className: 'tab-pill' + (activeTab === 'move' ? ' active' : ''),
-            text: '从必装模组移入 (' + requiredMods.length + ')',
-            onClick: () => { activeTab = 'move'; renderBody(); }
+            className: 'tab-pill' + (tab === 'move' ? ' active' : ''),
+            text: '从必装模组移入',
+            onClick: () => { tab = 'move'; renderBody(); }
           })
         : null
     );
-    body.appendChild(tabs);
+    body.appendChild(tabsBar);
 
-    if (activeTab === 'upload') {
-      const fileInput = el('input', { type: 'file', accept: acceptExt });
+    if (category === 'SAVES') {
+      body.appendChild(el('div', {
+        className: 'callout warn-callout',
+        text: '请上传包含 level.dat 的标准单人世界 .zip 压缩包（支持根目录直接含 level.dat 或单层目录 <世界名>/level.dat）。请确认存档已清除敏感坐标/个人隐私并具备分发授权。'
+      }));
+    }
+
+    if (tab === 'upload') {
+      const capText = category === 'MOD'
+        ? formatBytes(limits.max_mod_upload_bytes || 67108864)
+        : (category === 'SAVES'
+            ? formatBytes(limits.max_save_upload_bytes || 536870912)
+            : formatBytes(limits.max_pack_item_upload_bytes || 268435456));
+
+      body.appendChild(el('div', { className: 'field' },
+        el('label', { text: '显示名称（可选，留空自动使用文件名或世界目录名）' }),
+        el('input', {
+          type: 'text',
+          value: customName,
+          placeholder: category === 'SAVES' ? '例如：空岛新手教学世界' : '留空自动识别',
+          onInput: (e) => { customName = e.target.value; }
+        })
+      ));
+
+      body.appendChild(el('label', { className: 'check-row' },
+        el('input', { type: 'checkbox', checked: defaultEnabled, onChange: (e) => { defaultEnabled = e.target.checked; } }),
+        el('span', { text: '添加后设为默认勾选' })
+      ));
+
+      const fileInput = el('input', { type: 'file', accept: meta.accept });
       const uploadBtn = el('button', {
         type: 'button',
         className: 'btn btn-primary',
-        text: '上传并加入该分组',
+        text: '流式上传到「' + meta.title + '」',
         onClick: async () => {
           const file = fileInput.files && fileInput.files[0];
           if (!file) {
-            showToast('请先选择本地文件', 'warn');
+            showToast('请先选择要上传的文件', 'warn');
             return;
           }
+          const doUpload = async (forceBoth) => {
+            const headers = {
+              'X-Chiffon-Category': category,
+              'X-Chiffon-Default-Enabled': defaultEnabled ? 'true' : 'false'
+            };
+            if (customName.trim()) {
+              headers['X-Chiffon-Name'] = encodeURIComponent(customName.trim());
+            }
+            if (forceBoth) {
+              headers['X-Chiffon-Force-Both-Side'] = 'true';
+            }
+            await uploadBinary('/api/workbench/optional-content/items', file, headers);
+            showToast('上传成功：' + file.name, 'ok');
+            handle.close();
+            if (typeof onChanged === 'function') await onChanged();
+          };
           try {
             uploadBtn.disabled = true;
-            await uploadBinary(
-              '/api/workbench/optional-groups/' + encodeURIComponent(group.id) + '/items',
-              file,
-              { 'X-Chiffon-Category': category }
-            );
-            showToast('已添加' + catLabel + '：' + file.name, 'ok');
-            closeModal();
-            await onChanged();
+            await doUpload(false);
           } catch (e) {
-            showToast(e.message, 'err');
+            if (e.status === 409 && e.code === 'both_side_confirmation_required') {
+              openBothSideConfirmModal(file.name, () => doUpload(true));
+            } else {
+              showToast(e.message, 'err');
+            }
           } finally {
             uploadBtn.disabled = false;
           }
         }
       });
 
-      const localPathInput = el('input', {
+      const localInput = el('input', {
         type: 'text',
-        placeholder: '或直接输入本机文件完整路径，例如 D:\\shaderpacks\\Complementary.zip'
+        value: localPath,
+        placeholder: '或输入本机绝对文件路径，例如 D:\\worlds\\skyblock.zip',
+        onInput: (e) => { localPath = e.target.value; }
       });
-      const importPathBtn = el('button', {
+      const localImportBtn = el('button', {
         type: 'button',
         className: 'btn btn-soft',
         text: '从本机路径导入',
         onClick: async () => {
-          const p = localPathInput.value.trim();
-          if (!p) {
+          if (!localPath.trim()) {
             showToast('请输入本机文件路径', 'warn');
             return;
           }
-          try {
-            importPathBtn.disabled = true;
-            await apiRequest('/api/workbench/optional-groups/' + encodeURIComponent(group.id) + '/items', {
+          const doImport = async (forceBoth) => {
+            await apiRequest('/api/workbench/optional-content/items', {
               method: 'POST',
-              json: { category, local_path: p }
+              json: {
+                category,
+                local_path: localPath.trim(),
+                name: customName.trim() || null,
+                default_enabled: defaultEnabled,
+                force_both_side: !!forceBoth
+              }
             });
-            showToast('已从本机路径导入' + catLabel, 'ok');
-            closeModal();
-            await onChanged();
+            showToast('导入成功', 'ok');
+            handle.close();
+            if (typeof onChanged === 'function') await onChanged();
+          };
+          try {
+            localImportBtn.disabled = true;
+            await doImport(false);
           } catch (e) {
-            showToast(e.message, 'err');
+            if (e.status === 409 && e.code === 'both_side_confirmation_required') {
+              openBothSideConfirmModal(localPath.trim(), () => doImport(true));
+            } else {
+              showToast(e.message, 'err');
+            }
           } finally {
-            importPathBtn.disabled = false;
+            localImportBtn.disabled = false;
           }
         }
       });
 
       body.appendChild(el('div', { className: 'subcard stack-sm' },
-        el('strong', { text: '方式 1：浏览器选择文件上传' }),
+        el('strong', { text: '方式一：浏览器流式上传（单文件上限 ' + capText + '）' }),
         fileInput,
         el('div', { className: 'row' }, uploadBtn)
       ));
-      body.appendChild(el('div', { className: 'subcard stack-sm' },
-        el('strong', { text: '方式 2：直接从本机磁盘路径导入（适合超大光影/材质包）' }),
-        localPathInput,
-        el('div', { className: 'row' }, importPathBtn)
-      ));
-      return;
-    }
 
-    if (activeTab === 'move') {
+      body.appendChild(el('div', { className: 'subcard stack-sm' },
+        el('strong', { text: '方式二：从本机磁盘路径直接拷贝导入' }),
+        el('div', { className: 'row' },
+          el('div', { className: 'row-main' }, localInput),
+          localImportBtn
+        )
+      ));
+    } else if (tab === 'move') {
       if (requiredMods.length === 0) {
-        body.appendChild(el('div', { className: 'empty-state', text: '当前没有可移入的必装模组。' }));
-        return;
-      }
-      const list = el('div', { className: 'list-table' });
-      for (const m of requiredMods) {
-        const moveBtn = el('button', {
-          type: 'button',
-          className: 'btn btn-sm btn-primary',
-          text: '移入此分组',
-          onClick: async () => {
-            try {
-              moveBtn.disabled = true;
-              await apiRequest('/api/workbench/optional-groups/' + encodeURIComponent(group.id) + '/items', {
-                method: 'POST',
-                json: { existing_mod_id: m.id }
-              });
-              showToast('已将模组移入可选分组：' + (m.display_name || m.filename), 'ok');
-              closeModal();
-              await onChanged();
-            } catch (e) {
-              showToast(e.message, 'err');
-              moveBtn.disabled = false;
-            }
-          }
+        body.appendChild(el('div', {
+          className: 'empty-state',
+          text: '当前没有可移入的必装模组（已自动排除仅服务端模组）。'
+        }));
+      } else {
+        body.appendChild(el('div', {
+          className: 'callout info-callout',
+          text: '建议优先仅移入「仅客户端 (client)」模组；若移入「双端 (both)」模组，系统将弹出强警告确认以防玩家未勾选时无法进服。'
+        }));
+        const sortedMods = requiredMods.slice().sort((a, b) => {
+          const aClient = a.side === 'client' ? 0 : 1;
+          const bClient = b.side === 'client' ? 0 : 1;
+          return aClient - bClient;
         });
-        list.appendChild(el('div', { className: 'list-row' },
-          el('div', { className: 'row-main' },
-            el('div', { className: 'row-title', text: m.display_name || m.filename }),
-            el('div', { className: 'row-meta mono', text: m.filename })
-          ),
-          moveBtn
-        ));
+        const list = el('div', { className: 'list-table' });
+        for (const m of sortedMods) {
+          const moveBtn = el('button', {
+            type: 'button',
+            className: 'btn btn-sm ' + (m.side === 'client' ? 'btn-soft' : 'btn-danger-soft'),
+            text: m.side === 'client' ? '移入可选' : '移入可选（双端警告）',
+            onClick: async () => {
+              const doMove = async (forceBoth) => {
+                await apiRequest('/api/workbench/optional-content/items', {
+                  method: 'POST',
+                  json: {
+                    existing_mod_id: m.id,
+                    default_enabled: defaultEnabled,
+                    force_both_side: !!forceBoth
+                  }
+                });
+                showToast('已移入可选模组：' + (m.display_name || m.filename), 'ok');
+                handle.close();
+                if (typeof onChanged === 'function') await onChanged();
+              };
+              try {
+                moveBtn.disabled = true;
+                await doMove(false);
+              } catch (e) {
+                if (e.status === 409 && e.code === 'both_side_confirmation_required') {
+                  openBothSideConfirmModal(m.display_name || m.filename, () => doMove(true));
+                } else {
+                  showToast(e.message, 'err');
+                }
+              } finally {
+                moveBtn.disabled = false;
+              }
+            }
+          });
+          list.appendChild(el('div', { className: 'list-row' },
+            el('div', { className: 'row-main' },
+              el('div', { className: 'row-title' },
+                el('span', { text: m.display_name || m.filename }),
+                m.side === 'client'
+                  ? el('span', { className: 'badge badge-green', text: '仅客户端' })
+                  : el('span', { className: 'badge badge-amber', text: '双端 (both)' })
+              ),
+              el('div', { className: 'row-meta mono', text: m.filename + ' · ' + formatBytes(m.size_bytes) })
+            ),
+            el('div', { className: 'row-actions' }, moveBtn)
+          ));
+        }
+        body.appendChild(list);
       }
-      body.appendChild(list);
     }
   }
 
-  modalHandle = openModal({
-    title: '向「' + ((group.name && (group.name.zh_cn || group.name.en_us)) || group.id) + '」添加' + catLabel,
+  handle = openModal({
+    title: meta.addLabel + ' · ' + meta.title,
     sizeClass: 'modal-md',
     bodyNodes: [],
-    footerNodes: [el('button', { type: 'button', className: 'btn', text: '关闭', onClick: closeModal })]
+    footerNodes: [el('button', { type: 'button', className: 'btn', text: '关闭', onClick: () => handle.close() })]
   });
   renderBody();
 }

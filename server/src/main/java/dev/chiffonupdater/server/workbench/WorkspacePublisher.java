@@ -353,11 +353,34 @@ public final class WorkspacePublisher implements AutoCloseable {
                 groupTotalBytes.put(g.id(), 0L);
                 groupUnknownSize.put(g.id(), Boolean.FALSE);
             }
+            Map<String, WorkspaceModels.WorkspaceOptionalGroup> synthCompatGroups = new LinkedHashMap<>();
+            List<dev.chiffonupdater.core.manifest.OptionalItemSpec> publishedOptionalItems = new ArrayList<>();
             long maxObservedBytes = 0L;
             ModrinthClientConfig mrConfig = buildModrinthConfig(ws);
 
             // 2a. Mods
             for (WorkspaceModels.WorkspaceMod mod : ws.mods()) {
+                boolean isOpt = mod.isOptional();
+                String compatGroup = null;
+                boolean effectiveDefault = true;
+                if (isOpt) {
+                    if (mod.optionalGroupId() != null) {
+                        compatGroup = mod.optionalGroupId();
+                        effectiveDefault = mod.optionalDefaultEnabled() || isGroupDefaultEnabled(ws, compatGroup);
+                    } else {
+                        compatGroup = dev.chiffonupdater.core.manifest.OptionalCategory.MOD.compatGroupId();
+                        effectiveDefault = mod.optionalDefaultEnabled();
+                        synthCompatGroups.computeIfAbsent(compatGroup, cid -> new WorkspaceModels.WorkspaceOptionalGroup(
+                                cid,
+                                dev.chiffonupdater.core.manifest.OptionalCategory.MOD.defaultLocalizedName(),
+                                Map.of(),
+                                false,
+                                ApplyMode.RESTART,
+                                List.of(),
+                                List.of()
+                        ));
+                    }
+                }
                 if (mod.sourceType() == WorkspaceModels.ContentSourceType.MODRINTH && mod.modrinth() != null
                         && mod.modrinth().downloadUrl() != null && !mod.modrinth().downloadUrl().isBlank()) {
                     String encodedUrl = mrConfig.rewriteDownloadUrl(mod.modrinth().downloadUrl());
@@ -372,8 +395,8 @@ public final class WorkspacePublisher implements AutoCloseable {
                             hashAlgo,
                             hashVal,
                             mod.sizeBytes(),
-                            mod.optionalGroupId() != null,
-                            isGroupDefaultEnabled(ws, mod.optionalGroupId()),
+                            isOpt,
+                            effectiveDefault,
                             mod.modrinth().projectId(),
                             mod.modrinth().versionId()
                     ));
@@ -385,15 +408,34 @@ public final class WorkspacePublisher implements AutoCloseable {
                     AtomicFileOps.writeAtomically(jobStagingDir.resolve(versionedMetaRel), pwBytes);
 
                     if (mod.side().appliesToClient()) {
-                        if (mod.optionalGroupId() != null) {
-                            recordGroupMetric(mod.optionalGroupId(), mod.sizeBytes(), groupFileCounts, groupTotalBytes, groupUnknownSize);
+                        if (isOpt) {
+                            recordGroupMetric(compatGroup, mod.sizeBytes(), groupFileCounts, groupTotalBytes, groupUnknownSize);
+                            publishedOptionalItems.add(new dev.chiffonupdater.core.manifest.OptionalItemSpec(
+                                    mod.id(),
+                                    dev.chiffonupdater.core.manifest.OptionalCategory.MOD,
+                                    mod.displayName(),
+                                    mod.filename(),
+                                    "mods/" + mod.filename(),
+                                    mod.sizeBytes(),
+                                    mod.sha256(),
+                                    mod.sha512(),
+                                    effectiveDefault,
+                                    mod.optionalApplyMode(),
+                                    dev.chiffonupdater.core.manifest.OptionalArchiveFormat.RAW,
+                                    compatGroup,
+                                    null,
+                                    null,
+                                    mod.optionalRequires(),
+                                    mod.optionalConflicts()
+                            ));
                         }
                         clientEntries.add(new PackwizTomlWriter.IndexEntryData(
                                 versionedMetaRel, null, pwSha256, true, false, false, null,
-                                mod.sizeBytes(), mod.optionalGroupId()
+                                mod.sizeBytes(), compatGroup, isOpt ? mod.id() : null
                         ));
                     }
-                    if (mod.side() != ModSide.CLIENT && mod.optionalGroupId() == null) {
+                    // Hard isolation guardrail: optional mods (even if side=BOTH) MUST NEVER enter server index
+                    if (mod.side() != ModSide.CLIENT && !isOpt) {
                         serverEntries.add(new PackwizTomlWriter.IndexEntryData(
                                 versionedMetaRel, null, pwSha256, true, false, false, null,
                                 mod.sizeBytes(), null
@@ -406,20 +448,40 @@ public final class WorkspacePublisher implements AutoCloseable {
                     }
                     Path src = store.resolveAssetPath(mod.assetRelPath());
                     String sha256 = HashUtil.sha256Hex(src);
+                    String sha512 = mod.sha512() != null ? mod.sha512() : HashUtil.sha512Hex(src);
                     long size = Files.size(src);
                     String targetRel = "mods/" + mod.filename();
                     String contentRel = PackArtifactPaths.contentAddressedPath(targetRel, sha256);
                     copyToStaging(src, jobStagingDir.resolve(contentRel));
 
                     if (mod.side().appliesToClient()) {
-                        if (mod.optionalGroupId() != null) {
-                            recordGroupMetric(mod.optionalGroupId(), size, groupFileCounts, groupTotalBytes, groupUnknownSize);
+                        if (isOpt) {
+                            recordGroupMetric(compatGroup, size, groupFileCounts, groupTotalBytes, groupUnknownSize);
+                            publishedOptionalItems.add(new dev.chiffonupdater.core.manifest.OptionalItemSpec(
+                                    mod.id(),
+                                    dev.chiffonupdater.core.manifest.OptionalCategory.MOD,
+                                    mod.displayName(),
+                                    mod.filename(),
+                                    targetRel,
+                                    size,
+                                    sha256,
+                                    sha512,
+                                    effectiveDefault,
+                                    mod.optionalApplyMode(),
+                                    dev.chiffonupdater.core.manifest.OptionalArchiveFormat.RAW,
+                                    compatGroup,
+                                    null,
+                                    null,
+                                    mod.optionalRequires(),
+                                    mod.optionalConflicts()
+                            ));
                         }
                         clientEntries.add(new PackwizTomlWriter.IndexEntryData(
-                                contentRel, targetRel, sha256, false, false, false, null, size, mod.optionalGroupId()
+                                contentRel, targetRel, sha256, false, false, false, null, size, compatGroup, isOpt ? mod.id() : null
                         ));
                     }
-                    if (mod.side() != ModSide.CLIENT && mod.optionalGroupId() == null) {
+                    // Hard isolation guardrail: optional mods (even if side=BOTH) MUST NEVER enter server index
+                    if (mod.side() != ModSide.CLIENT && !isOpt) {
                         serverEntries.add(new PackwizTomlWriter.IndexEntryData(
                                 contentRel, targetRel, sha256, false, false, false, null, size, null
                         ));
@@ -428,8 +490,70 @@ public final class WorkspacePublisher implements AutoCloseable {
                 }
             }
 
-            // 2b. Extra items (shaderpacks / resourcepacks)
+            // 2b. Extra items (shaderpacks / resourcepacks / client optional saves)
             for (WorkspaceModels.WorkspaceExtraItem item : ws.extraItems()) {
+                if (item.category() == WorkspaceModels.ExtraItemCategory.SAVES) {
+                    // Dedicated safe save channel: staged into object pool and declared ONLY in optional_items[],
+                    // NEVER in index-client-*.toml or index-server-*.toml.
+                    if (item.assetRelPath() == null) {
+                        throw new PublishFailureException("missing_asset", "Optional save missing archive file: " + item.filename());
+                    }
+                    Path src = store.resolveAssetPath(item.assetRelPath());
+                    dev.chiffonupdater.core.saves.SaveArchiveInspector.InspectionResult inspected =
+                            dev.chiffonupdater.core.saves.SaveArchiveInspector.inspect(src, item.effectiveWorldFolderName());
+                    String worldFolder = pathPolicy.validateSingleSaveFolderName(
+                            item.worldFolderName() != null ? item.worldFolderName() : inspected.suggestedWorldFolderName()
+                    );
+                    String sha256 = HashUtil.sha256Hex(src);
+                    String sha512 = item.sha512() != null ? item.sha512() : HashUtil.sha512Hex(src);
+                    long size = Files.size(src);
+                    String contentRel = PackArtifactPaths.contentAddressedPath("saves/" + item.filename(), sha256);
+                    copyToStaging(src, jobStagingDir.resolve(contentRel));
+                    URI saveUrl = PackUrlEncoder.resolveRelative(packBaseUrl, contentRel);
+                    publishedOptionalItems.add(new dev.chiffonupdater.core.manifest.OptionalItemSpec(
+                            item.id(),
+                            dev.chiffonupdater.core.manifest.OptionalCategory.SAVES,
+                            item.displayName(),
+                            item.filename(),
+                            "saves/" + worldFolder,
+                            size,
+                            sha256,
+                            sha512,
+                            item.optionalDefaultEnabled(),
+                            item.optionalApplyMode(),
+                            dev.chiffonupdater.core.manifest.OptionalArchiveFormat.ZIP_DIR,
+                            item.optionalGroupId(),
+                            saveUrl,
+                            worldFolder,
+                            item.optionalRequires(),
+                            item.optionalConflicts()
+                    ));
+                    maxObservedBytes = Math.max(maxObservedBytes, size);
+                    continue;
+                }
+
+                boolean isOpt = item.isOptional();
+                dev.chiffonupdater.core.manifest.OptionalCategory optCat = item.category().toOptionalCategory();
+                String compatGroup = null;
+                boolean effectiveDefault = true;
+                if (isOpt) {
+                    if (item.optionalGroupId() != null) {
+                        compatGroup = item.optionalGroupId();
+                        effectiveDefault = item.optionalDefaultEnabled() || isGroupDefaultEnabled(ws, compatGroup);
+                    } else {
+                        compatGroup = optCat.compatGroupId();
+                        effectiveDefault = item.optionalDefaultEnabled();
+                        synthCompatGroups.computeIfAbsent(compatGroup, cid -> new WorkspaceModels.WorkspaceOptionalGroup(
+                                cid,
+                                optCat.defaultLocalizedName(),
+                                Map.of(),
+                                false,
+                                optCat.defaultApplyMode(),
+                                List.of(),
+                                List.of()
+                        ));
+                    }
+                }
                 if (item.sourceType() == WorkspaceModels.ContentSourceType.MODRINTH && item.modrinth() != null
                         && item.modrinth().downloadUrl() != null && !item.modrinth().downloadUrl().isBlank()) {
                     String encodedUrl = mrConfig.rewriteDownloadUrl(item.modrinth().downloadUrl());
@@ -437,15 +561,15 @@ public final class WorkspacePublisher implements AutoCloseable {
                             ? HashAlgorithm.SHA512 : HashAlgorithm.SHA256;
                     String hashVal = hashAlgo == HashAlgorithm.SHA512 ? item.sha512() : item.sha256();
                     byte[] pwBytes = PackwizTomlWriter.writePwToml(new PackwizTomlWriter.PwTomlWriteSpec(
-                            item.filename(),
+                            item.displayName(),
                             item.filename(),
                             ModSide.CLIENT,
                             encodedUrl,
                             hashAlgo,
                             hashVal,
                             item.sizeBytes(),
-                            item.optionalGroupId() != null,
-                            isGroupDefaultEnabled(ws, item.optionalGroupId()),
+                            isOpt,
+                            effectiveDefault,
                             item.modrinth().projectId(),
                             item.modrinth().versionId()
                     ));
@@ -457,12 +581,30 @@ public final class WorkspacePublisher implements AutoCloseable {
                             item.category().targetDir() + "/" + slug + ".pw.toml", pwSha256
                     );
                     AtomicFileOps.writeAtomically(jobStagingDir.resolve(versionedMetaRel), pwBytes);
-                    if (item.optionalGroupId() != null) {
-                        recordGroupMetric(item.optionalGroupId(), item.sizeBytes(), groupFileCounts, groupTotalBytes, groupUnknownSize);
+                    if (isOpt) {
+                        recordGroupMetric(compatGroup, item.sizeBytes(), groupFileCounts, groupTotalBytes, groupUnknownSize);
+                        publishedOptionalItems.add(new dev.chiffonupdater.core.manifest.OptionalItemSpec(
+                                item.id(),
+                                optCat,
+                                item.displayName(),
+                                item.filename(),
+                                item.targetRelPath(),
+                                item.sizeBytes(),
+                                item.sha256(),
+                                item.sha512(),
+                                effectiveDefault,
+                                item.optionalApplyMode(),
+                                dev.chiffonupdater.core.manifest.OptionalArchiveFormat.RAW,
+                                compatGroup,
+                                null,
+                                null,
+                                item.optionalRequires(),
+                                item.optionalConflicts()
+                        ));
                     }
                     clientEntries.add(new PackwizTomlWriter.IndexEntryData(
                             versionedMetaRel, null, pwSha256, true, false, false, null,
-                            item.sizeBytes(), item.optionalGroupId()
+                            item.sizeBytes(), compatGroup, isOpt ? item.id() : null
                     ));
                     maxObservedBytes = Math.max(maxObservedBytes, Math.max(0L, item.sizeBytes()));
                 } else {
@@ -471,14 +613,33 @@ public final class WorkspacePublisher implements AutoCloseable {
                     }
                     Path src = store.resolveAssetPath(item.assetRelPath());
                     String sha256 = HashUtil.sha256Hex(src);
+                    String sha512 = item.sha512() != null ? item.sha512() : HashUtil.sha512Hex(src);
                     long size = Files.size(src);
                     String contentRel = PackArtifactPaths.contentAddressedPath(item.targetRelPath(), sha256);
                     copyToStaging(src, jobStagingDir.resolve(contentRel));
-                    if (item.optionalGroupId() != null) {
-                        recordGroupMetric(item.optionalGroupId(), size, groupFileCounts, groupTotalBytes, groupUnknownSize);
+                    if (isOpt) {
+                        recordGroupMetric(compatGroup, size, groupFileCounts, groupTotalBytes, groupUnknownSize);
+                        publishedOptionalItems.add(new dev.chiffonupdater.core.manifest.OptionalItemSpec(
+                                item.id(),
+                                optCat,
+                                item.displayName(),
+                                item.filename(),
+                                item.targetRelPath(),
+                                size,
+                                sha256,
+                                sha512,
+                                effectiveDefault,
+                                item.optionalApplyMode(),
+                                dev.chiffonupdater.core.manifest.OptionalArchiveFormat.RAW,
+                                compatGroup,
+                                null,
+                                null,
+                                item.optionalRequires(),
+                                item.optionalConflicts()
+                        ));
                     }
                     clientEntries.add(new PackwizTomlWriter.IndexEntryData(
-                            contentRel, item.targetRelPath(), sha256, false, false, false, null, size, item.optionalGroupId()
+                            contentRel, item.targetRelPath(), sha256, false, false, false, null, size, compatGroup, isOpt ? item.id() : null
                     ));
                     maxObservedBytes = Math.max(maxObservedBytes, size);
                 }
@@ -643,9 +804,19 @@ public final class WorkspacePublisher implements AutoCloseable {
                     ? ws.branding().mcefRuntimeConfig()
                     : null;
 
+            List<WorkspaceModels.WorkspaceOptionalGroup> mergedCompatGroups = new ArrayList<>(ws.optionalGroups());
+            mergedCompatGroups.addAll(synthCompatGroups.values());
             JsonValue.JsonArray optionalGroupsJson = buildOptionalGroupsJson(
-                    ws.optionalGroups(), groupFileCounts, groupTotalBytes, groupUnknownSize, mcefJson
+                    mergedCompatGroups, groupFileCounts, groupTotalBytes, groupUnknownSize, mcefJson
             );
+            List<dev.chiffonupdater.core.manifest.OptionalItemSpec> effectivePublishedOptionalItems =
+                    enforceRestartForMcefItems(publishedOptionalItems, mcefJson);
+            List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> optionalCategories =
+                    summarizePublishedCategories(effectivePublishedOptionalItems);
+            JsonValue.JsonArray optionalCategoriesJson = optionalCategories.isEmpty()
+                    ? null : ReleaseManifestWriter.optionalCategoriesToJson(optionalCategories);
+            JsonValue.JsonArray optionalItemsJson = effectivePublishedOptionalItems.isEmpty()
+                    ? null : ReleaseManifestWriter.optionalItemsToJson(effectivePublishedOptionalItems);
 
             JsonValue.JsonObject agreementManifestJson = null;
             String agreementRelPath = null;
@@ -697,7 +868,9 @@ public final class WorkspacePublisher implements AutoCloseable {
                     agreementManifestJson,
                     envSpec.toJsonObject(),
                     mcefJson,
-                    ws.pack().packId()
+                    ws.pack().packId(),
+                    optionalCategoriesJson,
+                    optionalItemsJson
             );
 
             byte[] releaseJsonBytes = JsonWriter.writePrettyBytes(releaseObj);
@@ -1086,7 +1259,11 @@ public final class WorkspacePublisher implements AutoCloseable {
         }
         for (WorkspaceModels.WorkspaceExtraItem item : ws.extraItems()) {
             assertNoSensitive(item.targetRelPath());
-            pathPolicy.validateManifestRelativePath(item.targetRelPath());
+            if (item.category() == WorkspaceModels.ExtraItemCategory.SAVES) {
+                pathPolicy.validateSingleSaveFolderName(item.effectiveWorldFolderName());
+            } else {
+                pathPolicy.validateManifestRelativePath(item.targetRelPath());
+            }
         }
         for (WorkspaceModels.DenseDirectoryEntry d : ws.denseDirectories()) {
             assertNoSensitive(d.archiveRelPath());
@@ -1203,6 +1380,70 @@ public final class WorkspacePublisher implements AutoCloseable {
             arr.add(new JsonValue.JsonObject(obj));
         }
         return new JsonValue.JsonArray(arr);
+    }
+
+    private static List<dev.chiffonupdater.core.manifest.OptionalItemSpec> enforceRestartForMcefItems(
+            List<dev.chiffonupdater.core.manifest.OptionalItemSpec> items,
+            JsonValue.JsonObject mcefJson
+    ) {
+        if (items.isEmpty() || mcefJson == null) {
+            return items;
+        }
+        Set<String> mcefBindings = new LinkedHashSet<>();
+        for (JsonValue v : mcefJson.members().values()) {
+            if (v instanceof JsonValue.JsonObject mo && mo.get("group") instanceof JsonValue.JsonString gs) {
+                mcefBindings.add(gs.value().trim());
+            }
+        }
+        if (mcefBindings.isEmpty()) {
+            return items;
+        }
+        List<dev.chiffonupdater.core.manifest.OptionalItemSpec> out = new ArrayList<>(items.size());
+        for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : items) {
+            boolean bound = mcefBindings.contains(item.id())
+                    || (item.legacyGroupId() != null && mcefBindings.contains(item.legacyGroupId()));
+            out.add(bound ? item.withApplyMode(ApplyMode.RESTART) : item);
+        }
+        return out;
+    }
+
+    private static List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> summarizePublishedCategories(
+            List<dev.chiffonupdater.core.manifest.OptionalItemSpec> items
+    ) {
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Integer> counts = new LinkedHashMap<>();
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Long> bytes = new LinkedHashMap<>();
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Boolean> unknown = new LinkedHashMap<>();
+        for (dev.chiffonupdater.core.manifest.OptionalCategory c : dev.chiffonupdater.core.manifest.OptionalCategory.values()) {
+            counts.put(c, 0);
+            bytes.put(c, 0L);
+            unknown.put(c, Boolean.FALSE);
+        }
+        for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : items) {
+            counts.merge(item.category(), 1, Integer::sum);
+            if (item.sizeBytes() >= 0L) {
+                bytes.merge(item.category(), item.sizeBytes(), Long::sum);
+            } else {
+                unknown.put(item.category(), Boolean.TRUE);
+            }
+        }
+        List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> out = new ArrayList<>();
+        for (dev.chiffonupdater.core.manifest.OptionalCategory c : dev.chiffonupdater.core.manifest.OptionalCategory.values()) {
+            int count = counts.getOrDefault(c, 0);
+            if (count > 0) {
+                long total = Boolean.TRUE.equals(unknown.get(c)) ? -1L : bytes.getOrDefault(c, 0L);
+                out.add(new dev.chiffonupdater.core.manifest.OptionalCategorySpec(
+                        c,
+                        c.defaultLocalizedName(),
+                        Map.of(),
+                        count,
+                        total
+                ));
+            }
+        }
+        return out;
     }
 
     private static String renderAgreementMarkdown(String packName, WorkspaceModels.WorkspaceAgreement ag) {

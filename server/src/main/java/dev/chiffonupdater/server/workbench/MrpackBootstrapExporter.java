@@ -107,7 +107,7 @@ public final class MrpackBootstrapExporter {
                 allowedHosts,
                 List.of(),
                 UpdaterConfig.DEFAULT_CONCURRENCY,
-                !ws.optionalGroups().isEmpty(),
+                ws.hasAnyOptionalContent(),
                 themeCfg,
                 true,
                 ws.pack().channel(),

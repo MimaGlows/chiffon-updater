@@ -72,12 +72,15 @@ public final class ReleaseManifestParser {
         Map<String, FfmpegArtifact> ffmpeg = parseFfmpegMap(root, urlValidator);
         OptionalLong maxFileBytes = parseMaxFileBytes(root);
         List<OptionalGroupSpec> optionalGroups = parseOptionalGroups(root);
+        List<OptionalCategorySpec> optionalCategories = parseOptionalCategories(root);
+        List<OptionalItemSpec> optionalItems = parseOptionalItems(root, urlValidator);
         Optional<ServerIndexReference> serverIndex = parseServerIndexReference(root, urlValidator);
         Optional<AgreementManifest> agreement = parseAgreement(root);
         Optional<EnvironmentSpec> environment = parseEnvironment(root);
         Optional<String> packId = parseOptionalPackId(root);
-        Map<String, McefRuntimeArtifact> mcefRuntime = parseMcefRuntimeMap(root, urlValidator, optionalGroups);
+        Map<String, McefRuntimeArtifact> mcefRuntime = parseMcefRuntimeMap(root, urlValidator, optionalGroups, optionalItems);
         List<OptionalGroupSpec> effectiveOptionalGroups = enforceRestartModeForMcefGroups(optionalGroups, mcefRuntime);
+        List<OptionalItemSpec> effectiveOptionalItems = enforceRestartModeForMcefItems(optionalItems, mcefRuntime);
 
         return new ReleaseManifest(
                 schemaVersion,
@@ -95,7 +98,9 @@ public final class ReleaseManifestParser {
                 agreement,
                 environment,
                 packId,
-                mcefRuntime
+                mcefRuntime,
+                optionalCategories,
+                effectiveOptionalItems
         );
     }
 
@@ -373,7 +378,8 @@ public final class ReleaseManifestParser {
     private static Map<String, McefRuntimeArtifact> parseMcefRuntimeMap(
             JsonValue.JsonObject root,
             UrlValidator urlValidator,
-            List<OptionalGroupSpec> optionalGroups
+            List<OptionalGroupSpec> optionalGroups,
+            List<OptionalItemSpec> optionalItems
     ) {
         JsonValue val = root.get("mcef_runtime");
         if (val == null || val instanceof JsonValue.JsonNull) {
@@ -382,9 +388,15 @@ public final class ReleaseManifestParser {
         if (!(val instanceof JsonValue.JsonObject obj)) {
             throw manifestError("'mcef_runtime' must be an object");
         }
-        Set<String> validGroupIds = new LinkedHashSet<>();
+        Set<String> validBindingIds = new LinkedHashSet<>();
         for (OptionalGroupSpec g : optionalGroups) {
-            validGroupIds.add(g.id());
+            validBindingIds.add(g.id());
+        }
+        for (OptionalItemSpec item : optionalItems) {
+            validBindingIds.add(item.id());
+            if (item.legacyGroupId() != null) {
+                validBindingIds.add(item.legacyGroupId());
+            }
         }
         PathSafetyPolicy pathPolicy = new PathSafetyPolicy();
         Map<String, McefRuntimeArtifact> map = new LinkedHashMap<>();
@@ -486,8 +498,8 @@ public final class ReleaseManifestParser {
                     throw manifestError("Field '" + prefix + ".group' must be a non-blank string");
                 }
                 String groupId = gs.value().trim();
-                if (!validGroupIds.contains(groupId)) {
-                    throw manifestError("Field '" + prefix + ".group' references unknown optional group '" + groupId + "'");
+                if (!validBindingIds.contains(groupId)) {
+                    throw manifestError("Field '" + prefix + ".group' references unknown optional group or item '" + groupId + "'");
                 }
                 group = Optional.of(groupId);
             }
@@ -563,6 +575,277 @@ public final class ReleaseManifestParser {
             }
         }
         return updated;
+    }
+
+    private static List<OptionalItemSpec> enforceRestartModeForMcefItems(
+            List<OptionalItemSpec> optionalItems,
+            Map<String, McefRuntimeArtifact> mcefRuntime
+    ) {
+        if (optionalItems.isEmpty() || mcefRuntime.isEmpty()) {
+            return optionalItems;
+        }
+        Set<String> mcefBindingIds = new LinkedHashSet<>();
+        for (McefRuntimeArtifact artifact : mcefRuntime.values()) {
+            artifact.group().ifPresent(mcefBindingIds::add);
+        }
+        if (mcefBindingIds.isEmpty()) {
+            return optionalItems;
+        }
+        List<OptionalItemSpec> updated = new ArrayList<>(optionalItems.size());
+        for (OptionalItemSpec item : optionalItems) {
+            boolean bound = mcefBindingIds.contains(item.id())
+                    || (item.legacyGroupId() != null && mcefBindingIds.contains(item.legacyGroupId()));
+            if (bound && item.applyMode() != ApplyMode.RESTART) {
+                updated.add(item.withApplyMode(ApplyMode.RESTART));
+            } else {
+                updated.add(item);
+            }
+        }
+        return updated;
+    }
+
+    private static List<OptionalCategorySpec> parseOptionalCategories(JsonValue.JsonObject root) {
+        JsonValue val = root.get("optional_categories");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return List.of();
+        }
+        if (!(val instanceof JsonValue.JsonArray arr)) {
+            throw manifestError("'optional_categories' must be an array");
+        }
+        List<OptionalCategorySpec> list = new ArrayList<>(arr.size());
+        Set<OptionalCategory> seen = new LinkedHashSet<>();
+        for (int i = 0; i < arr.size(); i++) {
+            String prefix = "optional_categories[" + i + "]";
+            if (!(arr.get(i) instanceof JsonValue.JsonObject obj)) {
+                throw manifestError("'" + prefix + "' must be an object");
+            }
+            String idRaw = requireNonBlankString(obj, "id", prefix + ".id").trim();
+            OptionalCategory category;
+            try {
+                category = OptionalCategory.parse(idRaw);
+            } catch (IllegalArgumentException e) {
+                throw manifestError("Field '" + prefix + ".id': " + e.getMessage(), e);
+            }
+            if (!seen.add(category)) {
+                throw manifestError("Duplicate optional category '" + category.jsonValue() + "' in 'optional_categories'");
+            }
+            Map<String, String> nameMap = Map.of();
+            JsonValue nameVal = obj.get("name");
+            if (nameVal != null && !(nameVal instanceof JsonValue.JsonNull)) {
+                if (nameVal instanceof JsonValue.JsonString ns && !ns.value().isBlank()) {
+                    nameMap = Map.of("en_us", ns.value().trim());
+                } else {
+                    nameMap = parseLocalizedMap(nameVal, prefix + ".name");
+                }
+            }
+            Map<String, String> descMap = parseLocalizedMap(obj.get("description"), prefix + ".description");
+            int itemCount = 0;
+            JsonValue icVal = obj.get("item_count");
+            if (icVal != null && !(icVal instanceof JsonValue.JsonNull)) {
+                itemCount = requireNonNegativeInt(obj, "item_count", prefix + ".item_count");
+            }
+            long totalBytes = -1L;
+            JsonValue tbVal = obj.get("total_bytes");
+            if (tbVal != null && !(tbVal instanceof JsonValue.JsonNull)) {
+                totalBytes = requireTotalBytesOrUnknown(obj, "total_bytes", prefix + ".total_bytes");
+            }
+            list.add(new OptionalCategorySpec(category, nameMap, descMap, itemCount, totalBytes));
+        }
+        return list;
+    }
+
+    private static List<OptionalItemSpec> parseOptionalItems(JsonValue.JsonObject root, UrlValidator urlValidator) {
+        JsonValue val = root.get("optional_items");
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return List.of();
+        }
+        if (!(val instanceof JsonValue.JsonArray arr)) {
+            throw manifestError("'optional_items' must be an array");
+        }
+        PathSafetyPolicy pathPolicy = new PathSafetyPolicy();
+        List<OptionalItemSpec> list = new ArrayList<>(arr.size());
+        Set<String> seenIds = new LinkedHashSet<>();
+        for (int i = 0; i < arr.size(); i++) {
+            String prefix = "optional_items[" + i + "]";
+            if (!(arr.get(i) instanceof JsonValue.JsonObject obj)) {
+                throw manifestError("'" + prefix + "' must be an object");
+            }
+            if (obj.get("installedState") != null || obj.get("installed_state") != null) {
+                throw manifestError("Field '" + prefix + "' must not contain client-local 'installedState'");
+            }
+            String id = requireNonBlankString(obj, "id", prefix + ".id").trim();
+            if (!seenIds.add(id)) {
+                throw manifestError("Duplicate optional item id '" + id + "' in 'optional_items'");
+            }
+            String catRaw = requireNonBlankString(obj, "category", prefix + ".category").trim();
+            OptionalCategory category;
+            try {
+                category = OptionalCategory.parse(catRaw);
+            } catch (IllegalArgumentException e) {
+                throw manifestError("Field '" + prefix + ".category': " + e.getMessage(), e);
+            }
+            String name = requireNonBlankString(obj, "name", prefix + ".name").trim();
+            String filename = "";
+            JsonValue fnVal = obj.get("filename");
+            if (fnVal != null && !(fnVal instanceof JsonValue.JsonNull)) {
+                if (!(fnVal instanceof JsonValue.JsonString fs)) {
+                    throw manifestError("Field '" + prefix + ".filename' must be a string");
+                }
+                filename = fs.value().trim();
+            }
+            String targetRelPath = requireNonBlankString(obj, "target_rel_path", prefix + ".target_rel_path").trim();
+            try {
+                targetRelPath = pathPolicy.validateManifestRelativePath(targetRelPath);
+            } catch (SecurityPolicyException e) {
+                throw manifestError("Invalid '" + prefix + ".target_rel_path': " + e.getMessage(), e);
+            }
+
+            long sizeBytes = -1L;
+            JsonValue sizeVal = obj.get("size_bytes");
+            if (sizeVal != null && !(sizeVal instanceof JsonValue.JsonNull)) {
+                sizeBytes = requireTotalBytesOrUnknown(obj, "size_bytes", prefix + ".size_bytes");
+            }
+
+            String sha256 = null;
+            JsonValue sha256Val = obj.get("sha256");
+            if (sha256Val != null && !(sha256Val instanceof JsonValue.JsonNull)) {
+                if (!(sha256Val instanceof JsonValue.JsonString s) || !HashUtil.isValidSha256Hex(s.value())) {
+                    throw manifestError("Field '" + prefix + ".sha256' must be a 64-character SHA-256 hex digest");
+                }
+                sha256 = HashUtil.normalizeSha256Hex(s.value());
+            }
+
+            String sha512 = null;
+            JsonValue sha512Val = obj.get("sha512");
+            if (sha512Val != null && !(sha512Val instanceof JsonValue.JsonNull)) {
+                if (!(sha512Val instanceof JsonValue.JsonString s)
+                        || !HashUtil.isValidHex(dev.chiffonupdater.core.crypto.HashAlgorithm.SHA512, s.value())) {
+                    throw manifestError("Field '" + prefix + ".sha512' must be a 128-character SHA-512 hex digest");
+                }
+                sha512 = HashUtil.normalizeHex(dev.chiffonupdater.core.crypto.HashAlgorithm.SHA512, s.value());
+            }
+
+            boolean defaultEnabled = false;
+            JsonValue defVal = obj.get("default_enabled");
+            if (defVal != null && !(defVal instanceof JsonValue.JsonNull)) {
+                if (!(defVal instanceof JsonValue.JsonBoolean b)) {
+                    throw manifestError("Field '" + prefix + ".default_enabled' must be a boolean");
+                }
+                defaultEnabled = b.value();
+            }
+
+            ApplyMode applyMode = category.defaultApplyMode();
+            JsonValue modeVal = obj.get("apply_mode");
+            if (modeVal != null && !(modeVal instanceof JsonValue.JsonNull)) {
+                if (!(modeVal instanceof JsonValue.JsonString ms) || ms.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".apply_mode' must be a string");
+                }
+                try {
+                    applyMode = ApplyMode.parse(ms.value());
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Field '" + prefix + ".apply_mode': " + e.getMessage(), e);
+                }
+            }
+
+            OptionalArchiveFormat archiveFormat = category == OptionalCategory.SAVES
+                    ? OptionalArchiveFormat.ZIP_DIR
+                    : OptionalArchiveFormat.RAW;
+            JsonValue fmtVal = obj.get("archive_format");
+            if (fmtVal != null && !(fmtVal instanceof JsonValue.JsonNull)) {
+                if (!(fmtVal instanceof JsonValue.JsonString fs) || fs.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".archive_format' must be a string (raw | zip_dir)");
+                }
+                try {
+                    archiveFormat = OptionalArchiveFormat.parse(fs.value());
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Field '" + prefix + ".archive_format': " + e.getMessage(), e);
+                }
+            }
+
+            String legacyGroupId = null;
+            JsonValue lgVal = obj.get("legacy_group_id");
+            if (lgVal != null && !(lgVal instanceof JsonValue.JsonNull)) {
+                if (!(lgVal instanceof JsonValue.JsonString lgs)) {
+                    throw manifestError("Field '" + prefix + ".legacy_group_id' must be a string");
+                }
+                if (!lgs.value().isBlank()) {
+                    legacyGroupId = lgs.value().trim();
+                }
+            }
+
+            URI downloadUrl = null;
+            JsonValue urlVal = obj.get("download_url");
+            if (urlVal != null && !(urlVal instanceof JsonValue.JsonNull)) {
+                if (!(urlVal instanceof JsonValue.JsonString us) || us.value().isBlank()) {
+                    throw manifestError("Field '" + prefix + ".download_url' must be a non-blank URL string");
+                }
+                downloadUrl = validateHostUrl(us.value().trim(), prefix + ".download_url", urlValidator);
+            }
+
+            String worldFolderName = null;
+            JsonValue wfVal = obj.get("world_folder_name");
+            if (wfVal != null && !(wfVal instanceof JsonValue.JsonNull)) {
+                if (!(wfVal instanceof JsonValue.JsonString wfs)) {
+                    throw manifestError("Field '" + prefix + ".world_folder_name' must be a string");
+                }
+                if (!wfs.value().isBlank()) {
+                    worldFolderName = wfs.value().trim();
+                }
+            }
+
+            List<String> requires = requireStringList(obj, "requires", prefix + ".requires", false);
+            List<String> conflicts = requireStringList(obj, "conflicts", prefix + ".conflicts", false);
+
+            if (category == OptionalCategory.SAVES) {
+                if (archiveFormat != OptionalArchiveFormat.ZIP_DIR) {
+                    throw manifestError("Field '" + prefix + ".archive_format' must be 'zip_dir' for SAVES items");
+                }
+                if (!targetRelPath.toLowerCase(Locale.ROOT).startsWith("saves/")) {
+                    throw manifestError("Field '" + prefix + ".target_rel_path' must start with 'saves/' for SAVES items");
+                }
+                String folderSeg = targetRelPath.substring("saves/".length());
+                if (folderSeg.isEmpty() || folderSeg.indexOf('/') >= 0) {
+                    throw manifestError("Field '" + prefix + ".target_rel_path' must be single-level 'saves/<worldName>'");
+                }
+                if (worldFolderName == null) {
+                    worldFolderName = folderSeg;
+                } else {
+                    try {
+                        pathPolicy.validateSingleSaveFolderName(worldFolderName);
+                    } catch (SecurityPolicyException e) {
+                        throw manifestError("Invalid '" + prefix + ".world_folder_name': " + e.getMessage(), e);
+                    }
+                }
+                if (sha256 == null) {
+                    throw manifestError("Field '" + prefix + ".sha256' is required for SAVES items");
+                }
+                if (downloadUrl == null) {
+                    throw manifestError("Field '" + prefix + ".download_url' is required for SAVES items");
+                }
+            } else if (targetRelPath.toLowerCase(Locale.ROOT).startsWith("saves/")) {
+                throw manifestError("Non-SAVES optional item '" + id + "' is forbidden from targeting 'saves/'");
+            }
+
+            list.add(new OptionalItemSpec(
+                    id,
+                    category,
+                    name,
+                    filename,
+                    targetRelPath,
+                    sizeBytes,
+                    sha256,
+                    sha512,
+                    defaultEnabled,
+                    applyMode,
+                    archiveFormat,
+                    legacyGroupId,
+                    downloadUrl,
+                    worldFolderName,
+                    requires,
+                    conflicts
+            ));
+        }
+        return list;
     }
 
     private static OptionalLong parseOptionalNonNegativeLong(

@@ -63,6 +63,7 @@ public final class UpdaterLoadingScreen extends Screen {
     private final TitleScreen parentTitleScreen;
     private final BackgroundRenderer backgroundRenderer;
     private final MarkdownTextRenderer markdownRenderer = new MarkdownTextRenderer();
+    private final CollapsibleAnnouncementController announcementController = new CollapsibleAnnouncementController();
 
     private boolean brandingLoaded;
     private boolean brandingIsLogo;
@@ -87,11 +88,16 @@ public final class UpdaterLoadingScreen extends Screen {
     private int activeCooldownSeconds = 0;
     private long lastCooldownTickMs = 0L;
 
-    // Announcement scroll area bounds cached each frame for mouseScrolled
+    // Announcement & interactive slideshow bounds cached each frame for hit-testing & scroll priority
     private int annScrollX;
     private int annScrollY;
     private int annScrollW;
     private int annScrollH;
+    private CollapsibleAnnouncementController.Layout lastAnnouncementLayout;
+    private CollapsibleAnnouncementController.Rect leftArrowRect;
+    private CollapsibleAnnouncementController.Rect rightArrowRect;
+    private final java.util.List<CollapsibleAnnouncementController.Rect> dotRects = new java.util.ArrayList<>();
+    private boolean slideshowDragActive = false;
 
     public UpdaterLoadingScreen(UpdateSessionController controller, TitleScreen parentTitleScreen) {
         this(controller, parentTitleScreen, createBackgroundController(controller));
@@ -298,12 +304,21 @@ public final class UpdaterLoadingScreen extends Screen {
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.OPTIONAL_GROUPS_PROMPT
                 && controller.hasOptionalGroups()) {
-            mc.setScreen(OptionalGroupsScreen.forStartupGate(
-                    this,
-                    parentTitleScreen,
-                    controller,
-                    backgroundRenderer
-            ));
+            if (controller.hasOptionalItems()) {
+                mc.setScreen(OptionalItemsScreen.forStartupGate(
+                        this,
+                        parentTitleScreen,
+                        controller,
+                        backgroundRenderer
+                ));
+            } else {
+                mc.setScreen(OptionalGroupsScreen.forStartupGate(
+                        this,
+                        parentTitleScreen,
+                        controller,
+                        backgroundRenderer
+                ));
+            }
             return;
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.LEGACY_MIGRATION_PROMPT
@@ -370,13 +385,91 @@ public final class UpdaterLoadingScreen extends Screen {
                 return true;
             }
         }
+        UpdateSessionController.UiState state = controller.uiState();
+        boolean modalOverlayActive = passcodeModalActive
+                || state.gateStatus() == UpdateSessionController.GateStatus.MANUAL_RESTART_REQUIRED
+                || state.gateStatus() == UpdateSessionController.GateStatus.READY_TO_APPLY_EXIT;
+        if (!modalOverlayActive && backgroundRenderer.onSlideshowKeyPressed(keyCode)) {
+            return true;
+        }
         return super.keyPressed(keyCode, scanCode, modifiers);
     }
 
     @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        UpdateSessionController.UiState state = controller.uiState();
+        boolean modalOverlayActive = passcodeModalActive
+                || state.gateStatus() == UpdateSessionController.GateStatus.MANUAL_RESTART_REQUIRED
+                || state.gateStatus() == UpdateSessionController.GateStatus.READY_TO_APPLY_EXIT;
+        if (modalOverlayActive) {
+            slideshowDragActive = false;
+            return super.mouseClicked(mouseX, mouseY, button);
+        }
+
+        // 1. Vanilla interactive widgets (e.g. Download Settings button)
+        if (super.mouseClicked(mouseX, mouseY, button)) {
+            return true;
+        }
+
+        // 2. Collapsible announcement pill & expanded card ALWAYS consume clicks before slideshow
+        if (button == 0 && lastAnnouncementLayout != null
+                && announcementController.handleMouseClick(mouseX, mouseY, lastAnnouncementLayout, System.nanoTime())) {
+            return true;
+        }
+
+        // 3. Stationary slideshow navigation arrows & pagination indicator pills
+        if (button == 0 && backgroundRenderer.supportsInteractiveSlideshow()) {
+            if (leftArrowRect != null && leftArrowRect.contains(mouseX, mouseY)) {
+                backgroundRenderer.prevSlide();
+                return true;
+            }
+            if (rightArrowRect != null && rightArrowRect.contains(mouseX, mouseY)) {
+                backgroundRenderer.nextSlide();
+                return true;
+            }
+            for (int i = 0; i < dotRects.size(); i++) {
+                if (dotRects.get(i).contains(mouseX, mouseY)) {
+                    backgroundRenderer.jumpToSlide(i);
+                    return true;
+                }
+            }
+            // 4. Begin interactive drag on background viewport
+            if (backgroundRenderer.onSlideshowPointerDown(mouseX, mouseY, button, this.width, this.height)) {
+                slideshowDragActive = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @Override
+    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+        if (slideshowDragActive && backgroundRenderer.onSlideshowPointerDrag(mouseX, mouseY, button, this.width, this.height)) {
+            return true;
+        }
+        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+    }
+
+    @Override
+    public boolean mouseReleased(double mouseX, double mouseY, int button) {
+        if (slideshowDragActive) {
+            slideshowDragActive = false;
+            if (backgroundRenderer.onSlideshowPointerUp(mouseX, mouseY, button, this.width, this.height)) {
+                return true;
+            }
+        }
+        return super.mouseReleased(mouseX, mouseY, button);
+    }
+
+    @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
-        if (!passcodeModalActive && markdownRenderer.mouseScrolled(
-                annScrollX, annScrollY, annScrollW, annScrollH, mouseX, mouseY, scrollY)) {
+        UpdateSessionController.UiState state = controller.uiState();
+        boolean modalOverlayActive = passcodeModalActive
+                || state.gateStatus() == UpdateSessionController.GateStatus.MANUAL_RESTART_REQUIRED
+                || state.gateStatus() == UpdateSessionController.GateStatus.READY_TO_APPLY_EXIT;
+        if (!modalOverlayActive && announcementController.shouldConsumeScroll(mouseX, mouseY, lastAnnouncementLayout)) {
+            markdownRenderer.mouseScrolled(annScrollX, annScrollY, annScrollW, annScrollH, mouseX, mouseY, scrollY);
+            // Always consume scroll inside expanded announcement panel so it never leaks to slideshow
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
@@ -413,15 +506,18 @@ public final class UpdaterLoadingScreen extends Screen {
         int leftMaxW = Math.max(100, this.width - mx * 2 - rightW - 12);
         renderTopLeftHeader(graphics, state, progress, locale, mx, my, leftMaxW);
 
-        // 3. Right single-layer announcement panel (hidden while a centered modal is active so text never overlaps controls)
+        // 3. Top-right collapsible announcement pill + expandable card & stationary slideshow controls
         boolean modalOverlayActive = passcodeModalActive
                 || state.gateStatus() == UpdateSessionController.GateStatus.MANUAL_RESTART_REQUIRED
                 || state.gateStatus() == UpdateSessionController.GateStatus.READY_TO_APPLY_EXIT;
         if (!modalOverlayActive) {
-            int annX = this.width - mx - rightW;
-            int annY = my;
-            int annH = Math.max(60, this.height - my - bottomReserve);
-            renderAnnouncementPanel(graphics, state, locale, annX, annY, rightW, annH, panelPad);
+            renderSlideshowControls(graphics, mouseX, mouseY, mx);
+            renderCollapsibleAnnouncement(graphics, state, progress, locale, mx, my, panelPad, mouseX, mouseY);
+        } else {
+            lastAnnouncementLayout = null;
+            leftArrowRect = null;
+            rightArrowRect = null;
+            dotRects.clear();
         }
 
         // 4. Bottom-edge progress bar & subtle signature fingerprint (directly on bottom vignette)
@@ -596,20 +692,119 @@ public final class UpdaterLoadingScreen extends Screen {
         }
     }
 
-    private void renderAnnouncementPanel(
+    private void renderSlideshowControls(GuiGraphics graphics, int mouseX, int mouseY, int mx) {
+        leftArrowRect = null;
+        rightArrowRect = null;
+        dotRects.clear();
+
+        BackgroundRenderer.SlideshowHudSnapshot hud = backgroundRenderer.slideshowHudSnapshot();
+        if (!hud.interactive() || hud.slideCount() <= 1) {
+            return;
+        }
+
+        // Stationary left/right chevron controls at vertical center
+        int arrowSize = 20;
+        int arrowY = Math.max(46, (this.height - 64) / 2 - arrowSize / 2);
+        leftArrowRect = new CollapsibleAnnouncementController.Rect(mx, arrowY, arrowSize, arrowSize);
+        rightArrowRect = new CollapsibleAnnouncementController.Rect(this.width - mx - arrowSize, arrowY, arrowSize, arrowSize);
+
+        drawArrowChip(graphics, leftArrowRect, "<", leftArrowRect.contains(mouseX, mouseY));
+        drawArrowChip(graphics, rightArrowRect, ">", rightArrowRect.contains(mouseX, mouseY));
+
+        // Synchronized bottom capsule pagination indicator bar (positioned safely above progress HUD)
+        int count = hud.slideCount();
+        int inactiveW = 8;
+        int activeW = 22;
+        int gap = 5;
+        int pillH = 4;
+        double t = Math.max(0.0, Math.min(1.0, hud.indicatorProgress()));
+
+        int[] widths = new int[count];
+        int totalW = 0;
+        for (int i = 0; i < count; i++) {
+            double weight;
+            if (i == hud.activeIndex()) {
+                weight = t;
+            } else if (i == hud.outgoingIndex()) {
+                weight = 1.0 - t;
+            } else {
+                weight = 0.0;
+            }
+            widths[i] = (int) Math.round(inactiveW + (activeW - inactiveW) * weight);
+            totalW += widths[i];
+            if (i > 0) {
+                totalW += gap;
+            }
+        }
+
+        int dotY = this.height - 46;
+        int curX = (this.width - totalW) / 2;
+        for (int i = 0; i < count; i++) {
+            double weight;
+            if (i == hud.activeIndex()) {
+                weight = t;
+            } else if (i == hud.outgoingIndex()) {
+                weight = 1.0 - t;
+            } else {
+                weight = 0.0;
+            }
+            int w = widths[i];
+            int alpha = (int) Math.round(0x66 + (0xFF - 0x66) * weight);
+            int color = (Math.max(0, Math.min(255, alpha)) << 24) | 0x00FFFFFF;
+            graphics.fill(curX, dotY, curX + w, dotY + pillH, color);
+            // Slightly taller invisible hit target for easy clicking
+            dotRects.add(new CollapsibleAnnouncementController.Rect(curX - 2, dotY - 4, w + 4, pillH + 8));
+            curX += w + gap;
+        }
+    }
+
+    private void drawArrowChip(
+            GuiGraphics graphics,
+            CollapsibleAnnouncementController.Rect rect,
+            String glyph,
+            boolean hovered
+    ) {
+        int bg = hovered ? 0xB8000000 : 0x72000000;
+        int border = hovered ? 0x66FFFFFF : 0x33FFFFFF;
+        graphics.fill(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height(), bg);
+        graphics.renderOutline(rect.x(), rect.y(), rect.width(), rect.height(), border);
+        int gw = this.font.width(glyph);
+        graphics.drawString(
+                this.font,
+                glyph,
+                rect.x() + (rect.width() - gw) / 2,
+                rect.y() + (rect.height() - 8) / 2,
+                hovered ? COLOR_WHITE : COLOR_SECONDARY,
+                true
+        );
+    }
+
+    private void renderCollapsibleAnnouncement(
             GuiGraphics graphics,
             UpdateSessionController.UiState state,
+            ProgressSnapshot progress,
             String locale,
-            int x,
-            int y,
-            int w,
-            int h,
-            int pad
+            int mx,
+            int my,
+            int pad,
+            int mouseX,
+            int mouseY
     ) {
-        graphics.fill(x, y, x + w, y + h, 0x94000000);
-        graphics.renderOutline(x, y, w, h, 0x29FFFFFF);
-
         AnnouncementContent ann = state.announcement();
+        boolean hasLiveNotice = state.liveNoticeBody() != null && !state.liveNoticeBody().isBlank();
+        boolean hasReleaseAnnouncement = ann != null
+                && ((ann.titleFor(locale).isPresent() && !ann.titleFor(locale).get().isBlank())
+                || (ann.bodyFor(locale).isPresent() && !ann.bodyFor(locale).get().isBlank()));
+        boolean hasAnnouncement = hasReleaseAnnouncement || hasLiveNotice || state.firstInstall();
+
+        long nowNanos = System.nanoTime();
+        announcementController.syncVersionContext(
+                progress.currentVersion(),
+                state.targetVersion(),
+                hasAnnouncement,
+                nowNanos
+        );
+
         String titleText;
         if (ann != null && ann.titleFor(locale).isPresent() && !ann.titleFor(locale).get().isBlank()) {
             titleText = ann.titleFor(locale).get();
@@ -619,45 +814,109 @@ public final class UpdaterLoadingScreen extends Screen {
             titleText = Component.translatable("chiffon_updater.announcement.default_title").getString();
         }
 
-        Component headerComp = Component.literal(titleText).withStyle(Style.EMPTY.withBold(true));
-        int headerY = y + pad;
-        graphics.drawString(this.font, this.font.plainSubstrByWidth(headerComp.getString(), w - pad * 2),
-                x + pad, headerY, COLOR_WHITE, true);
+        String pillPrefix = Component.translatable("chiffon_updater.announcement.pill_prefix").getString();
+        String verPart = (state.targetVersion() != null && !state.targetVersion().isBlank())
+                ? " · v" + state.targetVersion()
+                : "";
+        String chevron = announcementController.isExpanded() ? " \u25B4" : " \u25BE";
+        String summaryPart = titleText.isBlank() ? "" : " · " + titleText;
+        String fullPillLabel = pillPrefix + verPart + summaryPart;
+        int desiredPillW = this.font.width(fullPillLabel) + this.font.width(chevron) + 18;
 
-        int dividerY = headerY + 13;
-        graphics.fill(x + 1, dividerY, x + w - 1, dividerY + 1, 0x1FFFFFFF);
-
-        annScrollX = x + pad;
-        annScrollY = dividerY + 6;
-        annScrollW = Math.max(40, w - pad * 2);
-        annScrollH = Math.max(20, (y + h) - annScrollY - pad);
-
-        String bodyMd;
-        if (ann != null && ann.bodyFor(locale).isPresent() && !ann.bodyFor(locale).get().isBlank()) {
-            bodyMd = ann.bodyFor(locale).get();
-        } else if (state.firstInstall()) {
-            bodyMd = Component.translatable("chiffon_updater.announcement.welcome_fallback").getString();
-        } else {
-            bodyMd = Component.translatable("chiffon_updater.announcement.checking_fallback").getString();
-        }
-
-        String liveNotice = null;
-        if (state.liveNoticeBody() != null && !state.liveNoticeBody().isBlank()) {
-            String prefix = state.liveNoticeTitle() != null && !state.liveNoticeTitle().isBlank()
-                    ? "[" + state.liveNoticeTitle() + "] "
-                    : "";
-            liveNotice = prefix + state.liveNoticeBody();
-        }
-
-        markdownRenderer.setContent(
-                this.font,
-                MarkdownTextRenderer.textWrapWidth(annScrollW),
-                liveNotice,
-                state.accentArgb(),
-                bodyMd,
-                Component.translatable("chiffon_updater.announcement.truncated")
+        CollapsibleAnnouncementController.Layout layout = announcementController.computeLayout(
+                this.width,
+                this.height,
+                mx,
+                my,
+                desiredPillW,
+                nowNanos
         );
-        markdownRenderer.render(graphics, this.font, annScrollX, annScrollY, annScrollW, annScrollH);
+        this.lastAnnouncementLayout = layout;
+
+        // 1. Compact top-right pill bar
+        CollapsibleAnnouncementController.Rect pill = layout.pill();
+        boolean pillHovered = pill.contains(mouseX, mouseY);
+        int pillBg = pillHovered ? 0xC8141A24 : 0xA80F141D;
+        int pillBorder = pillHovered ? 0x66FFFFFF : 0x38FFFFFF;
+        graphics.fill(pill.x(), pill.y(), pill.x() + pill.width(), pill.y() + pill.height(), pillBg);
+        graphics.renderOutline(pill.x(), pill.y(), pill.width(), pill.height(), pillBorder);
+
+        int chevW = this.font.width(chevron);
+        int availLabelW = Math.max(40, pill.width() - chevW - 14);
+        String trimmedPill = trimWithEllipsis(fullPillLabel, availLabelW);
+        int textY = pill.y() + (pill.height() - 8) / 2;
+        graphics.drawString(this.font, trimmedPill, pill.x() + 7, textY, COLOR_WHITE, true);
+        graphics.drawString(this.font, chevron, pill.x() + pill.width() - chevW - 6, textY, COLOR_SECONDARY, true);
+
+        // 2. Smooth easeOutExpo (0.28s) scissor-clipped expandable card
+        double openProgress = layout.openProgress();
+        int animH = layout.animatedCardHeight();
+        if (openProgress <= 0.01 || animH <= 2) {
+            annScrollX = 0;
+            annScrollY = 0;
+            annScrollW = 0;
+            annScrollH = 0;
+            return;
+        }
+
+        CollapsibleAnnouncementController.Rect card = layout.activeCardBounds();
+        int cardBgAlpha = (int) Math.round(0xB4 * openProgress);
+        int cardBorderAlpha = (int) Math.round(0x33 * openProgress);
+        graphics.enableScissor(card.x(), card.y(), card.x() + card.width(), card.y() + card.height());
+        try {
+            graphics.fill(card.x(), card.y(), card.x() + card.width(), card.y() + card.height(),
+                    (cardBgAlpha << 24) | 0x000A0E14);
+            graphics.renderOutline(card.x(), card.y(), card.width(), card.height(),
+                    (cardBorderAlpha << 24) | 0x00FFFFFF);
+
+            Component headerComp = Component.literal(titleText).withStyle(Style.EMPTY.withBold(true));
+            int headerY = card.y() + pad;
+            graphics.drawString(
+                    this.font,
+                    this.font.plainSubstrByWidth(headerComp.getString(), Math.max(20, card.width() - pad * 2)),
+                    card.x() + pad,
+                    headerY,
+                    COLOR_WHITE,
+                    true
+            );
+
+            int dividerY = headerY + 13;
+            graphics.fill(card.x() + 1, dividerY, card.x() + card.width() - 1, dividerY + 1, 0x24FFFFFF);
+
+            annScrollX = card.x() + pad;
+            annScrollY = dividerY + 6;
+            annScrollW = Math.max(40, card.width() - pad * 2);
+            annScrollH = Math.max(16, (card.y() + card.height()) - annScrollY - pad);
+
+            String bodyMd;
+            if (ann != null && ann.bodyFor(locale).isPresent() && !ann.bodyFor(locale).get().isBlank()) {
+                bodyMd = ann.bodyFor(locale).get();
+            } else if (state.firstInstall()) {
+                bodyMd = Component.translatable("chiffon_updater.announcement.welcome_fallback").getString();
+            } else {
+                bodyMd = Component.translatable("chiffon_updater.announcement.checking_fallback").getString();
+            }
+
+            String liveNotice = null;
+            if (hasLiveNotice) {
+                String prefix = state.liveNoticeTitle() != null && !state.liveNoticeTitle().isBlank()
+                        ? "[" + state.liveNoticeTitle() + "] "
+                        : "";
+                liveNotice = prefix + state.liveNoticeBody();
+            }
+
+            markdownRenderer.setContent(
+                    this.font,
+                    MarkdownTextRenderer.textWrapWidth(annScrollW),
+                    liveNotice,
+                    state.accentArgb(),
+                    bodyMd,
+                    Component.translatable("chiffon_updater.announcement.truncated")
+            );
+            markdownRenderer.render(graphics, this.font, annScrollX, annScrollY, annScrollW, annScrollH);
+        } finally {
+            graphics.disableScissor();
+        }
     }
 
     private void renderBottomProgress(

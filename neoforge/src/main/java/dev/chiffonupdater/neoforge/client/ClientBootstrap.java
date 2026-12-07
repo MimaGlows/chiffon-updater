@@ -5,6 +5,7 @@ import dev.chiffonupdater.neoforge.client.ui.ChangelogModalScreen;
 import dev.chiffonupdater.neoforge.client.ui.ChiffonConfigScreen;
 import dev.chiffonupdater.neoforge.client.ui.ChiffonSetupWizardScreen;
 import dev.chiffonupdater.neoforge.client.ui.OptionalGroupsScreen;
+import dev.chiffonupdater.neoforge.client.ui.OptionalItemsScreen;
 import dev.chiffonupdater.neoforge.client.ui.UpdaterLoadingScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -120,7 +121,9 @@ public final class ClientBootstrap {
         if (controller.hasOptionalGroups()) {
             Button optionalBtn = Button.builder(
                     Component.translatable("chiffon_updater.button.optional_groups"),
-                    btn -> Minecraft.getInstance().setScreen(OptionalGroupsScreen.forConfigManage(titleScreen, titleScreen, controller))
+                    btn -> Minecraft.getInstance().setScreen(controller.hasOptionalItems()
+                            ? OptionalItemsScreen.forConfigManage(titleScreen, titleScreen, controller)
+                            : OptionalGroupsScreen.forConfigManage(titleScreen, titleScreen, controller))
             ).bounds(x, y + (btnHeight + gap) * 2, btnWidth, btnHeight).build();
             event.addListener(optionalBtn);
             injected.add(optionalBtn);

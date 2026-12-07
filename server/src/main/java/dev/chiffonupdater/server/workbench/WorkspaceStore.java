@@ -6,10 +6,12 @@ import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.mod.NeoForgeModMetadata;
 import dev.chiffonupdater.core.mod.NeoForgeModMetadataParser;
 import dev.chiffonupdater.core.packwiz.GlobPathMatcher;
 import dev.chiffonupdater.core.packwiz.ModSide;
+import dev.chiffonupdater.core.saves.SaveArchiveInspector;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SensitiveFilePolicy;
 
@@ -50,8 +52,38 @@ import java.util.regex.Pattern;
 public final class WorkspaceStore {
     public static final long MAX_MOD_UPLOAD_BYTES = 64L * 1024 * 1024;
     public static final long MAX_PACK_ITEM_UPLOAD_BYTES = 256L * 1024 * 1024;
+    public static final long MAX_SAVE_UPLOAD_BYTES = 512L * 1024 * 1024;
     public static final long MAX_LOGO_UPLOAD_BYTES = 4L * 1024 * 1024;
     public static final long MAX_UPDATER_MOD_UPLOAD_BYTES = 32L * 1024 * 1024;
+
+    /**
+     * Raised when an admin attempts to mark a {@code both}-side mod as optional without explicit confirmation.
+     */
+    public static final class BothSideModConfirmationRequiredException extends RuntimeException {
+        private final String modId;
+        private final String displayName;
+        private final String filename;
+
+        public BothSideModConfirmationRequiredException(String modId, String displayName, String filename) {
+            super("Mod '" + displayName + "' (" + filename
+                    + ") is marked both-side; making it optional may prevent players who uncheck it from joining the server");
+            this.modId = modId;
+            this.displayName = displayName;
+            this.filename = filename;
+        }
+
+        public String modId() {
+            return modId;
+        }
+
+        public String displayName() {
+            return displayName;
+        }
+
+        public String filename() {
+            return filename;
+        }
+    }
 
     private static final Pattern GROUP_ID_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
     private static final Set<String> WINDOWS_RESERVED_NAMES = Set.of(
@@ -755,6 +787,429 @@ public final class WorkspaceStore {
                 }
             }
             return false;
+        }
+    }
+
+    // ==================== v0.2.1 Folder-Level Optional Content (UX-OPT-001) ====================
+
+    public WorkspaceModels.WorkspaceMod addOptionalModFromFile(
+            Path stagedSourceFile,
+            String rawFilename,
+            String displayNameOverride,
+            boolean defaultEnabled,
+            ApplyMode applyMode,
+            String optionalGroupId,
+            boolean forceBothSide
+    ) throws IOException {
+        String filename = sanitizeFilename(rawFilename);
+        if (!filename.toLowerCase(Locale.ROOT).endsWith(".jar")) {
+            throw new IllegalArgumentException("Mod file must end with .jar: " + filename);
+        }
+        assertRegularNonSymlinkBounded(stagedSourceFile, MAX_MOD_UPLOAD_BYTES, "Mod JAR");
+        assertZipMagic(stagedSourceFile, filename);
+
+        Optional<NeoForgeModMetadata> parsed = NeoForgeModMetadataParser.parseJar(stagedSourceFile, filename, false);
+        String modId = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().modId() : null).orElse(stripJarExtension(filename));
+        String displayName = (displayNameOverride != null && !displayNameOverride.isBlank())
+                ? displayNameOverride.trim()
+                : parsed.map(m -> m.primaryMod() != null ? m.primaryMod().displayName() : null).orElse(filename);
+        String version = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().version() : "").orElse("");
+        ModSide side = parsed.map(NeoForgeModMetadata::inferredSide).orElse(ModSide.BOTH);
+        boolean serverOnly = parsed.map(NeoForgeModMetadata::serverOnlyHint).orElse(false);
+
+        if (side == ModSide.SERVER) {
+            throw new IllegalArgumentException("Server-only mod '" + displayName + "' cannot be added to client optional mods");
+        }
+        if (side == ModSide.BOTH && !forceBothSide) {
+            throw new BothSideModConfirmationRequiredException(modId, displayName, filename);
+        }
+
+        long size = Files.size(stagedSourceFile);
+        String sha256 = HashUtil.sha256Hex(stagedSourceFile);
+        String sha512 = HashUtil.sha512Hex(stagedSourceFile);
+        String id = "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        String assetRel = "mods/" + id + "-" + filename;
+
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            String cleanGroup = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            if (cleanGroup != null) {
+                assertGroupExists(current, cleanGroup);
+            }
+            Path dest = resolveAssetPath(assetRel);
+            Files.createDirectories(dest.getParent());
+            Files.copy(stagedSourceFile, dest, StandardCopyOption.REPLACE_EXISTING);
+
+            WorkspaceModels.WorkspaceMod rec = new WorkspaceModels.WorkspaceMod(
+                    id, modId, displayName, version, filename, side,
+                    WorkspaceModels.ContentSourceType.LOCAL, assetRel,
+                    sha256, sha512, size, cleanGroup, serverOnly, null,
+                    true, defaultEnabled,
+                    applyMode != null ? applyMode : ApplyMode.RESTART,
+                    List.of(), List.of()
+            );
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            nextMods.add(rec);
+            saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
+            return rec;
+        }
+    }
+
+    public WorkspaceModels.WorkspaceMod addOptionalModrinthMod(
+            String modId,
+            String displayName,
+            String version,
+            String filename,
+            ModSide side,
+            String sha512,
+            long sizeBytes,
+            boolean defaultEnabled,
+            String optionalGroupId,
+            boolean forceBothSide,
+            WorkspaceModels.ModrinthRef modrinthRef
+    ) throws IOException {
+        ModSide effectiveSide = side != null ? side : ModSide.BOTH;
+        if (effectiveSide == ModSide.SERVER) {
+            throw new IllegalArgumentException("Server-only mod cannot be installed as optional client mod");
+        }
+        if (effectiveSide == ModSide.BOTH && !forceBothSide) {
+            throw new BothSideModConfirmationRequiredException(modId, displayName, filename);
+        }
+        String cleanFilename = sanitizeFilename(filename);
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            String cleanGroup = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            if (cleanGroup != null) {
+                assertGroupExists(current, cleanGroup);
+            }
+            String id = "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            WorkspaceModels.WorkspaceMod rec = new WorkspaceModels.WorkspaceMod(
+                    id,
+                    (modId == null || modId.isBlank()) ? stripJarExtension(cleanFilename) : modId,
+                    displayName,
+                    version,
+                    cleanFilename,
+                    effectiveSide,
+                    WorkspaceModels.ContentSourceType.MODRINTH,
+                    null,
+                    null,
+                    sha512,
+                    sizeBytes,
+                    cleanGroup,
+                    false,
+                    modrinthRef,
+                    true,
+                    defaultEnabled,
+                    ApplyMode.RESTART,
+                    List.of(),
+                    List.of()
+            );
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            nextMods.add(rec);
+            saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
+            return rec;
+        }
+    }
+
+    public WorkspaceModels.WorkspaceMod moveExistingModToOptional(
+            String modEntryId,
+            boolean defaultEnabled,
+            ApplyMode applyMode,
+            String optionalGroupId,
+            boolean forceBothSide
+    ) throws IOException {
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            int idx = -1;
+            for (int i = 0; i < current.mods().size(); i++) {
+                if (current.mods().get(i).id().equals(modEntryId)) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) {
+                throw new IllegalArgumentException("Mod not found: " + modEntryId);
+            }
+            WorkspaceModels.WorkspaceMod target = current.mods().get(idx);
+            if (target.side() == ModSide.SERVER) {
+                throw new IllegalArgumentException("Server-only mod '" + target.displayName() + "' cannot be moved to optional mods");
+            }
+            if (target.side() == ModSide.BOTH && !forceBothSide) {
+                throw new BothSideModConfirmationRequiredException(target.modId(), target.displayName(), target.filename());
+            }
+            String cleanGroup = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            if (cleanGroup != null) {
+                assertGroupExists(current, cleanGroup);
+            }
+            WorkspaceModels.WorkspaceMod updated = target.withOptionalSettings(
+                    target.displayName(),
+                    true,
+                    defaultEnabled,
+                    applyMode != null ? applyMode : ApplyMode.RESTART,
+                    cleanGroup,
+                    target.optionalRequires(),
+                    target.optionalConflicts()
+            );
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            nextMods.set(idx, updated);
+            saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
+            return updated;
+        }
+    }
+
+    public WorkspaceModels.WorkspaceExtraItem addOptionalExtraItemFromFile(
+            Path stagedSourceFile,
+            String rawFilename,
+            WorkspaceModels.ExtraItemCategory category,
+            String displayNameOverride,
+            boolean defaultEnabled,
+            ApplyMode applyMode,
+            String optionalGroupId
+    ) throws IOException {
+        if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+            throw new IllegalArgumentException("Use addOptionalModFromFile for MOD items");
+        }
+        String filename = sanitizeFilename(rawFilename);
+        String worldFolderName = null;
+        String targetRel;
+        String archiveFormat;
+        ApplyMode effectiveApplyMode;
+
+        if (category == WorkspaceModels.ExtraItemCategory.SAVES) {
+            if (!filename.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                throw new IllegalArgumentException("Optional save archive must be a .zip file: " + filename);
+            }
+            assertRegularNonSymlinkBounded(stagedSourceFile, MAX_SAVE_UPLOAD_BYTES, "Save ZIP");
+            assertZipMagic(stagedSourceFile, filename);
+            SaveArchiveInspector.InspectionResult inspected = SaveArchiveInspector.inspect(
+                    stagedSourceFile,
+                    filename
+            );
+            worldFolderName = inspected.suggestedWorldFolderName();
+            targetRel = "saves/" + worldFolderName;
+            archiveFormat = "zip_dir";
+            effectiveApplyMode = applyMode != null ? applyMode : ApplyMode.IMMEDIATE;
+        } else {
+            assertRegularNonSymlinkBounded(stagedSourceFile, MAX_PACK_ITEM_UPLOAD_BYTES, category.name());
+            if (filename.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                assertZipMagic(stagedSourceFile, filename);
+            }
+            targetRel = category.targetDir() + "/" + filename;
+            archiveFormat = "raw";
+            effectiveApplyMode = applyMode != null ? applyMode : category.toOptionalCategory().defaultApplyMode();
+        }
+
+        long size = Files.size(stagedSourceFile);
+        String sha256 = HashUtil.sha256Hex(stagedSourceFile);
+        String sha512 = HashUtil.sha512Hex(stagedSourceFile);
+        String id = "item-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        String assetRel = category.targetDir() + "/" + id + "-" + filename;
+        String displayName = (displayNameOverride != null && !displayNameOverride.isBlank())
+                ? displayNameOverride.trim()
+                : (worldFolderName != null ? worldFolderName : filename);
+
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            String cleanGroup = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            if (cleanGroup != null) {
+                assertGroupExists(current, cleanGroup);
+            }
+            Path dest = resolveAssetPath(assetRel);
+            Files.createDirectories(dest.getParent());
+            Files.copy(stagedSourceFile, dest, StandardCopyOption.REPLACE_EXISTING);
+
+            WorkspaceModels.WorkspaceExtraItem rec = new WorkspaceModels.WorkspaceExtraItem(
+                    id, category, targetRel, filename, WorkspaceModels.ContentSourceType.LOCAL,
+                    assetRel, sha256, sha512, size, cleanGroup, null,
+                    displayName, true, defaultEnabled, effectiveApplyMode,
+                    archiveFormat, worldFolderName, List.of(), List.of()
+            );
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
+            nextExtras.add(rec);
+            saveStateWithTimestampLocked(current, current.mods(), current.configs(), current.optionalGroups(), nextExtras);
+            return rec;
+        }
+    }
+
+    public WorkspaceModels.WorkspaceExtraItem addOptionalModrinthExtraItem(
+            WorkspaceModels.ExtraItemCategory category,
+            String displayName,
+            String filename,
+            String sha512,
+            long sizeBytes,
+            boolean defaultEnabled,
+            String optionalGroupId,
+            WorkspaceModels.ModrinthRef modrinthRef
+    ) throws IOException {
+        if (category == WorkspaceModels.ExtraItemCategory.MOD || category == WorkspaceModels.ExtraItemCategory.SAVES) {
+            throw new IllegalArgumentException("Modrinth extra items only support SHADERPACK and RESOURCEPACK");
+        }
+        String cleanFilename = sanitizeFilename(filename);
+        String id = "item-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        String targetRel = category.targetDir() + "/" + cleanFilename;
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            String cleanGroup = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            if (cleanGroup != null) {
+                assertGroupExists(current, cleanGroup);
+            }
+            WorkspaceModels.WorkspaceExtraItem rec = new WorkspaceModels.WorkspaceExtraItem(
+                    id, category, targetRel, cleanFilename, WorkspaceModels.ContentSourceType.MODRINTH,
+                    null, null, sha512, sizeBytes, cleanGroup, modrinthRef,
+                    (displayName != null && !displayName.isBlank()) ? displayName.trim() : cleanFilename,
+                    true, defaultEnabled, category.toOptionalCategory().defaultApplyMode(),
+                    "raw", null, List.of(), List.of()
+            );
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
+            nextExtras.add(rec);
+            saveStateWithTimestampLocked(current, current.mods(), current.configs(), current.optionalGroups(), nextExtras);
+            return rec;
+        }
+    }
+
+    public record UpdatedOptionalItem(
+            WorkspaceModels.WorkspaceMod mod,
+            WorkspaceModels.WorkspaceExtraItem extraItem
+    ) {
+    }
+
+    public Optional<UpdatedOptionalItem> updateOptionalItem(
+            String itemId,
+            String name,
+            Boolean defaultEnabled,
+            ApplyMode applyMode,
+            boolean updateLegacyGroup,
+            String legacyGroupId,
+            List<String> requires,
+            List<String> conflicts,
+            String worldFolderName
+    ) throws IOException {
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            String cleanGroup = (legacyGroupId == null || legacyGroupId.isBlank()) ? null : legacyGroupId.trim();
+            if (updateLegacyGroup && cleanGroup != null) {
+                assertGroupExists(current, cleanGroup);
+            }
+
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            for (int i = 0; i < nextMods.size(); i++) {
+                WorkspaceModels.WorkspaceMod m = nextMods.get(i);
+                if (m.id().equals(itemId) && m.isOptional()) {
+                    WorkspaceModels.WorkspaceMod updated = m.withOptionalSettings(
+                            name != null ? name : m.displayName(),
+                            true,
+                            defaultEnabled != null ? defaultEnabled : m.optionalDefaultEnabled(),
+                            applyMode != null ? applyMode : m.optionalApplyMode(),
+                            updateLegacyGroup ? cleanGroup : m.optionalGroupId(),
+                            requires != null ? requires : m.optionalRequires(),
+                            conflicts != null ? conflicts : m.optionalConflicts()
+                    );
+                    nextMods.set(i, updated);
+                    saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
+                    return Optional.of(new UpdatedOptionalItem(updated, null));
+                }
+            }
+
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
+            for (int i = 0; i < nextExtras.size(); i++) {
+                WorkspaceModels.WorkspaceExtraItem item = nextExtras.get(i);
+                if (item.id().equals(itemId) && item.isOptional()) {
+                    String safeWorld = null;
+                    if (item.category() == WorkspaceModels.ExtraItemCategory.SAVES
+                            && worldFolderName != null && !worldFolderName.isBlank()) {
+                        safeWorld = new PathSafetyPolicy().validateSingleSaveFolderName(
+                                PathSafetyPolicy.sanitizeWorldFolderName(worldFolderName)
+                        );
+                    }
+                    WorkspaceModels.WorkspaceExtraItem updated = item.withOptionalSettings(
+                            name != null ? name : item.displayName(),
+                            defaultEnabled != null ? defaultEnabled : item.optionalDefaultEnabled(),
+                            applyMode != null ? applyMode : item.optionalApplyMode(),
+                            updateLegacyGroup ? cleanGroup : item.optionalGroupId(),
+                            requires != null ? requires : item.optionalRequires(),
+                            conflicts != null ? conflicts : item.optionalConflicts(),
+                            safeWorld
+                    );
+                    nextExtras.set(i, updated);
+                    saveStateWithTimestampLocked(current, current.mods(), current.configs(), current.optionalGroups(), nextExtras);
+                    return Optional.of(new UpdatedOptionalItem(null, updated));
+                }
+            }
+            return Optional.empty();
+        }
+    }
+
+    public boolean deleteOptionalItem(String itemId, boolean moveModToRequired) throws IOException {
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            for (int i = 0; i < nextMods.size(); i++) {
+                WorkspaceModels.WorkspaceMod m = nextMods.get(i);
+                if (m.id().equals(itemId) && m.isOptional()) {
+                    if (moveModToRequired) {
+                        nextMods.set(i, m.withOptionalSettings(
+                                m.displayName(), false, false, ApplyMode.RESTART, null, List.of(), List.of()
+                        ));
+                    } else {
+                        nextMods.remove(i);
+                        if (m.assetRelPath() != null) {
+                            AtomicFileOps.deleteQuietly(resolveAssetPath(m.assetRelPath()));
+                        }
+                    }
+                    saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
+                    return true;
+                }
+            }
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
+            for (int i = 0; i < nextExtras.size(); i++) {
+                WorkspaceModels.WorkspaceExtraItem item = nextExtras.get(i);
+                if (item.id().equals(itemId) && item.isOptional()) {
+                    nextExtras.remove(i);
+                    if (item.assetRelPath() != null) {
+                        AtomicFileOps.deleteQuietly(resolveAssetPath(item.assetRelPath()));
+                    }
+                    saveStateWithTimestampLocked(current, current.mods(), current.configs(), current.optionalGroups(), nextExtras);
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public int setCategoryDefaultEnabled(WorkspaceModels.ExtraItemCategory category, boolean defaultEnabled) throws IOException {
+        synchronized (lock) {
+            WorkspaceModels.WorkspaceState current = loadLocked();
+            int updatedCount = 0;
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
+            if (category == WorkspaceModels.ExtraItemCategory.MOD) {
+                for (int i = 0; i < nextMods.size(); i++) {
+                    WorkspaceModels.WorkspaceMod m = nextMods.get(i);
+                    if (m.isOptional()) {
+                        nextMods.set(i, m.withOptionalSettings(
+                                m.displayName(), true, defaultEnabled, m.optionalApplyMode(),
+                                m.optionalGroupId(), m.optionalRequires(), m.optionalConflicts()
+                        ));
+                        updatedCount++;
+                    }
+                }
+            } else {
+                for (int i = 0; i < nextExtras.size(); i++) {
+                    WorkspaceModels.WorkspaceExtraItem item = nextExtras.get(i);
+                    if (item.isOptional() && item.category() == category) {
+                        nextExtras.set(i, item.withOptionalSettings(
+                                item.displayName(), defaultEnabled, item.optionalApplyMode(),
+                                item.optionalGroupId(), item.optionalRequires(), item.optionalConflicts(),
+                                item.worldFolderName()
+                        ));
+                        updatedCount++;
+                    }
+                }
+            }
+            if (updatedCount > 0) {
+                saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), nextExtras);
+            }
+            return updatedCount;
         }
     }
 

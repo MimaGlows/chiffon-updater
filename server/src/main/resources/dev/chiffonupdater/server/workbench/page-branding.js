@@ -75,8 +75,25 @@ export async function renderBrandingPage(container, ctx) {
   const split = el('div', { className: 'split-branding' }, leftCol, rightCol);
   container.appendChild(split);
 
+  // ---------- Arknights-Style Dual-Slot Slideshow Preview State ----------
+  let previewSlideIndex = 0;
+  let previewTimerId = null;
+  let previewNoteExpanded = false;
+
+  function stopPreviewTimer() {
+    if (previewTimerId !== null) {
+      window.clearInterval(previewTimerId);
+      previewTimerId = null;
+    }
+  }
+
+  if (ctx && typeof ctx.setPageCleanup === 'function') {
+    ctx.setPageCleanup(stopPreviewTimer);
+  }
+
   // ---------- Preview Renderer ----------
   function renderPreview() {
+    stopPreviewTimer();
     clearEl(previewMount);
 
     const tabs = el('div', { className: 'tabs-bar' },
@@ -97,13 +114,82 @@ export async function renderBrandingPage(container, ctx) {
     const stage = el('div', { className: 'preview-stage' });
     const safeAccent = isValidHexColor(state.themeAccent) ? state.themeAccent : '#2563eb';
     stage.style.setProperty('--preview-accent', safeAccent);
+    const clampedDurMs = Math.max(400, Math.min(600, Number(state.slideFadeMs) || 520));
+    stage.style.setProperty('--slide-dur', clampedDurMs + 'ms');
 
-    if (state.slides.length > 0) {
-      stage.appendChild(el('img', {
-        className: 'preview-bg-img',
-        src: assetUrl(state.slides[0]),
-        alt: '背景预览图'
-      }));
+    // Dual-slot Arknights slideshow background layer
+    const slideViewport = el('div', { className: 'preview-slide-viewport' });
+    const slotA = el('div', { className: 'preview-slide-slot is-active' });
+    const slotB = el('div', { className: 'preview-slide-slot is-idle' });
+    const imgA = el('img', { className: 'preview-slide-img', alt: '背景预览图' });
+    const imgB = el('img', { className: 'preview-slide-img', alt: '背景预览图' });
+    slotA.appendChild(imgA);
+    slotB.appendChild(imgB);
+    slideViewport.appendChild(slotA);
+    slideViewport.appendChild(slotB);
+    stage.appendChild(slideViewport);
+
+    const slideCount = state.slides.length;
+    if (previewSlideIndex >= slideCount) {
+      previewSlideIndex = 0;
+    }
+
+    let activeSlot = slotA;
+    let standbySlot = slotB;
+    let activeImg = imgA;
+    let standbyImg = imgB;
+    const dotNodes = [];
+
+    if (slideCount > 0) {
+      activeImg.src = assetUrl(state.slides[previewSlideIndex]);
+      activeSlot.className = 'preview-slide-slot is-active';
+      standbySlot.className = 'preview-slide-slot is-idle';
+    } else {
+      activeSlot.className = 'preview-slide-slot is-idle';
+      standbySlot.className = 'preview-slide-slot is-idle';
+    }
+
+    function updateDots() {
+      dotNodes.forEach((dot, idx) => {
+        dot.classList.toggle('active', idx === previewSlideIndex);
+      });
+    }
+
+    function transitionToSlide(targetIdx, direction) {
+      if (slideCount <= 1) return;
+      const wrapped = ((targetIdx % slideCount) + slideCount) % slideCount;
+      if (wrapped === previewSlideIndex) return;
+      const dir = direction >= 0 ? 1 : -1;
+
+      // Prepare incoming standby slot at +/-35% without transition
+      standbyImg.src = assetUrl(state.slides[wrapped]);
+      standbySlot.className = 'preview-slide-slot no-trans ' + (dir > 0 ? 'enter-from-right' : 'enter-from-left');
+      // Force reflow so browser registers start transform before applying cubic-bezier(0.16, 1, 0.3, 1)
+      void standbySlot.offsetWidth;
+
+      // Animate outgoing slot to -/+20% + fade out, incoming slot to 0 + fade in
+      activeSlot.className = 'preview-slide-slot is-leaving ' + (dir > 0 ? 'exit-to-left' : 'exit-to-right');
+      standbySlot.className = 'preview-slide-slot is-active';
+
+      const prevSlot = activeSlot;
+      const prevImg = activeImg;
+      activeSlot = standbySlot;
+      activeImg = standbyImg;
+      standbySlot = prevSlot;
+      standbyImg = prevImg;
+
+      previewSlideIndex = wrapped;
+      updateDots();
+    }
+
+    function restartAutoTimer() {
+      stopPreviewTimer();
+      if (state.previewTab === 'loading' && slideCount > 1) {
+        const intervalMs = Math.max(2000, Math.min(300000, (Number(state.slideInterval) || 8) * 1000));
+        previewTimerId = window.setInterval(() => {
+          transitionToSlide(previewSlideIndex + 1, 1);
+        }, intervalMs);
+      }
     }
 
     if (state.previewTab === 'loading') {
@@ -130,14 +216,69 @@ export async function renderBrandingPage(container, ctx) {
         el('div', { className: 'preview-meta-line', text: sigLine })
       );
 
-      const rightNote = el('div', { className: 'preview-note-box' },
-        el('strong', { text: '更新公告' }),
+      // Collapsible announcement pill preview (matching v0.2.1 client UX)
+      const annWrap = el('div', { className: 'preview-ann-wrap' });
+      const annBody = el('div', { className: 'preview-note-box' + (previewNoteExpanded ? '' : ' hidden') },
         el('div', { text: '· 本次更新已同步最新模组与优化配置' }),
         el('div', { text: '· 维护者：' + (state.maintainer || '服主团队') }),
-        el('div', { text: '· 背景模式：' + (state.bgMode === 'VIDEO' ? '动态视频 (FFmpeg)' : (state.bgMode === 'WEB' ? '交互网页 (MCEF)' : '静态/多图轮播')) })
+        el('div', { text: '· 背景模式：' + (state.bgMode === 'VIDEO' ? '动态视频 (FFmpeg)' : (state.bgMode === 'WEB' ? '交互网页 (MCEF)' : '明日方舟风格幻灯片')) })
       );
+      const annChev = el('span', { text: previewNoteExpanded ? '▴' : '▾' });
+      const annPill = el('button', {
+        type: 'button',
+        className: 'preview-ann-pill',
+        onClick: () => {
+          previewNoteExpanded = !previewNoteExpanded;
+          annBody.classList.toggle('hidden', !previewNoteExpanded);
+          annChev.textContent = previewNoteExpanded ? '▴' : '▾';
+        }
+      },
+        el('span', { text: '更新公告 · v' + (state.version || '1.0.0') }),
+        annChev
+      );
+      annWrap.appendChild(annPill);
+      annWrap.appendChild(annBody);
+
+      // Stationary slideshow navigation arrows & synced pagination indicator bar
+      let navControls = null;
+      let dotsBar = null;
+      if (slideCount > 1) {
+        navControls = el('div', { className: 'preview-slide-arrows' },
+          el('button', {
+            type: 'button',
+            className: 'preview-slide-arrow',
+            title: '上一张',
+            text: '‹',
+            onClick: () => { transitionToSlide(previewSlideIndex - 1, -1); restartAutoTimer(); }
+          }),
+          el('button', {
+            type: 'button',
+            className: 'preview-slide-arrow',
+            title: '下一张',
+            text: '›',
+            onClick: () => { transitionToSlide(previewSlideIndex + 1, 1); restartAutoTimer(); }
+          })
+        );
+        dotsBar = el('div', { className: 'preview-slide-dots' });
+        for (let i = 0; i < slideCount; i++) {
+          const idx = i;
+          const dot = el('button', {
+            type: 'button',
+            className: 'preview-slide-dot' + (idx === previewSlideIndex ? ' active' : ''),
+            title: '第 ' + (idx + 1) + ' 张',
+            onClick: () => {
+              const dir = idx > previewSlideIndex ? 1 : -1;
+              transitionToSlide(idx, dir);
+              restartAutoTimer();
+            }
+          });
+          dotNodes.push(dot);
+          dotsBar.appendChild(dot);
+        }
+      }
 
       const progressWrap = el('div', null,
+        dotsBar,
         el('div', { className: 'row-between' },
           el('span', { className: 'preview-meta-line', text: '正在下载并校验更新文件 (10/15)...' }),
           el('span', { className: 'preview-meta-line', text: '68%' })
@@ -146,14 +287,16 @@ export async function renderBrandingPage(container, ctx) {
       );
 
       const footer = el('div', { className: 'preview-footer' },
-        el('span', { text: 'Chiffon Updater Ver 0.2.0' }),
+        el('span', { text: 'Chiffon Updater Ver 0.2.1' }),
         el('span', { text: '© 2026 MimaGlows' })
       );
 
       stage.appendChild(el('div', { className: 'preview-content' },
-        el('div', { className: 'preview-top-grid' }, leftInfo, rightNote),
+        el('div', { className: 'preview-top-grid' }, leftInfo, annWrap),
+        navControls,
         el('div', { className: 'stack-sm' }, progressWrap, footer)
       ));
+      restartAutoTimer();
     } else {
       const agBodyText = [
         state.agTermsZh ? '【使用条款】\n' + state.agTermsZh : '（尚未填写使用条款内容）',
@@ -354,17 +497,23 @@ export async function renderBrandingPage(container, ctx) {
               min: '2',
               max: '300',
               value: String(state.slideInterval),
-              onInput: (e) => { state.slideInterval = parseInt(e.target.value, 10) || 8; }
+              onInput: (e) => {
+                state.slideInterval = parseInt(e.target.value, 10) || 8;
+                renderPreview();
+              }
             })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '淡入淡出时长（毫秒，0~5000）' }),
+            el('label', { text: '切换动画时长（毫秒，建议 400~600）' }),
             el('input', {
               type: 'number',
               min: '0',
               max: '5000',
               value: String(state.slideFadeMs),
-              onInput: (e) => { state.slideFadeMs = parseInt(e.target.value, 10) || 600; }
+              onInput: (e) => {
+                state.slideFadeMs = parseInt(e.target.value, 10) || 520;
+                renderPreview();
+              }
             })
           )
         )

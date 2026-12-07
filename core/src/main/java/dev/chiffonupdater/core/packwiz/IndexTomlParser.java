@@ -97,7 +97,7 @@ public final class IndexTomlParser {
 
             Object parsedVal = switch (key) {
                 case "metafile", "preserve", "extract" -> TomlSupport.parseBooleanValue(rawVal, lineNo, FILE_LABEL);
-                case "file", "hash", "hash-format", "alias", "extract-dir", "group" ->
+                case "file", "hash", "hash-format", "alias", "extract-dir", "group", "optional-item-id" ->
                         TomlSupport.parseStringValue(rawVal, lineNo, FILE_LABEL);
                 case "size" -> parseNonNegativeLong(rawVal, lineNo);
                 default -> rawVal;
@@ -173,6 +173,13 @@ public final class IndexTomlParser {
                 }
                 group = group.trim();
             }
+            String optionalItemId = (String) raw.get("optional-item-id");
+            if (optionalItemId != null) {
+                if (optionalItemId.isBlank()) {
+                    throw new PackwizParseException(FILE_LABEL + " files[" + i + "]: 'optional-item-id' must not be blank");
+                }
+                optionalItemId = optionalItemId.trim();
+            }
             entries.add(new IndexFileEntry(
                     normalizedFile,
                     entryAlgo,
@@ -183,7 +190,8 @@ public final class IndexTomlParser {
                     extract,
                     extractDir,
                     sizeBytes,
-                    group
+                    group,
+                    optionalItemId
             ));
         }
 

@@ -11,9 +11,55 @@ import net.minecraft.client.gui.GuiGraphics;
 public interface BackgroundRenderer extends AutoCloseable {
 
     /**
+     * Snapshot of slideshow pagination state for rendering stationary navigation arrows & synced indicator pills.
+     */
+    record SlideshowHudSnapshot(
+            boolean interactive,
+            int slideCount,
+            int activeIndex,
+            int outgoingIndex,
+            double indicatorProgress
+    ) {
+        public static final SlideshowHudSnapshot EMPTY = new SlideshowHudSnapshot(false, 0, -1, -1, 1.0);
+    }
+
+    /**
      * Renders the full-screen background (aspect-ratio-preserving Cover mode).
      */
     void render(GuiGraphics graphics, int screenWidth, int screenHeight, float partialTick);
+
+    default boolean supportsInteractiveSlideshow() {
+        return false;
+    }
+
+    default SlideshowHudSnapshot slideshowHudSnapshot() {
+        return SlideshowHudSnapshot.EMPTY;
+    }
+
+    default void nextSlide() {
+    }
+
+    default void prevSlide() {
+    }
+
+    default void jumpToSlide(int index) {
+    }
+
+    default boolean onSlideshowPointerDown(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        return false;
+    }
+
+    default boolean onSlideshowPointerDrag(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        return false;
+    }
+
+    default boolean onSlideshowPointerUp(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        return false;
+    }
+
+    default boolean onSlideshowKeyPressed(int keyCode) {
+        return false;
+    }
 
     /**
      * Notifies the renderer when the pre-download agreement gate has been accepted (or skipped when absent),

@@ -276,5 +276,19 @@
   "chiffon_updater.button.enter_offline": "以本地版本进入游戏",
   "chiffon_updater.error.offline_fallback_hint": "无法连接更新源，检测到本地已安装 %s，可暂时以本地版本进入游戏。",
   "chiffon_updater.toast.offline_mode_entered": "已以本地版本进入游戏（离线宽容模式）",
-  "chiffon_updater.wizard.confirm.signed_http_warning": "未加密 HTTP 直连：仍强制 Ed25519 验签与 SHA-256 校验，且禁止提交明文口令。"
+  "chiffon_updater.wizard.confirm.signed_http_warning": "未加密 HTTP 直连：仍强制 Ed25519 验签与 SHA-256 校验，且禁止提交明文口令。",
+  "chiffon_updater.announcement.pill_prefix": "更新公告",
+  "chiffon_updater.optional_items.title": "可选下载内容",
+  "chiffon_updater.optional_items.gate_subtitle": "发现新增可选内容，可按文件夹逐项勾选（仅提示一次；按 Enter 沿用默认）",
+  "chiffon_updater.optional_items.manage_subtitle": "按分类文件夹独立勾选条目，右侧实时显示客户端本地安装状态。",
+  "chiffon_updater.optional_items.select_all": "全选",
+  "chiffon_updater.optional_items.select_none": "全不选",
+  "chiffon_updater.optional_items.badge.installed": "已安装",
+  "chiffon_updater.optional_items.badge.not_installed": "未安装",
+  "chiffon_updater.optional_items.save_uncheck.title": "取消勾选已安装存档",
+  "chiffon_updater.optional_items.save_uncheck.desc": "本地世界 saves/%s 已存在。取消勾选默认仅停止跟踪并保留你的存档进度。",
+  "chiffon_updater.optional_items.save_uncheck.keep": "仅取消勾选并保留本地存档",
+  "chiffon_updater.optional_items.save_uncheck.delete": "取消勾选并删除本地存档",
+  "chiffon_updater.optional_items.save_uncheck.deleted_toast": "已取消勾选并安全删除托管存档：%s",
+  "chiffon_updater.optional_items.save_uncheck.kept_toast": "已取消勾选并保留本地存档：%s"
 }

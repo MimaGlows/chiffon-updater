@@ -23,6 +23,7 @@ import dev.chiffonupdater.core.security.SecurityPolicyException;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
@@ -33,6 +34,7 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -458,11 +460,14 @@ public final class ReleaseBuilder {
         Map<String, Integer> optionalGroupFileCounts = new LinkedHashMap<>();
         Map<String, Long> optionalGroupTotalBytes = new LinkedHashMap<>();
         Map<String, Boolean> optionalGroupHasUnknownSize = new LinkedHashMap<>();
+        Map<String, BuildRulesConfig.BuildOptionalGroupRule> optionalRulesById = new LinkedHashMap<>();
         for (BuildRulesConfig.BuildOptionalGroupRule rule : activeOptionalGroupRules) {
             optionalGroupFileCounts.put(rule.id(), 0);
             optionalGroupTotalBytes.put(rule.id(), 0L);
             optionalGroupHasUnknownSize.put(rule.id(), Boolean.FALSE);
+            optionalRulesById.put(rule.id(), rule);
         }
+        List<dev.chiffonupdater.core.manifest.OptionalItemSpec> builtOptionalItems = new ArrayList<>();
 
         for (PackPreFlightChecker.CheckedEntry checked : report.entries()) {
             IndexFileEntry src = checked.indexEntry();
@@ -471,12 +476,15 @@ public final class ReleaseBuilder {
                 if (!request.dryRun() && uniqueWrittenRelPaths.add(versionedMetaRel)) {
                     copyAtomically(checked.sourceDiskPath(), outDir.resolve(versionedMetaRel));
                 }
+                String matchedOptionalGroup = null;
                 if (checked.classification().includeInClient()) {
                     String clientGroup = BuildRulesConfig.matchOptionalGroup(
                             checked.clientTargetPath(),
                             activeOptionalGroupRules
                     ).orElse(null);
+                    matchedOptionalGroup = clientGroup;
                     long metaDownloadSize = checked.pwMeta() != null ? checked.pwMeta().downloadSize() : -1L;
+                    String optionalItemId = null;
                     if (clientGroup != null) {
                         optionalGroupFileCounts.merge(clientGroup, 1, Integer::sum);
                         if (metaDownloadSize >= 0L) {
@@ -484,6 +492,19 @@ public final class ReleaseBuilder {
                         } else {
                             optionalGroupHasUnknownSize.put(clientGroup, Boolean.TRUE);
                         }
+                        BuildRulesConfig.BuildOptionalGroupRule rule = optionalRulesById.get(clientGroup);
+                        optionalItemId = buildStableCliOptionalItemId(clientGroup, checked.clientTargetPath());
+                        builtOptionalItems.add(buildCliOptionalItem(
+                                optionalItemId,
+                                checked.clientTargetPath(),
+                                checked.pwMeta() != null ? checked.pwMeta().name() : null,
+                                metaDownloadSize,
+                                checked.pwMeta() != null && checked.pwMeta().hashFormat() == dev.chiffonupdater.core.crypto.HashAlgorithm.SHA256
+                                        ? checked.pwMeta().hash() : null,
+                                checked.pwMeta() != null && checked.pwMeta().hashFormat() == dev.chiffonupdater.core.crypto.HashAlgorithm.SHA512
+                                        ? checked.pwMeta().hash() : null,
+                                rule
+                        ));
                     }
                     clientEntries.add(new TomlWriter.IndexEntryData(
                             versionedMetaRel,
@@ -494,10 +515,12 @@ public final class ReleaseBuilder {
                             src.extract(),
                             src.extractDir(),
                             metaDownloadSize,
-                            clientGroup
+                            clientGroup,
+                            optionalItemId
                     ));
                 }
-                if (checked.classification().includeInServer()) {
+                // Hard isolation guardrail: optional entries MUST NEVER enter index-server-*.toml
+                if (checked.classification().includeInServer() && matchedOptionalGroup == null) {
                     serverEntries.add(new TomlWriter.IndexEntryData(
                             versionedMetaRel,
                             src.alias(),
@@ -514,14 +537,28 @@ public final class ReleaseBuilder {
                 if (!request.dryRun() && uniqueWrittenRelPaths.add(contentAddressedRel)) {
                     copyAtomically(checked.sourceDiskPath(), outDir.resolve(contentAddressedRel));
                 }
+                String matchedOptionalGroup = null;
                 if (checked.classification().includeInClient()) {
                     String clientGroup = BuildRulesConfig.matchOptionalGroup(
                             checked.clientTargetPath(),
                             activeOptionalGroupRules
                     ).orElse(null);
+                    matchedOptionalGroup = clientGroup;
+                    String optionalItemId = null;
                     if (clientGroup != null) {
                         optionalGroupFileCounts.merge(clientGroup, 1, Integer::sum);
                         optionalGroupTotalBytes.merge(clientGroup, checked.byteSize(), Long::sum);
+                        BuildRulesConfig.BuildOptionalGroupRule rule = optionalRulesById.get(clientGroup);
+                        optionalItemId = buildStableCliOptionalItemId(clientGroup, checked.clientTargetPath());
+                        builtOptionalItems.add(buildCliOptionalItem(
+                                optionalItemId,
+                                checked.clientTargetPath(),
+                                null,
+                                checked.byteSize(),
+                                checked.sha256(),
+                                null,
+                                rule
+                        ));
                     }
                     boolean clientPreserve = src.preserve() || report.buildRules().isPreserved(checked.clientTargetPath());
                     clientEntries.add(new TomlWriter.IndexEntryData(
@@ -533,10 +570,12 @@ public final class ReleaseBuilder {
                             src.extract(),
                             src.extractDir(),
                             checked.byteSize(),
-                            clientGroup
+                            clientGroup,
+                            optionalItemId
                     ));
                 }
-                if (checked.classification().includeInServer()) {
+                // Hard isolation guardrail: optional entries MUST NEVER enter index-server-*.toml
+                if (checked.classification().includeInServer() && matchedOptionalGroup == null) {
                     boolean serverPreserve = src.preserve() || report.buildRules().isPreserved(checked.serverTargetPath());
                     serverEntries.add(new TomlWriter.IndexEntryData(
                             contentAddressedRel,
@@ -552,6 +591,15 @@ public final class ReleaseBuilder {
                 directCount++;
             }
         }
+
+        List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> builtOptionalCategories =
+                summarizeCategoriesForCliItems(builtOptionalItems);
+        JsonValue.JsonArray optionalCategoriesJson = builtOptionalCategories.isEmpty()
+                ? null
+                : dev.chiffonupdater.core.manifest.ReleaseManifestWriter.optionalCategoriesToJson(builtOptionalCategories);
+        JsonValue.JsonArray optionalItemsJson = builtOptionalItems.isEmpty()
+                ? null
+                : dev.chiffonupdater.core.manifest.ReleaseManifestWriter.optionalItemsToJson(builtOptionalItems);
 
         JsonValue.JsonArray effectiveOptionalGroupsJson = !activeOptionalGroupRules.isEmpty()
                 ? serializeOptionalGroupsMetadata(
@@ -610,7 +658,9 @@ public final class ReleaseBuilder {
                 effectiveOptionalGroupsJson,
                 preparedAgreement != null ? preparedAgreement.manifestJson() : null,
                 resolvedEnvironment.map(EnvironmentSpec::toJsonObject).orElse(null),
-                mcefRuntimeOutputJson
+                mcefRuntimeOutputJson,
+                optionalCategoriesJson,
+                optionalItemsJson
         );
 
         byte[] releaseJsonBytes = JsonWriter.writePrettyBytes(releaseObj);
@@ -952,7 +1002,9 @@ public final class ReleaseBuilder {
             JsonValue.JsonArray optionalGroupsJson,
             JsonValue.JsonObject agreementManifestJson,
             JsonValue.JsonObject environmentJson,
-            JsonValue.JsonObject mcefRuntimeJson
+            JsonValue.JsonObject mcefRuntimeJson,
+            JsonValue.JsonArray optionalCategoriesJson,
+            JsonValue.JsonArray optionalItemsJson
     ) {
         return dev.chiffonupdater.core.manifest.ReleaseManifestWriter.buildReleaseJsonObject(
                 version,
@@ -972,8 +1024,88 @@ public final class ReleaseBuilder {
                 agreementManifestJson,
                 environmentJson,
                 mcefRuntimeJson,
-                null
+                null,
+                optionalCategoriesJson,
+                optionalItemsJson
         );
+    }
+
+    private static String buildStableCliOptionalItemId(String groupId, String targetRelPath) {
+        String digest = HashUtil.sha256Hex((groupId + "|" + targetRelPath.toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8));
+        return "opt-" + digest.substring(0, 12);
+    }
+
+    private static dev.chiffonupdater.core.manifest.OptionalItemSpec buildCliOptionalItem(
+            String id,
+            String targetRelPath,
+            String displayName,
+            long sizeBytes,
+            String sha256,
+            String sha512,
+            BuildRulesConfig.BuildOptionalGroupRule rule
+    ) {
+        dev.chiffonupdater.core.manifest.OptionalCategory cat =
+                dev.chiffonupdater.core.manifest.OptionalCategory.inferFromTargetPath(targetRelPath);
+        int slash = targetRelPath.lastIndexOf('/');
+        String filename = slash >= 0 ? targetRelPath.substring(slash + 1) : targetRelPath;
+        String name = (displayName != null && !displayName.isBlank()) ? displayName.trim() : filename;
+        return new dev.chiffonupdater.core.manifest.OptionalItemSpec(
+                id,
+                cat,
+                name,
+                filename,
+                targetRelPath,
+                sizeBytes,
+                sha256,
+                sha512,
+                rule != null && rule.defaultEnabled(),
+                rule != null ? rule.applyMode() : cat.defaultApplyMode(),
+                dev.chiffonupdater.core.manifest.OptionalArchiveFormat.RAW,
+                rule != null ? rule.id() : null,
+                null,
+                null,
+                rule != null ? rule.requires() : List.of(),
+                rule != null ? rule.conflicts() : List.of()
+        );
+    }
+
+    private static List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> summarizeCategoriesForCliItems(
+            List<dev.chiffonupdater.core.manifest.OptionalItemSpec> items
+    ) {
+        if (items.isEmpty()) {
+            return List.of();
+        }
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Integer> counts = new LinkedHashMap<>();
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Long> bytes = new LinkedHashMap<>();
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Boolean> unknown = new LinkedHashMap<>();
+        for (dev.chiffonupdater.core.manifest.OptionalCategory c : dev.chiffonupdater.core.manifest.OptionalCategory.values()) {
+            counts.put(c, 0);
+            bytes.put(c, 0L);
+            unknown.put(c, Boolean.FALSE);
+        }
+        for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : items) {
+            counts.merge(item.category(), 1, Integer::sum);
+            if (item.sizeBytes() >= 0L) {
+                bytes.merge(item.category(), item.sizeBytes(), Long::sum);
+            } else {
+                unknown.put(item.category(), Boolean.TRUE);
+            }
+        }
+        List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> out = new ArrayList<>();
+        for (dev.chiffonupdater.core.manifest.OptionalCategory c : dev.chiffonupdater.core.manifest.OptionalCategory.values()) {
+            int count = counts.getOrDefault(c, 0);
+            if (count > 0) {
+                long total = Boolean.TRUE.equals(unknown.get(c)) ? -1L : bytes.getOrDefault(c, 0L);
+                out.add(new dev.chiffonupdater.core.manifest.OptionalCategorySpec(
+                        c,
+                        c.defaultLocalizedName(),
+                        Map.of(),
+                        count,
+                        total
+                ));
+            }
+        }
+        return out;
     }
 
     private static Set<String> collectOptionalGroupIds(

@@ -276,5 +276,19 @@
   "chiffon_updater.button.enter_offline": "Play Local Version",
   "chiffon_updater.error.offline_fallback_hint": "Update server unreachable. Local version %s is installed; you may enter the game offline.",
   "chiffon_updater.toast.offline_mode_entered": "Entered game with local version (offline fallback)",
-  "chiffon_updater.wizard.confirm.signed_http_warning": "Signed HTTP (unencrypted): Ed25519 & SHA-256 verification stay mandatory; plaintext passcodes disabled."
+  "chiffon_updater.wizard.confirm.signed_http_warning": "Signed HTTP (unencrypted): Ed25519 & SHA-256 verification stay mandatory; plaintext passcodes disabled.",
+  "chiffon_updater.announcement.pill_prefix": "Update Notes",
+  "chiffon_updater.optional_items.title": "Optional Downloads",
+  "chiffon_updater.optional_items.gate_subtitle": "New optional items available. Pick items by folder (prompted once; press Enter for defaults).",
+  "chiffon_updater.optional_items.manage_subtitle": "Toggle individual items by folder; local installation state is computed on this device.",
+  "chiffon_updater.optional_items.select_all": "All",
+  "chiffon_updater.optional_items.select_none": "None",
+  "chiffon_updater.optional_items.badge.installed": "Installed",
+  "chiffon_updater.optional_items.badge.not_installed": "Not Installed",
+  "chiffon_updater.optional_items.save_uncheck.title": "Uncheck Installed Save",
+  "chiffon_updater.optional_items.save_uncheck.desc": "Local world saves/%s exists. Unchecking keeps your world intact by default.",
+  "chiffon_updater.optional_items.save_uncheck.keep": "Uncheck & Keep Local Save",
+  "chiffon_updater.optional_items.save_uncheck.delete": "Uncheck & Delete Local Save",
+  "chiffon_updater.optional_items.save_uncheck.deleted_toast": "Unchecked and deleted managed save: %s",
+  "chiffon_updater.optional_items.save_uncheck.kept_toast": "Unchecked and kept local save: %s"
 }

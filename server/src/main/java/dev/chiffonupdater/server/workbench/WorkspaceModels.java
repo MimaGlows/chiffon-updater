@@ -2,6 +2,7 @@ package dev.chiffonupdater.server.workbench;
 
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.manifest.ApplyMode;
+import dev.chiffonupdater.core.manifest.OptionalCategory;
 import dev.chiffonupdater.core.packwiz.ModSide;
 
 import java.util.ArrayList;
@@ -57,30 +58,38 @@ public final class WorkspaceModels {
     }
 
     public enum ExtraItemCategory {
-        MOD("mods"),
-        SHADERPACK("shaderpacks"),
-        RESOURCEPACK("resourcepacks");
+        MOD("mods", OptionalCategory.MOD),
+        SHADERPACK("shaderpacks", OptionalCategory.SHADERPACK),
+        RESOURCEPACK("resourcepacks", OptionalCategory.RESOURCEPACK),
+        SAVES("saves", OptionalCategory.SAVES);
 
         private final String targetDir;
+        private final OptionalCategory optionalCategory;
 
-        ExtraItemCategory(String targetDir) {
+        ExtraItemCategory(String targetDir, OptionalCategory optionalCategory) {
             this.targetDir = targetDir;
+            this.optionalCategory = optionalCategory;
         }
 
         public String targetDir() {
             return targetDir;
         }
 
+        public OptionalCategory toOptionalCategory() {
+            return optionalCategory;
+        }
+
         public static ExtraItemCategory parse(String raw) {
             if (raw == null || raw.isBlank()) {
-                throw new IllegalArgumentException("Category is required (MOD, SHADERPACK, or RESOURCEPACK)");
+                throw new IllegalArgumentException("Category is required (MOD, SHADERPACK, RESOURCEPACK, or SAVES)");
             }
             return switch (raw.trim().toUpperCase(Locale.ROOT)) {
                 case "MOD", "MODS" -> MOD;
                 case "SHADERPACK", "SHADERPACKS", "SHADER", "SHADERS" -> SHADERPACK;
                 case "RESOURCEPACK", "RESOURCEPACKS", "RESOURCE" -> RESOURCEPACK;
+                case "SAVES", "SAVE", "WORLD", "WORLDS" -> SAVES;
                 default -> throw new IllegalArgumentException(
-                        "Invalid category '" + raw + "' (expected MOD, SHADERPACK, or RESOURCEPACK)");
+                        "Invalid category '" + raw + "' (expected MOD, SHADERPACK, RESOURCEPACK, or SAVES)");
             };
         }
     }
@@ -255,8 +264,40 @@ public final class WorkspaceModels {
             long sizeBytes,
             String optionalGroupId,
             boolean serverOnlyDetected,
-            ModrinthRef modrinth
+            ModrinthRef modrinth,
+            boolean optional,
+            boolean optionalDefaultEnabled,
+            ApplyMode optionalApplyMode,
+            List<String> optionalRequires,
+            List<String> optionalConflicts
     ) {
+        public WorkspaceMod(
+                String id,
+                String modId,
+                String displayName,
+                String version,
+                String filename,
+                ModSide side,
+                ContentSourceType sourceType,
+                String assetRelPath,
+                String sha256,
+                String sha512,
+                long sizeBytes,
+                String optionalGroupId,
+                boolean serverOnlyDetected,
+                ModrinthRef modrinth
+        ) {
+            this(
+                    id, modId, displayName, version, filename, side, sourceType,
+                    assetRelPath, sha256, sha512, sizeBytes, optionalGroupId, serverOnlyDetected, modrinth,
+                    optionalGroupId != null && !optionalGroupId.isBlank(),
+                    false,
+                    ApplyMode.RESTART,
+                    List.of(),
+                    List.of()
+            );
+        }
+
         public WorkspaceMod {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(filename, "filename");
@@ -266,12 +307,48 @@ public final class WorkspaceModels {
             side = side != null ? side : ModSide.BOTH;
             sourceType = sourceType != null ? sourceType : ContentSourceType.LOCAL;
             optionalGroupId = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            optional = optional || optionalGroupId != null;
+            optionalApplyMode = optionalApplyMode != null ? optionalApplyMode : ApplyMode.RESTART;
+            optionalRequires = List.copyOf(Objects.requireNonNullElse(optionalRequires, List.of()));
+            optionalConflicts = List.copyOf(Objects.requireNonNullElse(optionalConflicts, List.of()));
+        }
+
+        public boolean isOptional() {
+            return optional || optionalGroupId != null;
         }
 
         public WorkspaceMod withOptionalGroupId(String nextGroupId) {
+            String clean = (nextGroupId == null || nextGroupId.isBlank()) ? null : nextGroupId.trim();
             return new WorkspaceMod(
                     id, modId, displayName, version, filename, side, sourceType,
-                    assetRelPath, sha256, sha512, sizeBytes, nextGroupId, serverOnlyDetected, modrinth
+                    assetRelPath, sha256, sha512, sizeBytes, clean, serverOnlyDetected, modrinth,
+                    clean != null, optionalDefaultEnabled, optionalApplyMode, optionalRequires, optionalConflicts
+            );
+        }
+
+        public WorkspaceMod withOptionalSettings(
+                String nextDisplayName,
+                boolean nextOptional,
+                boolean nextDefaultEnabled,
+                ApplyMode nextApplyMode,
+                String nextGroupId,
+                List<String> nextRequires,
+                List<String> nextConflicts
+        ) {
+            String cleanGroup = nextOptional
+                    ? ((nextGroupId == null || nextGroupId.isBlank()) ? null : nextGroupId.trim())
+                    : null;
+            return new WorkspaceMod(
+                    id, modId,
+                    (nextDisplayName == null || nextDisplayName.isBlank()) ? displayName : nextDisplayName.trim(),
+                    version, filename, side, sourceType,
+                    assetRelPath, sha256, sha512, sizeBytes,
+                    cleanGroup, serverOnlyDetected, modrinth,
+                    nextOptional,
+                    nextOptional && nextDefaultEnabled,
+                    nextApplyMode != null ? nextApplyMode : optionalApplyMode,
+                    nextRequires != null ? nextRequires : optionalRequires,
+                    nextConflicts != null ? nextConflicts : optionalConflicts
             );
         }
 
@@ -289,12 +366,24 @@ public final class WorkspaceModels {
             m.put("sha512", strOrNull(sha512));
             m.put("size_bytes", JsonValue.JsonNumber.of(sizeBytes));
             m.put("optional_group_id", strOrNull(optionalGroupId));
+            m.put("optional", new JsonValue.JsonBoolean(isOptional()));
+            m.put("optional_default_enabled", new JsonValue.JsonBoolean(optionalDefaultEnabled));
+            m.put("optional_apply_mode", new JsonValue.JsonString(optionalApplyMode.jsonValue()));
+            if (!optionalRequires.isEmpty()) {
+                m.put("optional_requires", stringListJson(optionalRequires));
+            }
+            if (!optionalConflicts.isEmpty()) {
+                m.put("optional_conflicts", stringListJson(optionalConflicts));
+            }
             m.put("server_only_detected", new JsonValue.JsonBoolean(serverOnlyDetected));
             m.put("modrinth", modrinth != null ? modrinth.toJson() : JsonValue.JsonNull.INSTANCE);
             return new JsonValue.JsonObject(m);
         }
 
         public static WorkspaceMod fromJson(JsonValue.JsonObject obj) {
+            String groupId = optStr(obj, "optional_group_id", null);
+            boolean opt = optBool(obj, "optional", groupId != null);
+            ApplyMode mode = ApplyMode.parse(optStr(obj, "optional_apply_mode", "restart"));
             return new WorkspaceMod(
                     reqStr(obj, "id"),
                     optStr(obj, "mod_id", null),
@@ -307,9 +396,14 @@ public final class WorkspaceModels {
                     optStr(obj, "sha256", null),
                     optStr(obj, "sha512", null),
                     optLong(obj, "size_bytes", -1L),
-                    optStr(obj, "optional_group_id", null),
+                    groupId,
                     optBool(obj, "server_only_detected", false),
-                    ModrinthRef.fromJson(obj.get("modrinth"))
+                    ModrinthRef.fromJson(obj.get("modrinth")),
+                    opt,
+                    optBool(obj, "optional_default_enabled", false),
+                    mode,
+                    readStringList(obj.get("optional_requires")),
+                    readStringList(obj.get("optional_conflicts"))
             );
         }
     }
@@ -446,8 +540,43 @@ public final class WorkspaceModels {
             String sha512,
             long sizeBytes,
             String optionalGroupId,
-            ModrinthRef modrinth
+            ModrinthRef modrinth,
+            String displayName,
+            boolean optional,
+            boolean optionalDefaultEnabled,
+            ApplyMode optionalApplyMode,
+            String archiveFormat,
+            String worldFolderName,
+            List<String> optionalRequires,
+            List<String> optionalConflicts
     ) {
+        public WorkspaceExtraItem(
+                String id,
+                ExtraItemCategory category,
+                String targetRelPath,
+                String filename,
+                ContentSourceType sourceType,
+                String assetRelPath,
+                String sha256,
+                String sha512,
+                long sizeBytes,
+                String optionalGroupId,
+                ModrinthRef modrinth
+        ) {
+            this(
+                    id, category, targetRelPath, filename, sourceType, assetRelPath,
+                    sha256, sha512, sizeBytes, optionalGroupId, modrinth,
+                    filename,
+                    (optionalGroupId != null && !optionalGroupId.isBlank()) || category == ExtraItemCategory.SAVES,
+                    false,
+                    category != null ? category.toOptionalCategory().defaultApplyMode() : ApplyMode.RELOAD_RESOURCES,
+                    category == ExtraItemCategory.SAVES ? "zip_dir" : "raw",
+                    null,
+                    List.of(),
+                    List.of()
+            );
+        }
+
         public WorkspaceExtraItem {
             Objects.requireNonNull(id, "id");
             Objects.requireNonNull(category, "category");
@@ -455,12 +584,69 @@ public final class WorkspaceModels {
             Objects.requireNonNull(filename, "filename");
             sourceType = sourceType != null ? sourceType : ContentSourceType.LOCAL;
             optionalGroupId = (optionalGroupId == null || optionalGroupId.isBlank()) ? null : optionalGroupId.trim();
+            displayName = (displayName == null || displayName.isBlank()) ? filename : displayName.trim();
+            optional = optional || optionalGroupId != null || category == ExtraItemCategory.SAVES;
+            optionalApplyMode = optionalApplyMode != null
+                    ? optionalApplyMode
+                    : category.toOptionalCategory().defaultApplyMode();
+            archiveFormat = (archiveFormat == null || archiveFormat.isBlank())
+                    ? (category == ExtraItemCategory.SAVES ? "zip_dir" : "raw")
+                    : archiveFormat.trim().toLowerCase(Locale.ROOT);
+            worldFolderName = (worldFolderName == null || worldFolderName.isBlank()) ? null : worldFolderName.trim();
+            optionalRequires = List.copyOf(Objects.requireNonNullElse(optionalRequires, List.of()));
+            optionalConflicts = List.copyOf(Objects.requireNonNullElse(optionalConflicts, List.of()));
+        }
+
+        public boolean isOptional() {
+            return optional || optionalGroupId != null || category == ExtraItemCategory.SAVES;
+        }
+
+        public String effectiveWorldFolderName() {
+            if (worldFolderName != null && !worldFolderName.isBlank()) {
+                return worldFolderName;
+            }
+            if (targetRelPath.toLowerCase(Locale.ROOT).startsWith("saves/")) {
+                return targetRelPath.substring("saves/".length());
+            }
+            return filename.endsWith(".zip") ? filename.substring(0, filename.length() - 4) : filename;
+        }
+
+        public WorkspaceExtraItem withOptionalSettings(
+                String nextDisplayName,
+                boolean nextDefaultEnabled,
+                ApplyMode nextApplyMode,
+                String nextGroupId,
+                List<String> nextRequires,
+                List<String> nextConflicts,
+                String nextWorldFolderName
+        ) {
+            String effWorld = worldFolderName;
+            String effTarget = targetRelPath;
+            if (category == ExtraItemCategory.SAVES && nextWorldFolderName != null && !nextWorldFolderName.isBlank()) {
+                effWorld = nextWorldFolderName.trim();
+                effTarget = "saves/" + effWorld;
+            }
+            return new WorkspaceExtraItem(
+                    id, category, effTarget, filename, sourceType, assetRelPath,
+                    sha256, sha512, sizeBytes,
+                    (nextGroupId == null || nextGroupId.isBlank()) ? null : nextGroupId.trim(),
+                    modrinth,
+                    (nextDisplayName == null || nextDisplayName.isBlank()) ? displayName : nextDisplayName.trim(),
+                    true,
+                    nextDefaultEnabled,
+                    nextApplyMode != null ? nextApplyMode : optionalApplyMode,
+                    archiveFormat,
+                    effWorld,
+                    nextRequires != null ? nextRequires : optionalRequires,
+                    nextConflicts != null ? nextConflicts : optionalConflicts
+            );
         }
 
         public JsonValue.JsonObject toJson() {
             Map<String, JsonValue> m = new LinkedHashMap<>();
             m.put("id", new JsonValue.JsonString(id));
             m.put("category", new JsonValue.JsonString(category.name()));
+            m.put("display_name", new JsonValue.JsonString(displayName));
             m.put("target_rel_path", new JsonValue.JsonString(targetRelPath));
             m.put("filename", new JsonValue.JsonString(filename));
             m.put("source_type", new JsonValue.JsonString(sourceType.name()));
@@ -469,14 +655,31 @@ public final class WorkspaceModels {
             m.put("sha512", strOrNull(sha512));
             m.put("size_bytes", JsonValue.JsonNumber.of(sizeBytes));
             m.put("optional_group_id", strOrNull(optionalGroupId));
+            m.put("optional", new JsonValue.JsonBoolean(isOptional()));
+            m.put("optional_default_enabled", new JsonValue.JsonBoolean(optionalDefaultEnabled));
+            m.put("optional_apply_mode", new JsonValue.JsonString(optionalApplyMode.jsonValue()));
+            m.put("archive_format", new JsonValue.JsonString(archiveFormat));
+            if (worldFolderName != null) {
+                m.put("world_folder_name", new JsonValue.JsonString(worldFolderName));
+            }
+            if (!optionalRequires.isEmpty()) {
+                m.put("optional_requires", stringListJson(optionalRequires));
+            }
+            if (!optionalConflicts.isEmpty()) {
+                m.put("optional_conflicts", stringListJson(optionalConflicts));
+            }
             m.put("modrinth", modrinth != null ? modrinth.toJson() : JsonValue.JsonNull.INSTANCE);
             return new JsonValue.JsonObject(m);
         }
 
         public static WorkspaceExtraItem fromJson(JsonValue.JsonObject obj) {
+            ExtraItemCategory cat = ExtraItemCategory.parse(reqStr(obj, "category"));
+            String groupId = optStr(obj, "optional_group_id", null);
+            boolean opt = optBool(obj, "optional", groupId != null || cat == ExtraItemCategory.SAVES);
+            String defaultMode = cat.toOptionalCategory().defaultApplyMode().jsonValue();
             return new WorkspaceExtraItem(
                     reqStr(obj, "id"),
-                    ExtraItemCategory.parse(reqStr(obj, "category")),
+                    cat,
                     reqStr(obj, "target_rel_path"),
                     reqStr(obj, "filename"),
                     ContentSourceType.parse(optStr(obj, "source_type", "LOCAL")),
@@ -484,8 +687,16 @@ public final class WorkspaceModels {
                     optStr(obj, "sha256", null),
                     optStr(obj, "sha512", null),
                     optLong(obj, "size_bytes", -1L),
-                    optStr(obj, "optional_group_id", null),
-                    ModrinthRef.fromJson(obj.get("modrinth"))
+                    groupId,
+                    ModrinthRef.fromJson(obj.get("modrinth")),
+                    optStr(obj, "display_name", null),
+                    opt,
+                    optBool(obj, "optional_default_enabled", false),
+                    ApplyMode.parse(optStr(obj, "optional_apply_mode", defaultMode)),
+                    optStr(obj, "archive_format", cat == ExtraItemCategory.SAVES ? "zip_dir" : "raw"),
+                    optStr(obj, "world_folder_name", null),
+                    readStringList(obj.get("optional_requires")),
+                    readStringList(obj.get("optional_conflicts"))
             );
         }
     }
@@ -781,6 +992,23 @@ public final class WorkspaceModels {
             denseDirectories = List.copyOf(Objects.requireNonNullElse(denseDirectories, List.of()));
             ignores = ignores != null ? ignores : WorkspaceIgnores.EMPTY;
             branding = branding != null ? branding : WorkspaceBranding.DEFAULT;
+        }
+
+        public boolean hasAnyOptionalContent() {
+            if (!optionalGroups.isEmpty()) {
+                return true;
+            }
+            for (WorkspaceMod m : mods) {
+                if (m.isOptional()) {
+                    return true;
+                }
+            }
+            for (WorkspaceExtraItem e : extraItems) {
+                if (e.isOptional()) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public JsonValue.JsonObject toJson() {

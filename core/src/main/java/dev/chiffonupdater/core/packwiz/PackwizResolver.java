@@ -95,7 +95,8 @@ public final class PackwizResolver {
                         entry.extract(),
                         extractDir,
                         resolvedSize,
-                        entry.group()
+                        entry.group(),
+                        entry.optionalItemId()
                 );
                 String lowerKey = normalizedRelPath.toLowerCase(java.util.Locale.ROOT);
                 String existingTarget = seenLowerTargets.putIfAbsent(lowerKey, normalizedRelPath);
@@ -127,7 +128,8 @@ public final class PackwizResolver {
                         entry.extract(),
                         extractDir,
                         entry.sizeBytes(),
-                        entry.group()
+                        entry.group(),
+                        entry.optionalItemId()
                 );
                 String lowerKey = normalizedRelPath.toLowerCase(java.util.Locale.ROOT);
                 String existingTarget = seenLowerTargets.putIfAbsent(lowerKey, normalizedRelPath);

@@ -22,13 +22,31 @@ public final class PackwizTomlWriter {
             boolean extract,
             String extractDir,
             long sizeBytes,
-            String group
+            String group,
+            String optionalItemId
     ) {
+        public IndexEntryData(
+                String file,
+                String alias,
+                String sha256,
+                boolean metafile,
+                boolean preserve,
+                boolean extract,
+                String extractDir,
+                long sizeBytes,
+                String group
+        ) {
+            this(file, alias, sha256, metafile, preserve, extract, extractDir, sizeBytes, group, null);
+        }
+
         public IndexEntryData {
             Objects.requireNonNull(file, "file");
             Objects.requireNonNull(sha256, "sha256");
             if (group != null && group.isBlank()) {
                 group = null;
+            }
+            if (optionalItemId != null && optionalItemId.isBlank()) {
+                optionalItemId = null;
             }
         }
     }
@@ -125,6 +143,9 @@ public final class PackwizTomlWriter {
             }
             if (entry.group() != null && !entry.group().isBlank()) {
                 appendStringKeyValue(sb, "group", entry.group());
+            }
+            if (entry.optionalItemId() != null && !entry.optionalItemId().isBlank()) {
+                appendStringKeyValue(sb, "optional-item-id", entry.optionalItemId());
             }
         }
         return sb.toString().getBytes(StandardCharsets.UTF_8);

@@ -35,7 +35,7 @@ public record ModrinthClientConfig(
     public static final URI DEFAULT_API_BASE_URI = URI.create("https://api.modrinth.com");
     public static final String DEFAULT_CDN_HOST = "cdn.modrinth.com";
     public static final String DEFAULT_MIRROR_API_PREFIX = "/modrinth";
-    public static final String DEFAULT_USER_AGENT = "ChiffonUpdater/0.2.0 (Java 21)";
+    public static final String DEFAULT_USER_AGENT = "ChiffonUpdater/0.2.1 (Java 21)";
     public static final Duration DEFAULT_CONNECT_TIMEOUT = Duration.ofSeconds(10);
     public static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(20);
     public static final int DEFAULT_MAX_RETRIES = 3;

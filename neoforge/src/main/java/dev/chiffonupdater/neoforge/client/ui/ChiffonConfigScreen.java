@@ -184,11 +184,13 @@ public final class ChiffonConfigScreen extends Screen {
                     optW,
                     btnH,
                     Component.translatable("chiffon_updater.config.button.optional_groups"),
-                    btn -> Minecraft.getInstance().setScreen(OptionalGroupsScreen.forConfigManage(
-                            this,
-                            parentScreen instanceof net.minecraft.client.gui.screens.TitleScreen ts ? ts : null,
-                            controller
-                    )),
+                    btn -> {
+                        net.minecraft.client.gui.screens.TitleScreen ts =
+                                parentScreen instanceof net.minecraft.client.gui.screens.TitleScreen t ? t : null;
+                        Minecraft.getInstance().setScreen(controller.hasOptionalItems()
+                                ? OptionalItemsScreen.forConfigManage(this, ts, controller)
+                                : OptionalGroupsScreen.forConfigManage(this, ts, controller));
+                    },
                     false
             ));
             rowY += btnH + 4;

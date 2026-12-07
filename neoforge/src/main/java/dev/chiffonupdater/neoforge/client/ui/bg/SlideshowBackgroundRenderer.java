@@ -9,6 +9,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.ResourceLocation;
+import org.lwjgl.glfw.GLFW;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -20,15 +21,14 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Multi-image Minecraft {@link GuiGraphics} slideshow background renderer with:
+ * Arknights-style multi-image Minecraft {@link GuiGraphics} slideshow background renderer (v0.2.1):
  * <ul>
- *   <li>Aspect-ratio-preserving Cover center crop + smooth Alpha cross-fade</li>
- *   <li>Strict VRAM cap: at most 2 {@link DynamicTexture} instances live in GPU memory simultaneously;
- *       the outgoing texture is immediately released and closed as soon as the fade completes</li>
- *   <li>Strict per-slide guard: skips missing, corrupt, {@code > 4 MiB}, or {@code > 4096px} images
- *       without ever displaying purple/black missing textures</li>
- *   <li>Backward compatibility: falls back to legacy single {@code config/chiffon-updater/background.{png,jpg,jpeg,webp}}
- *       (<= 8 MiB) and finally a built-in dark backdrop if no valid slideshow images exist</li>
+ *   <li>Strictly driven by {@code System.nanoTime()} via {@link SlideshowMotionController} (decoupled from 20 TPS)</li>
+ *   <li>Dual-slot GPU texture reuse ({@code bg_slide_0}, {@code bg_slide_1}) + {@link GuiGraphics#enableScissor}
+ *       viewport clipping; unused slot is released immediately at rest so VRAM holds at most 1 idle texture</li>
+ *   <li>{@code easeOutExpo} displacement + alpha choreography + {@code 1.06x} cover overscan inner UV parallax</li>
+ *   <li>Infinite same-direction wrap, keyboard arrows, mouse drag with 15% / Flick commit &amp; elastic snap-back,
+ *       and seamless mid-animation interruption</li>
  * </ul>
  */
 public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
@@ -53,6 +53,7 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         DynamicTexture texture;
         int width = 1;
         int height = 1;
+        int slideIndex = -1;
 
         TextureSlot(ResourceLocation id) {
             this.id = id;
@@ -62,10 +63,11 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
             return texture != null;
         }
 
-        void upload(NativeImage image) {
+        void upload(NativeImage image, int slideIndex) {
             release();
             this.width = Math.max(1, image.getWidth());
             this.height = Math.max(1, image.getHeight());
+            this.slideIndex = slideIndex;
             this.texture = new DynamicTexture(image);
             Minecraft.getInstance().getTextureManager().register(id, this.texture);
         }
@@ -79,24 +81,21 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
                 texture.close();
                 texture = null;
             }
+            this.slideIndex = -1;
         }
     }
 
     private final Path backgroundDir;
     private final List<Path> configuredSlides;
-    private final long intervalMs;
-    private final long fadeMs;
     private final UpdaterFileLogger logger;
+    private final SlideshowMotionController motion;
 
     private final TextureSlot[] slots = {new TextureSlot(SLOT_0_ID), new TextureSlot(SLOT_1_ID)};
-    private int currentSlotIdx = 0;
-    private int outgoingSlotIdx = -1;
+    private final List<Path> validSlides = new ArrayList<>();
 
     private boolean initialized;
     private boolean usingSlideshowList;
-    private int currentSlideIndex = -1;
-    private long lastSwitchTimeMs = 0L;
-    private long fadeStartTimeMs = 0L;
+    private SlideshowMotionController.RenderFrame lastFrame;
 
     public SlideshowBackgroundRenderer(
             Path instanceRoot,
@@ -109,6 +108,8 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         this.logger = logger;
 
         List<Path> resolved = new ArrayList<>();
+        long intervalMs;
+        long fadeMs;
         if (config != null && !config.images().isEmpty()) {
             for (String rel : config.images()) {
                 Path p = backgroundDir.resolve(rel).normalize();
@@ -116,13 +117,96 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
                     resolved.add(p);
                 }
             }
-            this.intervalMs = config.intervalSeconds() * 1000L;
-            this.fadeMs = config.fadeMs();
+            intervalMs = config.intervalSeconds() * 1000L;
+            fadeMs = config.fadeMs();
         } else {
-            this.intervalMs = BackgroundConfig.FallbackSlideshowConfig.DEFAULT_INTERVAL_SECONDS * 1000L;
-            this.fadeMs = BackgroundConfig.FallbackSlideshowConfig.DEFAULT_FADE_MS;
+            intervalMs = BackgroundConfig.FallbackSlideshowConfig.DEFAULT_INTERVAL_SECONDS * 1000L;
+            fadeMs = 520L;
         }
         this.configuredSlides = List.copyOf(resolved);
+        this.motion = new SlideshowMotionController(0, intervalMs, fadeMs);
+    }
+
+    @Override
+    public boolean supportsInteractiveSlideshow() {
+        return initialized && usingSlideshowList && validSlides.size() > 1;
+    }
+
+    @Override
+    public SlideshowHudSnapshot slideshowHudSnapshot() {
+        if (!supportsInteractiveSlideshow() || lastFrame == null) {
+            return SlideshowHudSnapshot.EMPTY;
+        }
+        return new SlideshowHudSnapshot(
+                true,
+                validSlides.size(),
+                lastFrame.activeIndicatorIndex(),
+                lastFrame.outgoingIndicatorIndex(),
+                lastFrame.indicatorProgress()
+        );
+    }
+
+    @Override
+    public void nextSlide() {
+        if (supportsInteractiveSlideshow()) {
+            motion.triggerNext(System.nanoTime());
+        }
+    }
+
+    @Override
+    public void prevSlide() {
+        if (supportsInteractiveSlideshow()) {
+            motion.triggerPrev(System.nanoTime());
+        }
+    }
+
+    @Override
+    public void jumpToSlide(int index) {
+        if (supportsInteractiveSlideshow()) {
+            motion.jumpTo(index, System.nanoTime());
+        }
+    }
+
+    @Override
+    public boolean onSlideshowPointerDown(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        if (button != 0 || !supportsInteractiveSlideshow()) {
+            return false;
+        }
+        return motion.beginDrag(mouseX, screenWidth, System.nanoTime());
+    }
+
+    @Override
+    public boolean onSlideshowPointerDrag(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        if (button != 0 || motion.mode() != SlideshowMotionController.Mode.DRAGGING) {
+            return false;
+        }
+        motion.updateDrag(mouseX, screenWidth, System.nanoTime());
+        return true;
+    }
+
+    @Override
+    public boolean onSlideshowPointerUp(double mouseX, double mouseY, int button, int screenWidth, int screenHeight) {
+        if (button != 0 || motion.mode() != SlideshowMotionController.Mode.DRAGGING) {
+            return false;
+        }
+        motion.endDrag(mouseX, screenWidth, System.nanoTime());
+        return true;
+    }
+
+    @Override
+    public boolean onSlideshowKeyPressed(int keyCode) {
+        if (!supportsInteractiveSlideshow()) {
+            return false;
+        }
+        if (keyCode == GLFW.GLFW_KEY_RIGHT) {
+            motion.triggerNext(System.nanoTime());
+            return true;
+        }
+        if (keyCode == GLFW.GLFW_KEY_LEFT) {
+            motion.triggerPrev(System.nanoTime());
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -130,47 +214,121 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         if (screenWidth <= 0 || screenHeight <= 0) {
             return;
         }
-        long now = System.currentTimeMillis();
-        ensureInitialized(now);
+        long nowNanos = System.nanoTime();
+        ensureInitialized(nowNanos);
 
-        if (usingSlideshowList && configuredSlides.size() > 1 && outgoingSlotIdx < 0
-                && (now - lastSwitchTimeMs) >= intervalMs) {
-            advanceToNextValidSlide(now);
-        }
+        graphics.enableScissor(0, 0, screenWidth, screenHeight);
+        try {
+            // Solid dark base underneath transparent transitions so no cleared framebuffer peeks through
+            graphics.fill(0, 0, screenWidth, screenHeight, 0xFF0E121A);
 
-        if (outgoingSlotIdx >= 0) {
-            float alpha = fadeMs <= 0L ? 1.0f : Math.min(1.0f, (float) (now - fadeStartTimeMs) / (float) fadeMs);
-            if (alpha >= 1.0f) {
-                // Immediately release outgoing GPU texture so at most 1 texture rests in VRAM
-                slots[outgoingSlotIdx].release();
-                outgoingSlotIdx = -1;
-                drawSlotCover(graphics, slots[currentSlotIdx], screenWidth, screenHeight, 1.0f);
-            } else {
-                drawSlotCover(graphics, slots[outgoingSlotIdx], screenWidth, screenHeight, 1.0f);
-                drawSlotCover(graphics, slots[currentSlotIdx], screenWidth, screenHeight, alpha);
+            if (!usingSlideshowList || validSlides.size() <= 1) {
+                TextureSlot active = slots[0].isLoaded() ? slots[0] : slots[1];
+                drawSlotParallaxCover(graphics, active, screenWidth, screenHeight, 0.0, 1.0, 0.0);
+                return;
             }
-        } else {
-            drawSlotCover(graphics, slots[currentSlotIdx], screenWidth, screenHeight, 1.0f);
+
+            SlideshowMotionController.RenderFrame frame = motion.sample(nowNanos);
+            this.lastFrame = frame;
+
+            TextureSlot secondarySlot = null;
+            if (frame.hasSecondary()) {
+                secondarySlot = ensureSlotForSlide(frame.secondarySlideIndex(), frame.primarySlideIndex());
+            }
+            TextureSlot primarySlot = ensureSlotForSlide(frame.primarySlideIndex(), frame.secondarySlideIndex());
+
+            // Release unused slot immediately once settled in IDLE to keep VRAM <= 1 idle texture
+            if (frame.mode() == SlideshowMotionController.Mode.IDLE) {
+                for (TextureSlot slot : slots) {
+                    if (slot != primarySlot && slot.isLoaded()) {
+                        slot.release();
+                    }
+                }
+            }
+
+            // Draw outgoing/background slot first, then incoming/active slot on top
+            if (secondarySlot != null && frame.hasSecondary()) {
+                drawSlotParallaxCover(
+                        graphics,
+                        secondarySlot,
+                        screenWidth,
+                        screenHeight,
+                        frame.secondaryOffsetRatio(),
+                        frame.secondaryAlpha(),
+                        frame.secondaryUvParallaxRatio()
+                );
+            }
+            if (primarySlot != null) {
+                drawSlotParallaxCover(
+                        graphics,
+                        primarySlot,
+                        screenWidth,
+                        screenHeight,
+                        frame.primaryOffsetRatio(),
+                        frame.primaryAlpha(),
+                        frame.primaryUvParallaxRatio()
+                );
+            }
+        } finally {
+            graphics.disableScissor();
         }
     }
 
-    private void ensureInitialized(long now) {
+    private TextureSlot ensureSlotForSlide(int targetSlideIdx, int protectedSlideIdx) {
+        if (targetSlideIdx < 0 || targetSlideIdx >= validSlides.size()) {
+            return null;
+        }
+        if (slots[0].isLoaded() && slots[0].slideIndex == targetSlideIdx) {
+            return slots[0];
+        }
+        if (slots[1].isLoaded() && slots[1].slideIndex == targetSlideIdx) {
+            return slots[1];
+        }
+        // Pick the slot that does NOT hold protectedSlideIdx
+        TextureSlot victim = (slots[0].slideIndex == protectedSlideIdx) ? slots[1] : slots[0];
+        NativeImage decoded = tryDecodeFile(validSlides.get(targetSlideIdx), MAX_SLIDE_BYTES);
+        if (decoded != null) {
+            victim.upload(decoded, targetSlideIdx);
+            return victim;
+        }
+        return slots[0].isLoaded() ? slots[0] : (slots[1].isLoaded() ? slots[1] : null);
+    }
+
+    private void ensureInitialized(long nowNanos) {
         if (initialized) {
             return;
         }
         initialized = true;
-        lastSwitchTimeMs = now;
+        validSlides.clear();
 
-        // 1. Try configured slideshow list (<= 4 MiB per slide)
+        // 1. Probe configured slideshow list and retain readable candidates (decoding first image immediately)
         if (!configuredSlides.isEmpty()) {
-            for (int i = 0; i < configuredSlides.size(); i++) {
-                NativeImage img = tryDecodeFile(configuredSlides.get(i), MAX_SLIDE_BYTES);
-                if (img != null) {
-                    slots[currentSlotIdx].upload(img);
-                    currentSlideIndex = i;
-                    usingSlideshowList = true;
-                    return;
+            NativeImage firstDecoded = null;
+            for (Path candidate : configuredSlides) {
+                if (candidate != null && Files.isRegularFile(candidate)) {
+                    try {
+                        long sz = Files.size(candidate);
+                        if (sz > 0L && sz <= MAX_SLIDE_BYTES) {
+                            if (firstDecoded == null) {
+                                NativeImage img = tryDecodeFile(candidate, MAX_SLIDE_BYTES);
+                                if (img != null) {
+                                    firstDecoded = img;
+                                    validSlides.add(candidate);
+                                }
+                            } else {
+                                validSlides.add(candidate);
+                            }
+                        }
+                    } catch (IOException ignored) {
+                    }
                 }
+            }
+            if (firstDecoded != null) {
+                slots[0].upload(firstDecoded, 0);
+                usingSlideshowList = true;
+                motion.setSlideCount(validSlides.size(), nowNanos);
+                lastFrame = motion.sample(nowNanos);
+                return;
             }
         }
 
@@ -181,8 +339,9 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
                 if (Files.isRegularFile(candidate)) {
                     NativeImage img = tryDecodeFile(candidate, MAX_LEGACY_SINGLE_BYTES);
                     if (img != null) {
-                        slots[currentSlotIdx].upload(img);
+                        slots[0].upload(img, 0);
                         usingSlideshowList = false;
+                        motion.setSlideCount(1, nowNanos);
                         return;
                     }
                 }
@@ -190,34 +349,9 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         }
 
         // 3. Built-in dark backdrop fallback (never purple/black missing texture)
-        slots[currentSlotIdx].upload(createBuiltInDarkBackdrop(256, 144));
+        slots[0].upload(createBuiltInDarkBackdrop(256, 144), 0);
         usingSlideshowList = false;
-    }
-
-    private void advanceToNextValidSlide(long now) {
-        int total = configuredSlides.size();
-        for (int offset = 1; offset < total; offset++) {
-            int nextIdx = (currentSlideIndex + offset) % total;
-            NativeImage nextImg = tryDecodeFile(configuredSlides.get(nextIdx), MAX_SLIDE_BYTES);
-            if (nextImg != null) {
-                int incomingSlot = 1 - currentSlotIdx;
-                slots[incomingSlot].upload(nextImg);
-                if (fadeMs <= 0L) {
-                    slots[currentSlotIdx].release();
-                    currentSlotIdx = incomingSlot;
-                    outgoingSlotIdx = -1;
-                } else {
-                    outgoingSlotIdx = currentSlotIdx;
-                    currentSlotIdx = incomingSlot;
-                    fadeStartTimeMs = now;
-                }
-                currentSlideIndex = nextIdx;
-                lastSwitchTimeMs = now;
-                return;
-            }
-        }
-        // No other valid slides available; keep current slide without retrying every frame
-        lastSwitchTimeMs = now;
+        motion.setSlideCount(1, nowNanos);
     }
 
     private NativeImage tryDecodeFile(Path path, long maxBytes) {
@@ -260,12 +394,18 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         }
     }
 
-    private static void drawSlotCover(
+    /**
+     * Draws a slot in aspect-ratio-preserving Cover mode zoomed by {@code 1.06x} with horizontal slide displacement
+     * and clamped inverse inner UV parallax shift.
+     */
+    private static void drawSlotParallaxCover(
             GuiGraphics graphics,
             TextureSlot slot,
             int screenWidth,
             int screenHeight,
-            float alpha
+            double offsetRatio,
+            double alpha,
+            double uvParallaxRatio
     ) {
         if (slot == null || !slot.isLoaded()) {
             graphics.fill(0, 0, screenWidth, screenHeight, 0xFF101318);
@@ -274,28 +414,37 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         double imgAspect = (double) slot.width / (double) slot.height;
         double winAspect = (double) screenWidth / (double) screenHeight;
 
-        float srcX;
-        float srcY;
-        int srcW;
-        int srcH;
+        double baseCoverW;
+        double baseCoverH;
         if (imgAspect > winAspect) {
-            srcH = slot.height;
-            srcW = Math.max(1, (int) Math.round(slot.height * winAspect));
-            srcX = (slot.width - srcW) / 2.0f;
-            srcY = 0.0f;
+            baseCoverH = slot.height;
+            baseCoverW = slot.height * winAspect;
         } else {
-            srcW = slot.width;
-            srcH = Math.max(1, (int) Math.round(slot.width / winAspect));
-            srcX = 0.0f;
-            srcY = (slot.height - srcH) / 2.0f;
+            baseCoverW = slot.width;
+            baseCoverH = slot.width / winAspect;
         }
+
+        // Apply 1.06x overscan zoom so inner UV parallax always has safe margin without edge stretching
+        double scale = SlideshowMotionController.OVERSCAN_SCALE;
+        int srcW = Math.max(1, Math.min(slot.width, (int) Math.round(baseCoverW / scale)));
+        int srcH = Math.max(1, Math.min(slot.height, (int) Math.round(baseCoverH / scale)));
+
+        float centerSrcX = (slot.width - srcW) / 2.0f;
+        float centerSrcY = (slot.height - srcH) / 2.0f;
+        float uvShiftX = (float) (uvParallaxRatio * srcW);
+        float maxSrcX = Math.max(0.0f, slot.width - srcW);
+        float srcX = Math.max(0.0f, Math.min(maxSrcX, centerSrcX + uvShiftX));
+        float srcY = Math.max(0.0f, Math.min(Math.max(0.0f, slot.height - srcH), centerSrcY));
+
+        int destX = (int) Math.round(offsetRatio * screenWidth);
+        float clampedAlpha = (float) Math.max(0.0, Math.min(1.0, alpha));
 
         RenderSystem.enableBlend();
         RenderSystem.defaultBlendFunc();
-        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, Math.max(0.0f, Math.min(1.0f, alpha)));
+        RenderSystem.setShaderColor(1.0f, 1.0f, 1.0f, clampedAlpha);
         graphics.blit(
                 slot.id,
-                0,
+                destX,
                 0,
                 screenWidth,
                 screenHeight,
@@ -365,7 +514,7 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
     public void close() {
         slots[0].release();
         slots[1].release();
-        outgoingSlotIdx = -1;
+        validSlides.clear();
         initialized = false;
     }
 }

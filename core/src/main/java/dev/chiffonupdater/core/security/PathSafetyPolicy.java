@@ -544,6 +544,115 @@ public final class PathSafetyPolicy {
         return resolveAndVerifyInsideRoot(instanceRoot, normalized);
     }
 
+    /**
+     * Dedicated save-folder validator for {@code OptionalSaveInstaller}.
+     *
+     * <p>Notice that {@code saves} is intentionally NEVER added to {@link #DEFAULT_ALLOWED_DIRECTORIES};
+     * generic Packwiz {@code index.toml} resolution still rejects {@code saves/} with
+     * {@link SecurityErrorCode#DISALLOWED_DIRECTORY}.
+     */
+    public String validateSingleSaveFolderName(String rawFolderName) {
+        if (rawFolderName == null || rawFolderName.isBlank()) {
+            throw new SecurityPolicyException(SecurityErrorCode.EMPTY_PATH, rawFolderName, "Save world folder name must not be blank");
+        }
+        String nfc = Normalizer.normalize(rawFolderName.trim(), Normalizer.Form.NFC);
+        if (nfc.indexOf('/') >= 0 || nfc.indexOf('\\') >= 0 || "..".equals(nfc) || ".".equals(nfc)) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.PATH_TRAVERSAL,
+                    rawFolderName,
+                    "Save world folder name must be a single path segment: " + rawFolderName
+            );
+        }
+        for (int i = 0; i < nfc.length(); i++) {
+            char ch = nfc.charAt(i);
+            if (ch < 0x20 || ch == 0x7F) {
+                throw new SecurityPolicyException(
+                        SecurityErrorCode.ILLEGAL_PATH_CHAR,
+                        rawFolderName,
+                        "Save folder name contains control character"
+                );
+            }
+        }
+        validateSegment(nfc, rawFolderName);
+        if (nfc.length() > 96) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.PATH_TOO_LONG,
+                    rawFolderName,
+                    "Save world folder name exceeds 96 characters"
+            );
+        }
+        return nfc;
+    }
+
+    /**
+     * Resolves {@code saves/<safeWorldFolderName>} inside {@code instanceRoot} with full containment
+     * and segment-by-segment symlink/junction verification, strictly for {@code OptionalSaveInstaller}.
+     */
+    public Path resolveManagedSaveDirectory(Path instanceRoot, String safeWorldFolderName) {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        String validatedFolder = validateSingleSaveFolderName(safeWorldFolderName);
+        String relative = "saves/" + validatedFolder;
+        return resolveAndVerifyInsideRoot(instanceRoot, relative);
+    }
+
+    /**
+     * Resolves {@code saves/} root directory inside {@code instanceRoot} with symlink/junction checks,
+     * strictly for {@code OptionalSaveInstaller}.
+     */
+    public Path resolveSavesRootDirectory(Path instanceRoot) {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        return resolveAndVerifyInsideRoot(instanceRoot, "saves");
+    }
+
+    /**
+     * Sanitizes an arbitrary world or archive name into a safe single-segment directory name
+     * suitable for {@link #validateSingleSaveFolderName(String)}.
+     */
+    public static String sanitizeWorldFolderName(String raw) {
+        String base = raw == null ? "" : Normalizer.normalize(raw.trim(), Normalizer.Form.NFC);
+        if (base.toLowerCase(Locale.ROOT).endsWith(".zip")) {
+            base = base.substring(0, base.length() - 4);
+        }
+        StringBuilder sb = new StringBuilder(base.length());
+        for (int i = 0; i < base.length(); i++) {
+            char ch = base.charAt(i);
+            if (ch < 0x20 || ch == 0x7F || ch == '/' || ch == '\\' || ILLEGAL_WINDOWS_CHARS.indexOf(ch) >= 0) {
+                sb.append('_');
+            } else {
+                sb.append(ch);
+            }
+        }
+        String cleaned = sb.toString().trim();
+        while (cleaned.endsWith(".") || cleaned.endsWith(" ")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1);
+        }
+        while (cleaned.startsWith(".")) {
+            cleaned = cleaned.substring(1);
+        }
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            cleaned = "world";
+        }
+        int dotIdx = cleaned.indexOf('.');
+        String checkBase = (dotIdx >= 0 ? cleaned.substring(0, dotIdx) : cleaned).toUpperCase(Locale.ROOT);
+        if (WINDOWS_RESERVED_NAMES.contains(checkBase)) {
+            cleaned = "world_" + cleaned;
+        }
+        if (cleaned.length() > 64) {
+            cleaned = cleaned.substring(0, 64).trim();
+            while (cleaned.endsWith(".") || cleaned.endsWith(" ")) {
+                cleaned = cleaned.substring(0, cleaned.length() - 1);
+            }
+        }
+        return cleaned.isEmpty() ? "world" : cleaned;
+    }
+
+    /**
+     * Checks whether a relative path ends with a forbidden executable extension (reused by save archive inspection).
+     */
+    public void enforceNoExecutableExtensionForArchiveEntry(String normalizedRelative) {
+        enforceNoExecutableExtension(normalizedRelative);
+    }
+
     private String normalizeAndValidateSegments(String rawPath, boolean allowFfmpegExecutable) {
         if (rawPath == null || rawPath.isBlank()) {
             throw new SecurityPolicyException(SecurityErrorCode.EMPTY_PATH, rawPath, "Path must not be empty");

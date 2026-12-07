@@ -14,12 +14,26 @@ const PAGE_TITLES = {
   publish: '发布与引导包'
 };
 
+let activePageCleanup = null;
+
+function runActivePageCleanup() {
+  if (typeof activePageCleanup === 'function') {
+    try {
+      activePageCleanup();
+    } catch (_) {}
+    activePageCleanup = null;
+  }
+}
+
 const ctx = {
   activePage: 'content',
   setup: null,
   adminStatus: null,
   packMeta: null,
   listeners: new Set(),
+  setPageCleanup(fn) {
+    activePageCleanup = typeof fn === 'function' ? fn : null;
+  },
   on(fn) {
     this.listeners.add(fn);
   },
@@ -89,7 +103,7 @@ function updateTopbarAndSidebar() {
   const metaEl = document.getElementById('sidebar-pack-meta');
   if (metaEl) {
     const packName = ctx.packMeta && ctx.packMeta.name ? ctx.packMeta.name : 'Chiffon Updater';
-    const ver = (ctx.packMeta && ctx.packMeta.version) || s.current_published_version || 'v0.2.0';
+    const ver = (ctx.packMeta && ctx.packMeta.version) || s.current_published_version || 'v0.2.1';
     metaEl.textContent = packName + ' · ' + ver;
   }
 }
@@ -114,6 +128,7 @@ function showLoginOverlay(show, errorMessage = '') {
 }
 
 async function loadActivePage() {
+  runActivePageCleanup();
   const page = ctx.activePage;
   const container = document.getElementById('page-' + page);
   if (!container) return;
@@ -182,6 +197,7 @@ function bindGlobalEvents() {
   });
 
   document.getElementById('btn-logout').addEventListener('click', async () => {
+    runActivePageCleanup();
     try {
       await apiRequest('/api/admin/logout', { method: 'POST', json: {}, suppressAuthEvent: true });
     } catch (_) {}

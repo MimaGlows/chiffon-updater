@@ -359,10 +359,9 @@ public final class VerifyCommand {
             throw CliException.failure("Invalid index.toml: " + e.getMessage(), e);
         }
 
-        // 5a. Stage 11 optional_groups consistency check:
-        // Every group referenced in index-client.toml MUST be declared in release.json,
-        // and declared file_count / total_bytes MUST match actual client index entries.
+        // 5a. Stage 11 optional_groups & v0.2.1 optional_categories/optional_items consistency check
         verifyOptionalGroupsConsistency(manifest, indexToml);
+        verifyOptionalItemsConsistency(manifest, indexToml);
 
         Duration effectiveRequestTimeout = httpPolicy.readTimeout().compareTo(Duration.ofMinutes(5)) > 0
                 ? httpPolicy.readTimeout()
@@ -531,10 +530,18 @@ public final class VerifyCommand {
                 // 1) No entry may carry client optional group tag
                 // 2) No entry may match client_only_paths
                 // 3) No .pw.toml metafile may declare side=client
+                Set<String> optionalTargetPathsLower = new java.util.LinkedHashSet<>();
+                for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : manifest.optionalItems()) {
+                    optionalTargetPathsLower.add(item.targetRelPath().toLowerCase(java.util.Locale.ROOT));
+                }
                 for (IndexFileEntry entry : serverIndexToml.files()) {
                     if (entry.group() != null) {
                         throw CliException.failure("Cross-isolation assertion FAILED: server_index entry '"
                                 + entry.effectiveLocalRelativePath() + "' must not carry optional group '" + entry.group() + "'");
+                    }
+                    if (entry.optionalItemId() != null) {
+                        throw CliException.failure("Cross-isolation assertion FAILED: server_index entry '"
+                                + entry.effectiveLocalRelativePath() + "' must not carry optional-item-id '" + entry.optionalItemId() + "'");
                     }
                     if (entry.metafile()) {
                         URI metaUrl = PackUrlEncoder.resolveRelative(packBaseUri, entry.file());
@@ -547,6 +554,10 @@ public final class VerifyCommand {
                         String targetPath = entry.alias() != null && !entry.alias().isBlank()
                                 ? entry.alias()
                                 : resolveParentPrefix(entry.file()) + meta.filename();
+                        if (optionalTargetPathsLower.contains(targetPath.toLowerCase(java.util.Locale.ROOT))) {
+                            throw CliException.failure("Cross-isolation assertion FAILED: server_index metafile target '"
+                                    + targetPath + "' belongs to optional_items and must not enter server_index");
+                        }
                         Optional<String> clientOnlyHit = buildRules.matchingClientOnlyPattern(targetPath);
                         if (clientOnlyHit.isPresent()) {
                             throw CliException.failure("Cross-isolation assertion FAILED: server_index metafile target '"
@@ -554,6 +565,14 @@ public final class VerifyCommand {
                         }
                     } else {
                         String targetPath = entry.effectiveLocalRelativePath();
+                        if (optionalTargetPathsLower.contains(targetPath.toLowerCase(java.util.Locale.ROOT))) {
+                            throw CliException.failure("Cross-isolation assertion FAILED: server_index entry '"
+                                    + targetPath + "' belongs to optional_items and must not enter server_index");
+                        }
+                        if (targetPath.toLowerCase(java.util.Locale.ROOT).startsWith("saves/")) {
+                            throw CliException.failure("Cross-isolation assertion FAILED: server_index entry '"
+                                    + targetPath + "' must never target saves/");
+                        }
                         Optional<String> clientOnlyHit = buildRules.matchingClientOnlyPattern(targetPath);
                         if (clientOnlyHit.isPresent()) {
                             throw CliException.failure("Cross-isolation assertion FAILED: server_index entry '"
@@ -663,6 +682,49 @@ public final class VerifyCommand {
                     }
                 }
             }
+            // 6c. Verify optional SAVES archives (dedicated safe channel, never in index.toml)
+            if (!manifest.optionalItems().isEmpty()) {
+                Path savesTempDir = tempRoot.resolve("saves");
+                for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : manifest.optionalItems()) {
+                    if (!item.isSaveArchive()) {
+                        continue;
+                    }
+                    String saveHost = CliUrlValidator.normalizeHostAllowingIpv6Loopback(item.downloadUrl().getHost());
+                    boolean isExternal = !saveHost.equalsIgnoreCase(packOriginHost);
+                    if (skipExternalFiles && isExternal) {
+                        skippedExternalCount++;
+                        continue;
+                    }
+                    Files.createDirectories(savesTempDir);
+                    Path tmpSaveZip = savesTempDir.resolve("save-" + item.id() + ".zip");
+                    try {
+                        DownloadRequest req = new DownloadRequest(
+                                item.targetRelPath(),
+                                item.downloadUrl(),
+                                List.of(),
+                                tmpSaveZip,
+                                HashAlgorithm.SHA256,
+                                item.sha256(),
+                                Math.max(effectiveMaxFileBytes, 512L * 1024L * 1024L)
+                        );
+                        DownloadResult res = downloadEngine.download(req, null);
+                        dev.chiffonupdater.core.saves.SaveArchiveInspector.inspect(
+                                tmpSaveZip,
+                                item.effectiveWorldFolderName(),
+                                pathPolicy,
+                                dev.chiffonupdater.core.saves.SaveArchiveInspector.DEFAULT_MAX_UNCOMPRESSED_BYTES,
+                                dev.chiffonupdater.core.saves.SaveArchiveInspector.DEFAULT_MAX_ENTRIES
+                        );
+                        totalVerifiedBytes += res.bytesDownloaded();
+                    } catch (DownloadException de) {
+                        throw CliException.failure(formatDownloadFailure("Optional save archive verification failed for '" + item.id() + "'", de, redactKeys), de);
+                    } catch (SecurityPolicyException e) {
+                        throw CliException.failure("Optional save archive security check failed for '" + item.id() + "': " + e.getMessage(), e);
+                    } finally {
+                        AtomicFileOps.deleteQuietly(tmpSaveZip);
+                    }
+                }
+            }
         } finally {
             AtomicFileOps.deleteRecursivelyQuietly(tempRoot);
         }
@@ -714,6 +776,10 @@ public final class VerifyCommand {
         if (!manifest.optionalGroups().isEmpty()) {
             out.println("  optional_groups  : " + manifest.optionalGroups().size() + " group(s) (refs & totals OK)");
         }
+        if (!manifest.optionalItems().isEmpty()) {
+            out.println("  optional_items   : " + manifest.optionalItems().size()
+                    + " item(s) across " + manifest.optionalCategories().size() + " category(ies) (refs & totals OK)");
+        }
         out.println("  metafiles_ok     : " + verifiedMetafiles);
         out.println("  files_ok         : " + verifiedFiles
                 + (skippedServerEntries > 0 ? " (server-only skipped=" + skippedServerEntries + ")" : "")
@@ -738,6 +804,10 @@ public final class VerifyCommand {
         for (dev.chiffonupdater.core.manifest.OptionalGroupSpec spec : manifest.optionalGroups()) {
             groupsById.put(spec.id(), spec);
         }
+        Map<String, dev.chiffonupdater.core.manifest.OptionalItemSpec> itemsById = new java.util.LinkedHashMap<>();
+        for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : manifest.optionalItems()) {
+            itemsById.put(item.id(), item);
+        }
         for (Map.Entry<String, McefRuntimeArtifact> entry : manifest.mcefRuntime().entrySet()) {
             String prefix = "mcef_runtime." + entry.getKey();
             McefRuntimeArtifact art = entry.getValue();
@@ -754,13 +824,19 @@ public final class VerifyCommand {
                 throw CliException.failure("MCEF runtime path policy violation in '" + prefix + "': " + e.getMessage(), e);
             }
             if (art.group().isPresent()) {
-                dev.chiffonupdater.core.manifest.OptionalGroupSpec bound = groupsById.get(art.group().get());
-                if (bound == null) {
-                    throw CliException.failure("MCEF runtime '" + prefix + ".group' references unknown optional group '"
-                            + art.group().get() + "'");
+                String bindingId = art.group().get();
+                dev.chiffonupdater.core.manifest.OptionalGroupSpec boundGroup = groupsById.get(bindingId);
+                dev.chiffonupdater.core.manifest.OptionalItemSpec boundItem = itemsById.get(bindingId);
+                if (boundGroup == null && boundItem == null) {
+                    throw CliException.failure("MCEF runtime '" + prefix + ".group' references unknown optional group or item '"
+                            + bindingId + "'");
                 }
-                if (bound.applyMode() != dev.chiffonupdater.core.manifest.ApplyMode.RESTART) {
-                    throw CliException.failure("Optional group '" + bound.id()
+                if (boundGroup != null && boundGroup.applyMode() != dev.chiffonupdater.core.manifest.ApplyMode.RESTART) {
+                    throw CliException.failure("Optional group '" + boundGroup.id()
+                            + "' bound to '" + prefix + "' must use apply_mode='restart'");
+                }
+                if (boundItem != null && boundItem.applyMode() != dev.chiffonupdater.core.manifest.ApplyMode.RESTART) {
+                    throw CliException.failure("Optional item '" + boundItem.id()
                             + "' bound to '" + prefix + "' must use apply_mode='restart'");
                 }
             }
@@ -866,6 +942,58 @@ public final class VerifyCommand {
                 if (actualTotal != spec.totalBytes()) {
                     throw CliException.failure("optional_groups['" + spec.id() + "'].total_bytes mismatch: release.json declared "
                             + spec.totalBytes() + " bytes but index-client.toml summed " + actualTotal + " bytes");
+                }
+            }
+        }
+    }
+
+    private static void verifyOptionalItemsConsistency(ReleaseManifest manifest, IndexToml clientIndex) {
+        if (manifest.optionalItems().isEmpty() && manifest.optionalCategories().isEmpty()) {
+            return;
+        }
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Integer> actualCounts = new java.util.LinkedHashMap<>();
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Long> actualBytes = new java.util.LinkedHashMap<>();
+        Map<dev.chiffonupdater.core.manifest.OptionalCategory, Boolean> hasUnknown = new java.util.LinkedHashMap<>();
+        Set<String> declaredItemIds = new java.util.LinkedHashSet<>();
+
+        for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : manifest.optionalItems()) {
+            declaredItemIds.add(item.id());
+            actualCounts.merge(item.category(), 1, Integer::sum);
+            if (item.sizeBytes() >= 0L) {
+                actualBytes.merge(item.category(), item.sizeBytes(), Long::sum);
+            } else {
+                hasUnknown.put(item.category(), Boolean.TRUE);
+            }
+        }
+
+        for (IndexFileEntry entry : clientIndex.files()) {
+            if (entry.effectiveLocalRelativePath().toLowerCase(java.util.Locale.ROOT).startsWith("saves/")) {
+                throw CliException.failure("index-client.toml must never contain saves/ entry '"
+                        + entry.effectiveLocalRelativePath() + "' (SAVES must be declared exclusively in optional_items)");
+            }
+            if (entry.optionalItemId() != null && !declaredItemIds.contains(entry.optionalItemId())) {
+                throw CliException.failure("index-client.toml entry '" + entry.effectiveLocalRelativePath()
+                        + "' references undeclared optional-item-id '" + entry.optionalItemId() + "'");
+            }
+        }
+
+        for (dev.chiffonupdater.core.manifest.OptionalCategorySpec cat : manifest.optionalCategories()) {
+            int count = actualCounts.getOrDefault(cat.id(), 0);
+            if (cat.itemCount() != count) {
+                throw CliException.failure("optional_categories['" + cat.id().jsonValue()
+                        + "'].item_count mismatch: declared " + cat.itemCount() + " but optional_items has " + count);
+            }
+            boolean unknownSize = Boolean.TRUE.equals(hasUnknown.get(cat.id()));
+            if (unknownSize) {
+                if (cat.totalBytes() >= 0L) {
+                    throw CliException.failure("optional_categories['" + cat.id().jsonValue()
+                            + "'].total_bytes must be -1 when category contains unknown-size items");
+                }
+            } else if (cat.totalBytes() >= 0L) {
+                long sum = actualBytes.getOrDefault(cat.id(), 0L);
+                if (cat.totalBytes() != sum) {
+                    throw CliException.failure("optional_categories['" + cat.id().jsonValue()
+                            + "'].total_bytes mismatch: declared " + cat.totalBytes() + " but summed " + sum);
                 }
             }
         }

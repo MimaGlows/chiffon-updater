@@ -17,12 +17,36 @@ public record UserPreferences(
         SourceOverrideConfig sourceOverride,
         boolean disableWebBackground,
         boolean dismissSetupWizard,
-        Map<String, Boolean> optionalGroupSelections
+        Map<String, Boolean> optionalGroupSelections,
+        Map<String, Boolean> optionalItemSelections
 ) {
     public static final boolean DEFAULT_AUTO_RESTART = false;
     public static final long DEFAULT_BANDWIDTH_LIMIT_KBPS = 0L;
     public static final boolean DEFAULT_DISABLE_WEB_BACKGROUND = false;
     public static final boolean DEFAULT_DISMISS_SETUP_WIZARD = false;
+
+    public UserPreferences(
+            String preferredMirrorId,
+            Integer maxConcurrency,
+            long bandwidthLimitKbps,
+            boolean autoRestartAfterUpdate,
+            SourceOverrideConfig sourceOverride,
+            boolean disableWebBackground,
+            boolean dismissSetupWizard,
+            Map<String, Boolean> optionalGroupSelections
+    ) {
+        this(
+                preferredMirrorId,
+                maxConcurrency,
+                bandwidthLimitKbps,
+                autoRestartAfterUpdate,
+                sourceOverride,
+                disableWebBackground,
+                dismissSetupWizard,
+                optionalGroupSelections,
+                Map.of()
+        );
+    }
 
     public UserPreferences(
             String preferredMirrorId,
@@ -41,6 +65,7 @@ public record UserPreferences(
                 sourceOverride,
                 disableWebBackground,
                 dismissSetupWizard,
+                Map.of(),
                 Map.of()
         );
     }
@@ -104,6 +129,17 @@ public record UserPreferences(
             }
             optionalGroupSelections = Collections.unmodifiableMap(copy);
         }
+        if (optionalItemSelections == null || optionalItemSelections.isEmpty()) {
+            optionalItemSelections = Map.of();
+        } else {
+            Map<String, Boolean> copy = new LinkedHashMap<>();
+            for (Map.Entry<String, Boolean> entry : optionalItemSelections.entrySet()) {
+                if (entry.getKey() != null && !entry.getKey().isBlank() && entry.getValue() != null) {
+                    copy.put(entry.getKey().trim(), entry.getValue());
+                }
+            }
+            optionalItemSelections = Collections.unmodifiableMap(copy);
+        }
     }
 
     public static UserPreferences defaults() {
@@ -115,6 +151,7 @@ public record UserPreferences(
                 SourceOverrideConfig.DISABLED,
                 DEFAULT_DISABLE_WEB_BACKGROUND,
                 DEFAULT_DISMISS_SETUP_WIZARD,
+                Map.of(),
                 Map.of()
         );
     }
@@ -138,7 +175,8 @@ public record UserPreferences(
                 sourceOverride,
                 disableWebBackground,
                 dismissSetupWizard,
-                optionalGroupSelections
+                optionalGroupSelections,
+                optionalItemSelections
         );
     }
 
@@ -157,7 +195,8 @@ public record UserPreferences(
                 sourceOverride,
                 nextDisableWebBackground,
                 dismissSetupWizard,
-                optionalGroupSelections
+                optionalGroupSelections,
+                optionalItemSelections
         );
     }
 
@@ -170,7 +209,8 @@ public record UserPreferences(
                 sourceOverride,
                 nextDisableWebBackground,
                 dismissSetupWizard,
-                optionalGroupSelections
+                optionalGroupSelections,
+                optionalItemSelections
         );
     }
 
@@ -183,7 +223,8 @@ public record UserPreferences(
                 nextOverride,
                 disableWebBackground,
                 dismissSetupWizard,
-                optionalGroupSelections
+                optionalGroupSelections,
+                optionalItemSelections
         );
     }
 
@@ -196,7 +237,8 @@ public record UserPreferences(
                 sourceOverride,
                 disableWebBackground,
                 nextDismissSetupWizard,
-                optionalGroupSelections
+                optionalGroupSelections,
+                optionalItemSelections
         );
     }
 
@@ -209,7 +251,22 @@ public record UserPreferences(
                 sourceOverride,
                 disableWebBackground,
                 dismissSetupWizard,
-                nextSelections
+                nextSelections,
+                optionalItemSelections
+        );
+    }
+
+    public UserPreferences withOptionalItemSelections(Map<String, Boolean> nextItemSelections) {
+        return new UserPreferences(
+                preferredMirrorId,
+                maxConcurrency,
+                bandwidthLimitKbps,
+                autoRestartAfterUpdate,
+                sourceOverride,
+                disableWebBackground,
+                dismissSetupWizard,
+                optionalGroupSelections,
+                nextItemSelections
         );
     }
 }
