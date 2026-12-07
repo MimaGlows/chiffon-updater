@@ -1882,7 +1882,8 @@ public final class WorkbenchApiHandler {
                         runtime.effectivePublicBaseUrl(ws),
                         runtime.activeKeyAPublicKey(),
                         runtime.keyBPublicKey(),
-                        runtime.configuredUpdaterModJarPath()
+                        runtime.configuredUpdaterModJarPath(),
+                        runtime.currentPublishedVersion().orElse(null)
                 )
         );
         exchange.getResponseHeaders().set("Content-Type", "application/x-modrinth-modpack+zip");

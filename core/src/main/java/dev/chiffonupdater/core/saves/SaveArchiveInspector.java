@@ -40,6 +40,8 @@ public final class SaveArchiveInspector {
     public static final long DEFAULT_MAX_UNCOMPRESSED_BYTES = 2L * 1024L * 1024L * 1024L; // 2 GiB
 
     private static final int EOCD_SIGNATURE = 0x06054B50;
+    private static final int ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064B50;
+    private static final int ZIP64_EOCD_SIGNATURE = 0x06064B50;
     private static final int CEN_SIGNATURE = 0x02014B50;
     private static final int UNIX_CREATOR_OS = 3;
     private static final int POSIX_FILE_TYPE_MASK = 0xF000;
@@ -114,9 +116,10 @@ public final class SaveArchiveInspector {
                     continue;
                 }
 
-                // Ignore macOS Finder metadata entries safely
+                // Ignore macOS Finder metadata entries safely, while still counting their decompressed bytes
+                // against the cumulative maxUncompressedBytes cap to prevent metadata zip-bomb bypass (P2-01).
                 if (isMacOsMetadataEntry(normalized)) {
-                    drainEntryBounded(zis, buffer, totalBytes, maxUncompressedBytes, rawName);
+                    totalBytes = drainEntryBounded(zis, buffer, totalBytes, maxUncompressedBytes, rawName);
                     zis.closeEntry();
                     continue;
                 }
@@ -301,13 +304,42 @@ public final class SaveArchiveInspector {
                 throw new IOException("Invalid ZIP archive: End of Central Directory record not found");
             }
 
-            int totalEntries = tail.getShort(eocdPos + 10) & 0xFFFF;
+            long totalEntries = tail.getShort(eocdPos + 10) & 0xFFFFL;
             long cdSize = tail.getInt(eocdPos + 12) & 0xFFFFFFFFL;
             long cdOffset = tail.getInt(eocdPos + 16) & 0xFFFFFFFFL;
+
+            // P2-05: Support ZIP64 End of Central Directory when any standard EOCD field uses a sentinel value
+            if (totalEntries == 0xFFFFL || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) {
+                long eocdFileOffset = tailOffset + eocdPos;
+                if (eocdFileOffset < 20L) {
+                    throw new IOException("Corrupt ZIP64 archive: missing ZIP64 EOCD locator");
+                }
+                ByteBuffer locator = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+                readFully(ch, eocdFileOffset - 20L, locator);
+                if (locator.getInt(0) != ZIP64_EOCD_LOCATOR_SIGNATURE) {
+                    throw new IOException("Corrupt ZIP64 archive: invalid ZIP64 EOCD locator signature");
+                }
+                long zip64EocdOffset = locator.getLong(8);
+                if (zip64EocdOffset < 0L || zip64EocdOffset + 56L > eocdFileOffset - 20L) {
+                    throw new IOException("Corrupt ZIP64 archive: ZIP64 EOCD offset out of bounds");
+                }
+                ByteBuffer z64 = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN);
+                readFully(ch, zip64EocdOffset, z64);
+                if (z64.getInt(0) != ZIP64_EOCD_SIGNATURE) {
+                    throw new IOException("Corrupt ZIP64 archive: invalid ZIP64 EOCD record signature");
+                }
+                totalEntries = z64.getLong(32);
+                cdSize = z64.getLong(40);
+                cdOffset = z64.getLong(48);
+                if (totalEntries < 0L || cdSize < 0L || cdOffset < 0L) {
+                    throw new IOException("Corrupt ZIP64 Central Directory bounds");
+                }
+            }
+
             if (cdOffset + cdSize > fileSize) {
                 throw new IOException("Corrupt ZIP Central Directory bounds");
             }
-            if (cdSize == 0L || totalEntries == 0) {
+            if (cdSize == 0L || totalEntries == 0L) {
                 return;
             }
             // Guard against absurdly huge Central Directory allocations (> 32 MiB)

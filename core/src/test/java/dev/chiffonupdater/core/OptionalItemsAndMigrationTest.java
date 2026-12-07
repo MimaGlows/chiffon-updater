@@ -3,6 +3,7 @@ package dev.chiffonupdater.core;
 import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.core.config.UserPreferencesStore;
 import dev.chiffonupdater.core.crypto.HashAlgorithm;
+import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -272,5 +274,80 @@ class OptionalItemsAndMigrationTest {
         SecurityPolicyException dirEx = assertThrows(SecurityPolicyException.class,
                 () -> policy.resolveManagedDirectory(instanceRoot, "saves/myworld"));
         assertEquals(SecurityErrorCode.DISALLOWED_DIRECTORY, dirEx.getErrorCode());
+    }
+
+    @Test
+    void p2_04_manifestParserRejectsDuplicateAndCaseConflictingTargetRelPath() {
+        String shaA = HashUtil.sha256Hex("A".getBytes(StandardCharsets.UTF_8));
+        String shaB = HashUtil.sha256Hex("B".getBytes(StandardCharsets.UTF_8));
+        String packSha = HashUtil.sha256Hex("PACK".getBytes(StandardCharsets.UTF_8));
+        String dupTargetJson = """
+                {
+                  "schema_version": 1,
+                  "version": "0.2.2",
+                  "channel": "stable",
+                  "published": "2026-12-07T14:00:00+08:00",
+                  "key_id": "k1",
+                  "pack": { "url": "https://pack.example.com/pack.toml", "sha256": "%s" },
+                  "optional_items": [
+                    {
+                      "id": "sh-1",
+                      "category": "SHADERPACK",
+                      "name": "Shader One",
+                      "filename": "BSL.zip",
+                      "target_rel_path": "shaderpacks/BSL.zip",
+                      "size_bytes": 100,
+                      "sha256": "%s",
+                      "default_enabled": false,
+                      "apply_mode": "reload_resources",
+                      "archive_format": "raw"
+                    },
+                    {
+                      "id": "sh-2",
+                      "category": "SHADERPACK",
+                      "name": "Shader Two",
+                      "filename": "bsl.zip",
+                      "target_rel_path": "shaderpacks/bsl.zip",
+                      "size_bytes": 100,
+                      "sha256": "%s",
+                      "default_enabled": false,
+                      "apply_mode": "reload_resources",
+                      "archive_format": "raw"
+                    }
+                  ]
+                }
+                """.formatted(packSha, shaA, shaB);
+
+        JsonValue.JsonObject obj = StrictJsonParser.parseObject(dupTargetJson);
+        HostPolicy hostPolicy = new HostPolicy(List.of("pack.example.com"));
+        SignatureChainException ex = assertThrows(SignatureChainException.class,
+                () -> ReleaseManifestParser.parse(obj, hostPolicy::validateAllowedUrl));
+        assertTrue(ex.getMessage().contains("target_rel_path"), "Expected duplicate target_rel_path error, got: " + ex.getMessage());
+    }
+
+    @Test
+    void p2_08_toggleCategoryDeterministicallyReportsSkippedMutuallyConflictingItems() {
+        OptionalItemSpec shaderA = new OptionalItemSpec(
+                "item-sh-a", OptionalCategory.SHADERPACK, "BSL", "BSL.zip", "shaderpacks/BSL.zip",
+                100L, null, null, false, ApplyMode.RELOAD_RESOURCES, OptionalArchiveFormat.RAW,
+                null, null, null, List.of(), List.of("item-sh-b")
+        );
+        OptionalItemSpec shaderB = new OptionalItemSpec(
+                "item-sh-b", OptionalCategory.SHADERPACK, "Complementary", "Complementary.zip", "shaderpacks/Complementary.zip",
+                100L, null, null, false, ApplyMode.RELOAD_RESOURCES, OptionalArchiveFormat.RAW,
+                null, null, null, List.of(), List.of("item-sh-a")
+        );
+        OptionalItemSpec shaderC = new OptionalItemSpec(
+                "item-sh-c", OptionalCategory.SHADERPACK, "VanillaPlus", "VanillaPlus.zip", "shaderpacks/VanillaPlus.zip",
+                100L, null, null, false, ApplyMode.RELOAD_RESOURCES, OptionalArchiveFormat.RAW,
+                null, null, null, List.of(), List.of()
+        );
+        List<OptionalItemSpec> items = List.of(shaderA, shaderB, shaderC);
+
+        OptionalItemResolver.ItemSelectionChange change = OptionalItemResolver.toggleCategory(
+                OptionalCategory.SHADERPACK, true, Set.of(), items, List.of()
+        );
+        assertEquals(Set.of("item-sh-a", "item-sh-c"), change.enabledItemIds());
+        assertEquals(Set.of("item-sh-b"), change.skippedConflictItems());
     }
 }

@@ -208,7 +208,7 @@ class HandshakeServerAndPasscodeE2ETest {
             assertEquals(403, postAdmin(srvUri.resolve("/api/notice"), expiredNotice,
                     Ed25519Signer.signBase64(expiredNotice, keyA.getPrivate()), "maintainer-2026", adminToken).statusCode(),
                     "Expired timestamp (-301s) must be rejected");
-            byte[] futureNotice = ("{\"action\":\"clear\",\"timestamp\":" + (nowTs + 301) + "}").getBytes(StandardCharsets.UTF_8);
+            byte[] futureNotice = ("{\"action\":\"clear\",\"timestamp\":" + (Instant.now().getEpochSecond() + 305) + "}").getBytes(StandardCharsets.UTF_8);
             assertEquals(403, postAdmin(srvUri.resolve("/api/notice"), futureNotice,
                     Ed25519Signer.signBase64(futureNotice, keyA.getPrivate()), "maintainer-2026", adminToken).statusCode(),
                     "Future timestamp (+301s) must be rejected");

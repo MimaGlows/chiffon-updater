@@ -256,4 +256,138 @@ class OptionalSaveArchiveTest {
         Files.write(target, out.toByteArray());
         return target;
     }
+
+    @Test
+    void p2_01_macOsMetadataBytesCountTowardCumulativeCapInInspectorAndInstaller() throws Exception {
+        // level.dat (20 B) + __MACOSX/big (50 B) + extra.dat (60 B) = 130 B > cap 100 B
+        Path zip = writeZip(tempDir.resolve("macmeta-bomb.zip"), Map.of(
+                "level.dat", "A".repeat(20),
+                "__MACOSX/._level.dat", "M".repeat(50),
+                "extra.dat", "B".repeat(60)
+        ));
+        SecurityPolicyException inspEx = assertThrows(SecurityPolicyException.class,
+                () -> SaveArchiveInspector.inspect(zip, "macmeta", new PathSafetyPolicy(), 100L, 100));
+        assertEquals(SecurityErrorCode.PATH_TOO_LONG, inspEx.getErrorCode());
+
+        // Same archive passes with 200 B cap and reports full 130 B (or at least >= 130 B)
+        SaveArchiveInspector.InspectionResult ok = SaveArchiveInspector.inspect(zip, "macmeta", new PathSafetyPolicy(), 200L, 100);
+        assertEquals(130L, ok.totalUncompressedBytes());
+
+        // Installer also enforces cumulative cap including skipped metadata entries
+        String sha256 = HashUtil.sha256Hex(zip);
+        OptionalItemSpec spec = new OptionalItemSpec(
+                "save-macmeta", OptionalCategory.SAVES, "Mac Meta Save", "macmeta.zip",
+                "saves/macmeta", Files.size(zip), sha256, null, false, ApplyMode.IMMEDIATE,
+                OptionalArchiveFormat.ZIP_DIR, null, URI.create("https://pack.example.com/files/macmeta.zip"),
+                "macmeta", List.of(), List.of()
+        );
+        OptionalSaveInstaller installer = new OptionalSaveInstaller(new PathSafetyPolicy(), 100L, 100);
+        assertThrows(SecurityPolicyException.class,
+                () -> installer.installSaveArchive(tempDir.resolve("inst-macmeta"), spec, zip));
+    }
+
+    @Test
+    void p2_05_zip64CentralDirectoryIsSupportedAndStillRejectsPosixSymlinks() throws Exception {
+        Path validZip64 = writeMinimalZip64(tempDir.resolve("valid-zip64.zip"), "level.dat", false);
+        SaveArchiveInspector.InspectionResult res = SaveArchiveInspector.inspect(validZip64, "world64");
+        assertEquals("world64", res.suggestedWorldFolderName());
+        assertEquals(1, res.fileEntryCount());
+
+        Path symlinkZip64 = writeMinimalZip64(tempDir.resolve("symlink-zip64.zip"), "link_in_zip64", true);
+        SecurityPolicyException symEx = assertThrows(SecurityPolicyException.class,
+                () -> SaveArchiveInspector.inspect(symlinkZip64, "world64"));
+        assertEquals(SecurityErrorCode.SYMLINK_DETECTED, symEx.getErrorCode());
+    }
+
+    /**
+     * Builds a syntactically valid ZIP64 archive (with standard EOCD sentinel 0xFFFF/0xFFFFFFFF,
+     * ZIP64 EOCD Record 0x06064B50, and ZIP64 EOCD Locator 0x07064B50) for testing ZIP64 CD scanning.
+     */
+    private static Path writeMinimalZip64(Path target, String entryName, boolean asSymlink) throws IOException {
+        byte[] nameBytes = entryName.getBytes(StandardCharsets.UTF_8);
+        byte[] dataBytes = "ZIP64-WORLD-NBT".getBytes(StandardCharsets.UTF_8);
+        CRC32 crc = new CRC32();
+        crc.update(dataBytes);
+        int crcVal = (int) crc.getValue();
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        // Local File Header (30 bytes + name + data)
+        ByteBuffer lfh = ByteBuffer.allocate(30).order(ByteOrder.LITTLE_ENDIAN);
+        lfh.putInt(0x04034B50);
+        lfh.putShort((short) 45); // version needed 4.5 (ZIP64)
+        lfh.putShort((short) 0);
+        lfh.putShort((short) 0); // STORED
+        lfh.putShort((short) 0);
+        lfh.putShort((short) 0);
+        lfh.putInt(crcVal);
+        lfh.putInt(dataBytes.length);
+        lfh.putInt(dataBytes.length);
+        lfh.putShort((short) nameBytes.length);
+        lfh.putShort((short) 0);
+        out.write(lfh.array());
+        out.write(nameBytes);
+        out.write(dataBytes);
+
+        long cdOffset = out.size();
+        // Central Directory Header (46 bytes + name)
+        ByteBuffer cdh = ByteBuffer.allocate(46).order(ByteOrder.LITTLE_ENDIAN);
+        cdh.putInt(0x02014B50);
+        cdh.putShort((short) ((3 << 8) | 45)); // UNIX creator OS = 3
+        cdh.putShort((short) 45);
+        cdh.putShort((short) 0);
+        cdh.putShort((short) 0);
+        cdh.putShort((short) 0);
+        cdh.putShort((short) 0);
+        cdh.putInt(crcVal);
+        cdh.putInt(dataBytes.length);
+        cdh.putInt(dataBytes.length);
+        cdh.putShort((short) nameBytes.length);
+        cdh.putShort((short) 0);
+        cdh.putShort((short) 0);
+        cdh.putShort((short) 0);
+        cdh.putShort((short) 0);
+        cdh.putInt((asSymlink ? 0120777 : 0100644) << 16);
+        cdh.putInt(0);
+        out.write(cdh.array());
+        out.write(nameBytes);
+        long cdSize = out.size() - cdOffset;
+
+        // ZIP64 EOCD Record (56 bytes)
+        long zip64EocdOffset = out.size();
+        ByteBuffer z64 = ByteBuffer.allocate(56).order(ByteOrder.LITTLE_ENDIAN);
+        z64.putInt(0x06064B50);
+        z64.putLong(44L); // remaining size
+        z64.putShort((short) 45);
+        z64.putShort((short) 45);
+        z64.putInt(0);
+        z64.putInt(0);
+        z64.putLong(1L); // entries on disk
+        z64.putLong(1L); // total entries
+        z64.putLong(cdSize);
+        z64.putLong(cdOffset);
+        out.write(z64.array());
+
+        // ZIP64 EOCD Locator (20 bytes)
+        ByteBuffer loc = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
+        loc.putInt(0x07064B50);
+        loc.putInt(0);
+        loc.putLong(zip64EocdOffset);
+        loc.putInt(1);
+        out.write(loc.array());
+
+        // Standard EOCD (22 bytes) with ZIP64 sentinels (0xFFFF / 0xFFFFFFFF)
+        ByteBuffer eocd = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN);
+        eocd.putInt(0x06054B50);
+        eocd.putShort((short) 0);
+        eocd.putShort((short) 0);
+        eocd.putShort((short) 0xFFFF);
+        eocd.putShort((short) 0xFFFF);
+        eocd.putInt(0xFFFFFFFF);
+        eocd.putInt(0xFFFFFFFF);
+        eocd.putShort((short) 0);
+        out.write(eocd.array());
+
+        Files.write(target, out.toByteArray());
+        return target;
+    }
 }

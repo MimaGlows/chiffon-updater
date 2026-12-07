@@ -290,5 +290,20 @@
   "chiffon_updater.optional_items.save_uncheck.keep": "仅取消勾选并保留本地存档",
   "chiffon_updater.optional_items.save_uncheck.delete": "取消勾选并删除本地存档",
   "chiffon_updater.optional_items.save_uncheck.deleted_toast": "已取消勾选并安全删除托管存档：%s",
-  "chiffon_updater.optional_items.save_uncheck.kept_toast": "已取消勾选并保留本地存档：%s"
+  "chiffon_updater.optional_items.save_uncheck.kept_toast": "已取消勾选并保留本地存档：%s",
+  "chiffon_updater.optional_items.status.batch_conflicts_skipped": "全选已自动跳过 %d 个互斥冲突条目",
+  "chiffon_updater.button.back": "返回",
+  "chiffon_updater.menu.icon_tooltip": "Chiffon Updater",
+  "chiffon_updater.menu.title": "Chiffon Updater",
+  "chiffon_updater.menu.status.configured": "已配置更新源 · %s",
+  "chiffon_updater.menu.status.unconfigured": "尚未配置更新源",
+  "chiffon_updater.menu.status.version_not_installed": "尚未同步",
+  "chiffon_updater.menu.settings": "设置",
+  "chiffon_updater.menu.github": "GitHub 仓库",
+  "chiffon_updater.menu.github_open_failed": "无法自动打开浏览器，已复制链接：%s",
+  "chiffon_updater.menu.optional_unavailable": "当前整合包未配置可选内容",
+  "chiffon_updater.config_warning.title": "配置修改提醒",
+  "chiffon_updater.config_warning.body": "如果此 Chiffon Updater 是随包附属，或您不完全理解 Chiffon Updater 的各项配置，强烈建议您不要修改任何配置。",
+  "chiffon_updater.config_warning.cancel": "取消",
+  "chiffon_updater.config_warning.continue": "我已知晓，继续"
 }

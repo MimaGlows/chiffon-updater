@@ -353,7 +353,7 @@ public final class ServerMain {
 
         out.println();
         out.println("==========================================================================");
-        out.println("  Chiffon Updater v0.2.1 · 单机可视化工作台已启动 (Standalone Mode)");
+        out.println("  Chiffon Updater v0.2.2 · 单机可视化工作台已启动 (Standalone Mode)");
         out.println("==========================================================================");
         out.println("  [1] 管理工作台地址 (仅本机可访问，群友不可见 / Loopback-Only Workbench):");
         out.println("      " + adminUrl);

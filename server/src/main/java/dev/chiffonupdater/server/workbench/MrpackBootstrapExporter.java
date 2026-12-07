@@ -48,8 +48,18 @@ public final class MrpackBootstrapExporter {
             URI publicBaseUrl,
             TrustedKey keyA,
             PublicKey keyB,
-            Path configuredUpdaterModJarPath
+            Path configuredUpdaterModJarPath,
+            String publishedVersionOverride
     ) {
+        public ExportContext(
+                WorkspaceModels.WorkspaceState workspace,
+                URI publicBaseUrl,
+                TrustedKey keyA,
+                PublicKey keyB,
+                Path configuredUpdaterModJarPath
+        ) {
+            this(workspace, publicBaseUrl, keyA, keyB, configuredUpdaterModJarPath, null);
+        }
     }
 
     public record ExportedMrpack(
@@ -124,7 +134,10 @@ public final class MrpackBootstrapExporter {
         // Locate chiffon-updater mod JAR (workspace uploaded asset takes precedence, fallback to ServerConfig path)
         Path modJarPath = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
 
-        byte[] indexJsonBytes = buildModrinthIndexJson(ws);
+        String effectiveVersion = (ctx.publishedVersionOverride() != null && !ctx.publishedVersionOverride().isBlank())
+                ? ctx.publishedVersionOverride().trim()
+                : ws.pack().version();
+        byte[] indexJsonBytes = buildModrinthIndexJson(ws, effectiveVersion);
 
         ByteArrayOutputStream baos = new ByteArrayOutputStream(64 * 1024);
         try (ZipOutputStream zos = new ZipOutputStream(baos)) {
@@ -168,7 +181,7 @@ public final class MrpackBootstrapExporter {
         if (safePack.isBlank() || !safePack.matches(".*[A-Za-z0-9].*")) {
             safePack = "chiffon-modpack";
         }
-        String safeVer = ws.pack().version()
+        String safeVer = effectiveVersion
                 .replaceAll("[^A-Za-z0-9._-]+", "_")
                 .replaceAll("^[_.-]+|[_.-]+$", "");
         if (safeVer.isBlank()) {
@@ -263,7 +276,7 @@ public final class MrpackBootstrapExporter {
         }
     }
 
-    private static byte[] buildModrinthIndexJson(WorkspaceModels.WorkspaceState ws) {
+    private static byte[] buildModrinthIndexJson(WorkspaceModels.WorkspaceState ws, String effectiveVersion) {
         Map<String, JsonValue> deps = new LinkedHashMap<>();
         deps.put("minecraft", new JsonValue.JsonString(ws.pack().mcVersion()));
         deps.put("neoforge", new JsonValue.JsonString(ws.pack().neoforgeVersion()));
@@ -271,7 +284,7 @@ public final class MrpackBootstrapExporter {
         Map<String, JsonValue> root = new LinkedHashMap<>();
         root.put("formatVersion", JsonValue.JsonNumber.of(1));
         root.put("game", new JsonValue.JsonString("minecraft"));
-        root.put("versionId", new JsonValue.JsonString(ws.pack().version()));
+        root.put("versionId", new JsonValue.JsonString(effectiveVersion));
         root.put("name", new JsonValue.JsonString(ws.pack().name()));
         root.put("summary", new JsonValue.JsonString("Chiffon Updater bootstrap modpack for " + ws.pack().name()));
         root.put("files", new JsonValue.JsonArray(List.of()));

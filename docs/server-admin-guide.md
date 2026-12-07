@@ -1,4 +1,4 @@
-# Chiffon Updater `v0.2.1` · 服主接入与运维指南
+# Chiffon Updater `v0.2.2` · 服主接入与运维指南
 
 > 本指南分为两条主线，请按自己的开服方式直接跳转：
 > - **[路径 A：小白 / 亲友服主（单机电脑 + 内网穿透 5 分钟可视化上手）](#路径-a小白--亲友服主单机--内网穿透-5-分钟可视化上手)** —— 无需域名、无需 HTTPS 证书、无需安装外部 `packwiz`，全程浏览器点点鼠标即可发版。
@@ -9,7 +9,7 @@
 ## 环境与交付物区分
 
 - **运行前提**：Java `21+`（客户端与服务端均适用）
-- **发给玩家的文件（放进玩家整合包 `mods/`）**：`chiffon-updater-1.21.1-0.2.1.jar`
+- **发给玩家的文件（放进玩家整合包 `mods/`）**：`chiffon-updater-1.21.1-0.2.2.jar`
 - **服主自留的工具（严禁放进玩家整合包或公开 Git 仓库）**：
   - `chiffon-server.jar`：独立服务端与内置极简可视化工作台（支持 `standalone`、`--config`、`init`）
   - `chiffon-updater-tools.jar`：离线签名、双目标构建、校验与服务端同步 CLI（8 个子命令：`keygen` / `build` / `sign` / `export-bootstrap` / `verify` / `sync-server` / `push` / `serve`）
@@ -72,7 +72,7 @@ java -jar chiffon-server.jar standalone --data-dir ./my-chiffon --open-browser
 
 1. 进入「发布与引导包」页面，填写版本号（每次发版需递增，如 `1.0.0` → `1.0.1`）与中文更新公告，点击 **「一键签名并原子发布」**。
 2. 页面实时展示 6 步原子流水线（校验 → 生成内容寻址文件 → 生成 `release.json` → 签名 → 全量哈希自检 → 原子切换线上指针）；任意一步失败均自动回滚，绝不影响群友正在玩的旧版本。
-3. 在下方「玩家一键引导包」卡片中上传一次 `chiffon-updater-1.21.1-0.2.1.jar`，点击 **「一键导出玩家引导包 (.mrpack)」** 发给群友。
+3. 在下方「玩家一键引导包」卡片中上传一次 `chiffon-updater-1.21.1-0.2.2.jar`，点击 **「一键导出玩家引导包 (.mrpack)」** 发给群友（导出文件名与 `modrinth.index.json` 的 `versionId` 会自动与最新已发布版本号保持一致）。
 4. 群友把 `.mrpack` 拖入 HMCL / PCL2 / Prism 启动器即可完成首次安装；以后每次你发新版本，群友启动游戏就会自动增量更新！
 
 ---

@@ -151,7 +151,7 @@ class OptionalItemsAndMigrationTest {
             assertEquals(0, exit, "cli verify failed: " + verifyErr + verifyOut);
             assertTrue(verifyOut.toString(StandardCharsets.UTF_8).contains("optional_items   : 3 item(s)"));
 
-            // 5. Tamper test: corrupt optional_categories item_count -> cli verify MUST reject!
+            // 5. Tamper test A: corrupt optional_categories item_count -> cli verify MUST reject!
             String tampered = releaseJsonStr.replace("\"item_count\": 1", "\"item_count\": 77");
             assertNotEquals(releaseJsonStr, tampered);
             Files.writeString(outDir.resolve("release.json"), tampered, StandardCharsets.UTF_8);
@@ -167,9 +167,107 @@ class OptionalItemsAndMigrationTest {
             assertNotEquals(0, tamperExit, "cli verify must reject tampered optional_categories item_count");
             assertTrue(tamperErr.toString(StandardCharsets.UTF_8).contains("item_count"),
                     "Expected item_count mismatch error, got: " + tamperErr);
+
+            // 6. Tamper test B (P2-07): remove an optional item from index-client.toml while keeping it in release.json -> verify MUST reject!
+            Files.write(outDir.resolve("release.json"), releaseBytes);
+            Path clientIdxPath = outDir.resolve(built.indexFileName());
+            String origIdx = Files.readString(clientIdxPath, StandardCharsets.UTF_8);
+            // Strip the Complementary.zip [[files]] block from index-client.toml and re-hash pack.toml -> release.json
+            int pathHit = origIdx.indexOf("shaderpacks/Complementary.zip");
+            assertTrue(pathHit > 0, "Expected Complementary.zip entry in index-client.toml");
+            int blockStart = origIdx.lastIndexOf("[[files]]", pathHit);
+            int nextBlock = origIdx.indexOf("[[files]]", pathHit);
+            String strippedIdx = nextBlock >= 0
+                    ? origIdx.substring(0, blockStart) + origIdx.substring(nextBlock)
+                    : origIdx.substring(0, blockStart);
+            byte[] strippedIdxBytes = strippedIdx.getBytes(StandardCharsets.UTF_8);
+            Files.write(clientIdxPath, strippedIdxBytes);
+            String newIdxSha = HashUtil.sha256Hex(strippedIdxBytes);
+
+            Path packTomlPath = outDir.resolve("pack.toml");
+            String updatedPack = Files.readString(packTomlPath, StandardCharsets.UTF_8)
+                    .replace(built.indexSha256(), newIdxSha);
+            byte[] updatedPackBytes = updatedPack.getBytes(StandardCharsets.UTF_8);
+            Files.write(packTomlPath, updatedPackBytes);
+            String newPackSha = HashUtil.sha256Hex(updatedPackBytes);
+
+            // Remove optional_groups so optional_items reverse coverage check is exercised directly
+            String ghostRelease = releaseJsonStr
+                    .replace(built.packSha256(), newPackSha)
+                    .replace("\"file_count\": 1", "\"file_count\": -1");
+            Files.writeString(outDir.resolve("release.json"), ghostRelease, StandardCharsets.UTF_8);
+            signRelease(outDir, keyA);
+
+            ByteArrayOutputStream ghostErr = new ByteArrayOutputStream();
+            int ghostExit = CliApp.run(new String[]{
+                    "verify",
+                    "--release-url", baseUrl + "release.json",
+                    "--key-id", "key-v021",
+                    "--public-key", pubB64
+            }, new PrintStream(new ByteArrayOutputStream()), new PrintStream(ghostErr));
+            assertNotEquals(0, ghostExit, "cli verify must reject optional_item missing from index-client.toml");
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void p2_02_cliBuildExplicitlyRejectsOptionalGroupsTargetingSaves(@TempDir Path tempDir) throws Exception {
+        Path packDir = tempDir.resolve("pack-saves");
+        Path outDir = tempDir.resolve("out-saves");
+        Files.createDirectories(packDir.resolve("saves/MyWorld"));
+        byte[] lvl = "LEVEL-NBT".getBytes(StandardCharsets.UTF_8);
+        Files.write(packDir.resolve("saves/MyWorld/level.dat"), lvl);
+        String idx = """
+                hash-format = "sha256"
+
+                [[files]]
+                file = "saves/MyWorld/level.dat"
+                hash = "%s"
+                """.formatted(HashUtil.sha256Hex(lvl));
+        Files.writeString(packDir.resolve("index.toml"), idx, StandardCharsets.UTF_8);
+        String packToml = """
+                name = "cli-saves-reject"
+                author = "tester"
+                version = "0.2.2"
+                pack-format = "packwiz:1.1.0"
+
+                [index]
+                file = "index.toml"
+                hash-format = "sha256"
+                hash = "%s"
+
+                [versions]
+                minecraft = "1.21.1"
+                neoforge = "21.1.140"
+                """.formatted(HashUtil.sha256Hex(idx.getBytes(StandardCharsets.UTF_8)));
+        Files.writeString(packDir.resolve("pack.toml"), packToml, StandardCharsets.UTF_8);
+        Files.writeString(packDir.resolve(".chiffon-build.json"), """
+                {
+                  "exclude_paths": [],
+                  "optional_groups": [
+                    {
+                      "id": "client_saves",
+                      "name": { "zh_cn": "存档", "en_us": "Saves" },
+                      "default_enabled": false,
+                      "paths": ["saves/**"]
+                    }
+                  ]
+                }
+                """, StandardCharsets.UTF_8);
+
+        ReleaseBuilder builder = new ReleaseBuilder();
+        CliException ex = org.junit.jupiter.api.Assertions.assertThrows(CliException.class, () -> builder.build(
+                new ReleaseBuilder.BuildRequest(
+                        packDir, outDir, "https://cdn.example.com/pack/", "key-v022", "0.2.2", "stable",
+                        "2026-12-07T14:00:00+08:00", Map.of(), Map.of(), null, null,
+                        OptionalLong.empty(), 100L * 1024 * 1024, null, true, true, false
+                ),
+                new PrintStream(new ByteArrayOutputStream()),
+                new PrintStream(new ByteArrayOutputStream())
+        ));
+        assertTrue(ex.getMessage().contains("saves/") || ex.getMessage().contains("SAVES"),
+                "Expected explicit SAVES rejection message, got: " + ex.getMessage());
     }
 
     private static void createPackWithOptionalShaderRpAndBothMod(Path packDir) throws IOException {

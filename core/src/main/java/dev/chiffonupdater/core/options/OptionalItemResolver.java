@@ -34,13 +34,24 @@ public final class OptionalItemResolver {
             Set<String> enabledItemIds,
             Set<String> autoEnabledDependencies,
             Set<String> autoDisabledConflicts,
-            Set<String> autoDisabledDependents
+            Set<String> autoDisabledDependents,
+            Set<String> skippedConflictItems
     ) {
+        public ItemSelectionChange(
+                Set<String> enabledItemIds,
+                Set<String> autoEnabledDependencies,
+                Set<String> autoDisabledConflicts,
+                Set<String> autoDisabledDependents
+        ) {
+            this(enabledItemIds, autoEnabledDependencies, autoDisabledConflicts, autoDisabledDependents, Set.of());
+        }
+
         public ItemSelectionChange {
             enabledItemIds = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(enabledItemIds)));
             autoEnabledDependencies = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(autoEnabledDependencies)));
             autoDisabledConflicts = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(autoDisabledConflicts)));
             autoDisabledDependents = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(autoDisabledDependents)));
+            skippedConflictItems = Collections.unmodifiableSet(new LinkedHashSet<>(Objects.requireNonNull(skippedConflictItems)));
         }
     }
 
@@ -302,6 +313,10 @@ public final class OptionalItemResolver {
 
     /**
      * Applies folder-level [Select All / Deselect All] for a given {@link OptionalCategory}.
+     *
+     * <p>When {@code enable} is {@code true}, deterministically checks the rule graph before activating
+     * each item so mutually conflicting items within the batch are NOT silently flip-flopped; any
+     * skipped conflicting item IDs are explicitly reported in {@link ItemSelectionChange#skippedConflictItems()}.
      */
     public static ItemSelectionChange toggleCategory(
             OptionalCategory category,
@@ -315,23 +330,57 @@ public final class OptionalItemResolver {
         Set<String> autoEnabled = new LinkedHashSet<>();
         Set<String> autoDisabledConflicts = new LinkedHashSet<>();
         Set<String> autoDisabledDeps = new LinkedHashSet<>();
+        Set<String> skippedConflicts = new LinkedHashSet<>();
 
         if (items != null) {
+            RuleGraph graph = enable ? buildRuleGraph(items, legacyGroups) : null;
+            Set<String> batchProtected = new LinkedHashSet<>();
             for (OptionalItemSpec item : items) {
                 if (item.category() != category) {
                     continue;
                 }
                 if (enable) {
-                    if (!working.contains(item.id())) {
-                        try {
-                            ItemSelectionChange step = enableItem(item.id(), working, items, legacyGroups);
-                            working = new LinkedHashSet<>(step.enabledItemIds());
-                            autoEnabled.addAll(step.autoEnabledDependencies());
-                            autoDisabledConflicts.addAll(step.autoDisabledConflicts());
-                            autoDisabledDeps.addAll(step.autoDisabledDependents());
-                        } catch (IllegalStateException ignored) {
-                            // Skip self-conflicting item during batch select-all
+                    if (working.contains(item.id())) {
+                        batchProtected.add(item.id());
+                        continue;
+                    }
+                    // Pre-check whether enabling this item would conflict with an already-accepted item in this category
+                    Set<String> closure = collectTransitiveRequires(item.id(), graph);
+                    boolean conflictsWithBatch = false;
+                    for (String a : closure) {
+                        Set<String> confs = graph.conflictsByItem.getOrDefault(a, Set.of());
+                        for (String b : closure) {
+                            if (confs.contains(b)) {
+                                conflictsWithBatch = true;
+                                break;
+                            }
                         }
+                        if (conflictsWithBatch) {
+                            break;
+                        }
+                        for (String acceptedInBatch : batchProtected) {
+                            if (confs.contains(acceptedInBatch)) {
+                                conflictsWithBatch = true;
+                                break;
+                            }
+                        }
+                        if (conflictsWithBatch) {
+                            break;
+                        }
+                    }
+                    if (conflictsWithBatch) {
+                        skippedConflicts.add(item.id());
+                        continue;
+                    }
+                    try {
+                        ItemSelectionChange step = enableItem(item.id(), working, items, legacyGroups);
+                        working = new LinkedHashSet<>(step.enabledItemIds());
+                        batchProtected.add(item.id());
+                        autoEnabled.addAll(step.autoEnabledDependencies());
+                        autoDisabledConflicts.addAll(step.autoDisabledConflicts());
+                        autoDisabledDeps.addAll(step.autoDisabledDependents());
+                    } catch (IllegalStateException ex) {
+                        skippedConflicts.add(item.id());
                     }
                 } else {
                     if (working.contains(item.id())) {
@@ -342,7 +391,7 @@ public final class OptionalItemResolver {
                 }
             }
         }
-        return new ItemSelectionChange(working, autoEnabled, autoDisabledConflicts, autoDisabledDeps);
+        return new ItemSelectionChange(working, autoEnabled, autoDisabledConflicts, autoDisabledDeps, skippedConflicts);
     }
 
     public static Set<String> normalizeEnabledItems(

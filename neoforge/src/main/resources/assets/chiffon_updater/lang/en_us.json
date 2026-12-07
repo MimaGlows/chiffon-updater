@@ -290,5 +290,20 @@
   "chiffon_updater.optional_items.save_uncheck.keep": "Uncheck & Keep Local Save",
   "chiffon_updater.optional_items.save_uncheck.delete": "Uncheck & Delete Local Save",
   "chiffon_updater.optional_items.save_uncheck.deleted_toast": "Unchecked and deleted managed save: %s",
-  "chiffon_updater.optional_items.save_uncheck.kept_toast": "Unchecked and kept local save: %s"
+  "chiffon_updater.optional_items.save_uncheck.kept_toast": "Unchecked and kept local save: %s",
+  "chiffon_updater.optional_items.status.batch_conflicts_skipped": "Select All skipped %d mutually conflicting item(s)",
+  "chiffon_updater.button.back": "Back",
+  "chiffon_updater.menu.icon_tooltip": "Chiffon Updater",
+  "chiffon_updater.menu.title": "Chiffon Updater",
+  "chiffon_updater.menu.status.configured": "Source configured · %s",
+  "chiffon_updater.menu.status.unconfigured": "Update source not configured",
+  "chiffon_updater.menu.status.version_not_installed": "Not synced yet",
+  "chiffon_updater.menu.settings": "Settings",
+  "chiffon_updater.menu.github": "GitHub Repository",
+  "chiffon_updater.menu.github_open_failed": "Could not open browser; link copied: %s",
+  "chiffon_updater.menu.optional_unavailable": "No optional content configured for this modpack",
+  "chiffon_updater.config_warning.title": "Configuration Warning",
+  "chiffon_updater.config_warning.body": "If this Chiffon Updater is bundled with a modpack, or you do not fully understand its settings, you are strongly advised not to change any configuration.",
+  "chiffon_updater.config_warning.cancel": "Cancel",
+  "chiffon_updater.config_warning.continue": "I Understand, Continue"
 }

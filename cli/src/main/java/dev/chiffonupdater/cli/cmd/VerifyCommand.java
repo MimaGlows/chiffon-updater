@@ -966,14 +966,36 @@ public final class VerifyCommand {
             }
         }
 
+        Set<String> indexItemIds = new java.util.LinkedHashSet<>();
+        Set<String> indexPathsLower = new java.util.LinkedHashSet<>();
         for (IndexFileEntry entry : clientIndex.files()) {
-            if (entry.effectiveLocalRelativePath().toLowerCase(java.util.Locale.ROOT).startsWith("saves/")) {
+            String rel = entry.effectiveLocalRelativePath();
+            String relLower = rel.toLowerCase(java.util.Locale.ROOT);
+            if (relLower.startsWith("saves/")) {
                 throw CliException.failure("index-client.toml must never contain saves/ entry '"
-                        + entry.effectiveLocalRelativePath() + "' (SAVES must be declared exclusively in optional_items)");
+                        + rel + "' (SAVES must be declared exclusively in optional_items)");
             }
-            if (entry.optionalItemId() != null && !declaredItemIds.contains(entry.optionalItemId())) {
-                throw CliException.failure("index-client.toml entry '" + entry.effectiveLocalRelativePath()
-                        + "' references undeclared optional-item-id '" + entry.optionalItemId() + "'");
+            if (entry.optionalItemId() != null) {
+                if (!declaredItemIds.contains(entry.optionalItemId())) {
+                    throw CliException.failure("index-client.toml entry '" + rel
+                            + "' references undeclared optional-item-id '" + entry.optionalItemId() + "'");
+                }
+                indexItemIds.add(entry.optionalItemId());
+            }
+            indexPathsLower.add(relLower);
+        }
+
+        // P2-07: Reverse coverage assertion — every declared non-SAVES (raw) optional item MUST exist in index-client.toml
+        for (dev.chiffonupdater.core.manifest.OptionalItemSpec item : manifest.optionalItems()) {
+            if (item.category() == dev.chiffonupdater.core.manifest.OptionalCategory.SAVES
+                    || item.archiveFormat() == dev.chiffonupdater.core.manifest.OptionalArchiveFormat.ZIP_DIR) {
+                continue;
+            }
+            boolean covered = indexItemIds.contains(item.id())
+                    || indexPathsLower.contains(item.targetRelPath().toLowerCase(java.util.Locale.ROOT));
+            if (!covered) {
+                throw CliException.failure("optional_items['" + item.id() + "'] ('" + item.targetRelPath()
+                        + "') is declared in release.json but has no matching entry in index-client.toml");
             }
         }
 

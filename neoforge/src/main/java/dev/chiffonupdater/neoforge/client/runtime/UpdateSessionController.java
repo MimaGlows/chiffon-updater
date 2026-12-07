@@ -285,6 +285,7 @@ public final class UpdateSessionController {
     private volatile List<OptionalGroupResolver.GroupSummary> optionalGroupSummaries = List.of();
     private volatile Set<String> undecidedOptionalGroupIds = Set.of();
     private volatile List<OptionalItemSpec> availableOptionalItems = List.of();
+    private volatile List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> availableOptionalCategories = List.of();
     private volatile Set<String> undecidedOptionalItemIds = Set.of();
     private final OptionalItemInstallStatusChecker installStatusChecker = new OptionalItemInstallStatusChecker();
     private final OptionalSaveInstaller optionalSaveInstaller = new OptionalSaveInstaller();
@@ -682,6 +683,10 @@ public final class UpdateSessionController {
 
     public List<OptionalItemSpec> availableOptionalItems() {
         return availableOptionalItems;
+    }
+
+    public List<dev.chiffonupdater.core.manifest.OptionalCategorySpec> availableOptionalCategories() {
+        return availableOptionalCategories;
     }
 
     public List<OptionalGroupResolver.GroupSummary> optionalGroupSummaries() {
@@ -1499,6 +1504,7 @@ public final class UpdateSessionController {
 
             // Cache optional items/groups metadata & known sizes for Startup Gate and Config/Main Menu screens (v0.2.1 UX-OPT-001)
             this.availableOptionalGroups = verifiedRelease.manifest().optionalGroups();
+            this.availableOptionalCategories = verifiedRelease.manifest().optionalCategories();
             List<PackFileSpec> directSpecs = List.of();
             if (verifiedRelease.manifest().hasOptionalContent()) {
                 try {

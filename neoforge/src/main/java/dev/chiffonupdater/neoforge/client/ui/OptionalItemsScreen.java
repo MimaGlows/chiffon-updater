@@ -3,6 +3,7 @@ package dev.chiffonupdater.neoforge.client.ui;
 import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.core.download.DiskSpaceChecker;
 import dev.chiffonupdater.core.manifest.OptionalCategory;
+import dev.chiffonupdater.core.manifest.OptionalCategorySpec;
 import dev.chiffonupdater.core.manifest.OptionalGroupSpec;
 import dev.chiffonupdater.core.manifest.OptionalItemSpec;
 import dev.chiffonupdater.core.options.OptionalItemInstallStatusChecker;
@@ -73,6 +74,7 @@ public final class OptionalItemsScreen extends Screen {
     private final List<OptionalGroupSpec> legacyGroups;
     private final Set<String> newlyDiscoveredIds;
     private final Set<String> workingSelection;
+    private final EnumMap<OptionalCategory, OptionalCategorySpec> categorySpecs = new EnumMap<>(OptionalCategory.class);
     private final EnumMap<OptionalCategory, Boolean> collapsedFolders = new EnumMap<>(OptionalCategory.class);
     private final Map<String, OptionalItemInstallStatusChecker.ItemInstallState> localInstallStates = new ConcurrentHashMap<>();
 
@@ -130,6 +132,11 @@ public final class OptionalItemsScreen extends Screen {
 
         for (OptionalCategory cat : OptionalCategory.values()) {
             collapsedFolders.put(cat, Boolean.FALSE);
+        }
+        for (OptionalCategorySpec spec : controller.availableOptionalCategories()) {
+            if (spec != null && spec.id() != null) {
+                categorySpecs.put(spec.id(), spec);
+            }
         }
 
         // Kick off background client-local installation status computation
@@ -428,6 +435,15 @@ public final class OptionalItemsScreen extends Screen {
         );
         workingSelection.clear();
         workingSelection.addAll(change.enabledItemIds());
+        if (!change.skippedConflictItems().isEmpty()) {
+            showBanner(
+                    Component.translatable(
+                            "chiffon_updater.optional_items.status.batch_conflicts_skipped",
+                            change.skippedConflictItems().size()
+                    ).getString(),
+                    COLOR_WARN
+            );
+        }
         init();
     }
 
@@ -725,7 +741,10 @@ public final class OptionalItemsScreen extends Screen {
                     graphics.fill(listX + 1, rowY + 1, listX + listW - 1, rowY + ROW_HEIGHT - 1, 0x55222C3C);
                     boolean collapsed = Boolean.TRUE.equals(collapsedFolders.get(row.category()));
                     String chev = collapsed ? "\u25B8 " : "\u25BE ";
-                    String catName = row.category().defaultNameFor(locale);
+                    OptionalCategorySpec catSpec = categorySpecs.get(row.category());
+                    String catName = catSpec != null
+                            ? catSpec.nameFor(locale)
+                            : row.category().defaultNameFor(locale);
                     String sizeStr = row.categoryHasUnknownBytes()
                             ? Component.translatable("chiffon_updater.optional_groups.size_unknown").getString()
                             : DiskSpaceChecker.formatBytes(row.categoryKnownBytes());

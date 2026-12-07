@@ -1,16 +1,17 @@
-# Chiffon Updater (`v0.2.1`)
+# Chiffon Updater (`v0.2.2`)
 
 > [!NOTE]
-> **`v0.2.1` 正式版亮点与当前平台边界**
+> **`v0.2.2` 正式版亮点与当前平台边界**
 >
-> **`v0.2.1` 核心体验升级**：
-> 1. **文件夹级可选下载内容重构（`[UX-OPT-001]`）**：工作台与游戏内可选页全面升级为 **光影包 / 资源包 / 模组 / 存档** 四个固定折叠分类 + 单项独立勾选；支持旧偏好无损迁移、客户端本地实时计算「已安装 / 未安装」状态，并硬性隔离可选模组与存档不进入服务端索引与进服校验。
-> 2. **客户端「存档」专属安全通道**：不放宽通用 `PathSafetyPolicy`（继续禁止 `index.toml` 写入 `saves/`），独立提供纯 JDK ZIP 安全校验（`level.dat` 探测与层级归一化、拦截 Zip Slip / POSIX 符号链接 / 可执行文件）、同名世界自动追加 ` (整合包)` 后缀防覆盖、游玩改档不重下、取消勾选默认保留本地存档。
-> 3. **明日方舟风格幻灯片动效 & 可折叠更新公告**：NeoForge 更新加载屏与 WebUI 实时预览同步升级 `nanoTime` + `easeOutExpo` 双槽位滑入滑出与反向视差动效（支持键盘 `←/→`、左右按钮、鼠标拖拽/Flick 手势与中途无跳跃打断）；更新公告改为右上角紧凑胶囊可平滑折叠，新版本首次自动展开并释放背景视觉空间。
+> **`v0.2.2` 新增体验重构与安全/兼容性加固**：
+> 1. **主界面单图标化与专属中心菜单（`REQ-MENU-001`）**：标题屏右上角由 3 个文本按钮收敛为 **1 个 `20×20` 方形品牌图标按钮**（大幅减少与 FancyMenu 等主菜单美化模组的布局冲突，保留点击防吞兜底），点击进入 `ChiffonUpdaterMenuScreen` 集中提供「更新记录 / 完整性修复 / 可选内容 / 设置 / GitHub 仓库」与只读状态摘要；每次进入配置页均须通过强制提醒门（`ConfigWarningScreen`），防止玩家误改整合包默认源。
+> 2. **发版产物与跨版本兼容加固**：`.mrpack` 导出文件名与 `modrinth.index.json` `versionId` 严格同步已发布版本；`opt-cat-*` 兼容组自动继承 `default_enabled=true` 以保持 `v0.2.0`/`v0.2.2` 混用一致。
+> 3. **存档与清单全链路安全加固**：`__MACOSX` 等跳过元数据字节计入累计解压上限防炸弹绕过、支持 ZIP64 中央目录符号链接扫描、`optional_items[]` 拦截大小写冲突路径、允许含内部 `..` 的合法文件名、`cli verify` 反向校验所有可选条目可下载，以及分类全选显式提示互斥冲突项。
 >
-> **`v0.2.0` 核心底座能力**：
-> - **原生 Java Packwiz 工作台（零第三方依赖）**：`chiffon-server.jar` 内置纯 Java 21 原生 Packwiz 引擎、只读本地游戏目录扫描器、Modrinth 哈希反查/在线搜索与 6 步原子发布流水线，服主无需手工安装 `packwiz` CLI。
-> - **极简友好型可视化 WebUI & 单机穿透零门槛**：`java -jar chiffon-server.jar standalone --open-browser` 一键初始化隔离目录，单端口直出签名 HTTP（`chiffon-http://`）适配 SakuraFRP / 局域网，支持一键导出玩家 `.mrpack` 引导包、密集小文件目录自动打包与离线宽容启动。
+> **`v0.2.1` & `v0.2.0` 核心能力**：
+> - **文件夹级可选下载与客户端存档安全通道（`[UX-OPT-001]`）**：固定四分类文件夹（光影包 / 资源包 / 模组 / 存档）+ 单项独立勾选 + 本地实时安装状态；客户端单人存档包非破坏性另存、游玩改档不重下、取消勾选默认保留本地存档，并硬隔离出服务端索引。
+> - **明日方舟风格幻灯片动效 & 可折叠更新公告**：NeoForge 加载屏与 WebUI 实时预览同步 `nanoTime` + `easeOutExpo` 双槽位滑入滑出与反向视差（支持键盘/按钮/鼠标拖拽/Flick 与无缝中途打断）；更新公告改为右上角紧凑胶囊平滑折叠。
+> - **原生 Java Packwiz 工作台与单机穿透零门槛**：`chiffon-server.jar` 内置纯 Java 21 原生 Packwiz 引擎、只读扫描器、Modrinth 搜索、6 步原子发布、签名 HTTP（`chiffon-http://`）与一键 `.mrpack` 引导包导出。
 >
 > **当前边界与后续路线图（Roadmap）**：
 > - **平台与版本限定**：当前正式版仅支持 **Minecraft `1.21.1` + NeoForge (`21.1.0+`)**，暂不支持 Fabric、旧版 Forge 或其他 Minecraft 主版本；
@@ -50,14 +51,14 @@ java -jar cli/build/libs/chiffon-updater-tools.jar --help
 
 ## 构建与交付产物说明（请勿混用）
 
-推荐使用 `./gradlew clean test dist`（Windows 下 `.\gradlew.bat --no-daemon --console=plain test dist`）生成干净的发布目录 `build/dist/chiffon-updater-0.2.1/`，并附带 `SHA256SUMS.txt` 校验和清单：
+推荐使用 `./gradlew clean test dist`（Windows 下 `.\gradlew.bat --no-daemon --console=plain test dist`）生成干净的发布目录 `build/dist/chiffon-updater-0.2.2/`，并附带 `SHA256SUMS.txt` 校验和清单：
 
 ```text
-build/dist/chiffon-updater-0.2.1/
+build/dist/chiffon-updater-0.2.2/
 ├── README.md
 ├── SHA256SUMS.txt
 ├── player/                                    ← 发给玩家 / 放进整合包
-│   ├── chiffon-updater-1.21.1-0.2.1.jar       ← 放入游戏实例 mods/（内嵌 core + chiffon-helper.jar，零 CLI/服务端/工作台代码）
+│   ├── chiffon-updater-1.21.1-0.2.2.jar       ← 放入游戏实例 mods/（内嵌 core + chiffon-helper.jar，零 CLI/服务端/工作台代码）
 │   ├── player-guide.md                        ← 玩家使用与排障指南
 │   └── chiffon-updater.example.json           ← config/chiffon-updater.json 配置模板
 └── admin/                                     ← 服主自留（严禁放进玩家整合包）
@@ -71,10 +72,10 @@ build/dist/chiffon-updater-0.2.1/
 
 | 交付对象 | 文件路径 | 说明 |
 |---|---|---|
-| **发给玩家** | `neoforge/build/libs/chiffon-updater-1.21.1-0.2.1.jar` | 客户端 NeoForge Mod JAR，放入游戏实例的 `mods/` 目录。已自动内嵌 `core` 与 `META-INF/chiffon/chiffon-helper.jar`，**不含**任何 CLI、服务端或工作台代码。 |
+| **发给玩家** | `neoforge/build/libs/chiffon-updater-1.21.1-0.2.2.jar` | 客户端 NeoForge Mod JAR，放入游戏实例的 `mods/` 目录。已自动内嵌 `core` 与 `META-INF/chiffon/chiffon-helper.jar`，**不含**任何 CLI、服务端或工作台代码。 |
 | **服主自留（服务端与可视化工作台）** | `server/build/libs/chiffon-server.jar` | 独立可执行服务端与极简可视化工作台 JAR（仅含 `:server` + `:core`、**零 `:cli`/MC 依赖**），提供 `standalone`（单机一键启动）、`--config`（生产运行）与 `init`（生成生产 `Caddyfile` + `docker-compose.yml`）。 |
 | **服主自留（离线 CLI 工具）** | `cli/build/libs/chiffon-updater-tools.jar` | 独立可执行的服主 CLI 与握手服务合一 JAR（`java -jar` 直接运行，零 MC/NeoForge 依赖），提供 `keygen / build / sign / export-bootstrap / verify / sync-server / push / serve` **八个子命令**。 |
-| 内部子模块（**无需单独分发**） | `helper/build/libs/chiffon-helper.jar`<br>`core/build/libs/core-0.2.1.jar`<br>`server/build/libs/server-0.2.1.jar`<br>`cli/build/libs/cli-0.2.1.jar` | 构建中间库或已打包进上述主产物中的组件，**不可**替代 `chiffon-server.jar` 或 `chiffon-updater-tools.jar`。 |
+| 内部子模块（**无需单独分发**） | `helper/build/libs/chiffon-helper.jar`<br>`core/build/libs/core-0.2.2.jar`<br>`server/build/libs/server-0.2.2.jar`<br>`cli/build/libs/cli-0.2.2.jar` | 构建中间库或已打包进上述主产物中的组件，**不可**替代 `chiffon-server.jar` 或 `chiffon-updater-tools.jar`。 |
 
 ---
 

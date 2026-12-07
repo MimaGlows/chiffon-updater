@@ -370,11 +370,12 @@ public final class WorkspacePublisher implements AutoCloseable {
                     } else {
                         compatGroup = dev.chiffonupdater.core.manifest.OptionalCategory.MOD.compatGroupId();
                         effectiveDefault = mod.optionalDefaultEnabled();
-                        synthCompatGroups.computeIfAbsent(compatGroup, cid -> new WorkspaceModels.WorkspaceOptionalGroup(
+                        final boolean itemDef = effectiveDefault;
+                        synthCompatGroups.compute(compatGroup, (cid, existing) -> new WorkspaceModels.WorkspaceOptionalGroup(
                                 cid,
                                 dev.chiffonupdater.core.manifest.OptionalCategory.MOD.defaultLocalizedName(),
                                 Map.of(),
-                                false,
+                                (existing != null && existing.defaultEnabled()) || itemDef,
                                 ApplyMode.RESTART,
                                 List.of(),
                                 List.of()
@@ -543,11 +544,12 @@ public final class WorkspacePublisher implements AutoCloseable {
                     } else {
                         compatGroup = optCat.compatGroupId();
                         effectiveDefault = item.optionalDefaultEnabled();
-                        synthCompatGroups.computeIfAbsent(compatGroup, cid -> new WorkspaceModels.WorkspaceOptionalGroup(
+                        final boolean itemDef = effectiveDefault;
+                        synthCompatGroups.compute(compatGroup, (cid, existing) -> new WorkspaceModels.WorkspaceOptionalGroup(
                                 cid,
                                 optCat.defaultLocalizedName(),
                                 Map.of(),
-                                false,
+                                (existing != null && existing.defaultEnabled()) || itemDef,
                                 optCat.defaultApplyMode(),
                                 List.of(),
                                 List.of()
@@ -970,6 +972,7 @@ public final class WorkspacePublisher implements AutoCloseable {
                 updateStep(jobId, stepMap, currentStep, "RUNNING", "Atomically publishing to static_pack_dir and refreshing HandshakeServer...", startedAt, targetVersion);
                 commitStandaloneWithRollback(jobStagingDir, runtime.staticPackDir(), releaseJsonBytes, releaseSigBase64);
                 AtomicFileOps.deleteRecursivelyQuietly(jobStagingDir);
+                persistPublishedVersionBackToWorkspace(targetVersion);
                 updateStep(jobId, stepMap, currentStep, "DONE", "Published atomically & refreshed HandshakeServer", startedAt, targetVersion);
 
                 PublishJobSnapshot done = new PublishJobSnapshot(
@@ -985,6 +988,7 @@ public final class WorkspacePublisher implements AutoCloseable {
                 String safeVer = targetVersion.replaceAll("[^A-Za-z0-9._-]", "_");
                 Path prodBundleDir = store.releasesDir().resolve(safeVer + "-" + jobId);
                 AtomicFileOps.moveDirectoryAtomicallyWithFallback(jobStagingDir, prodBundleDir);
+                persistPublishedVersionBackToWorkspace(targetVersion);
                 updateStep(jobId, stepMap, currentStep, "DONE", "Unsigned bundle ready at " + prodBundleDir, startedAt, targetVersion);
 
                 PublishJobSnapshot ready = new PublishJobSnapshot(
@@ -1225,6 +1229,32 @@ public final class WorkspacePublisher implements AutoCloseable {
     }
 
     // ==================== Helper Methods ====================
+
+    private void persistPublishedVersionBackToWorkspace(String publishedVersion) {
+        if (publishedVersion == null || publishedVersion.isBlank()) {
+            return;
+        }
+        try {
+            store.update(cur -> {
+                if (publishedVersion.equals(cur.pack().version())) {
+                    return cur;
+                }
+                WorkspaceModels.PackMetadata p = cur.pack();
+                WorkspaceModels.PackMetadata nextPack = new WorkspaceModels.PackMetadata(
+                        p.name(), p.packId(), publishedVersion, p.channel(),
+                        p.mcVersion(), p.neoforgeVersion(), p.maintainer(),
+                        p.announcementTitle(), p.announcementBody()
+                );
+                return new WorkspaceModels.WorkspaceState(
+                        cur.schemaVersion(), cur.updatedAt(), cur.setup(), nextPack,
+                        cur.mods(), cur.configs(), cur.optionalGroups(), cur.extraItems(),
+                        cur.denseDirectories(), cur.ignores(), cur.branding()
+                );
+            });
+        } catch (IOException ignored) {
+            // Non-fatal: release already committed atomically; export endpoint also falls back to runtime.currentPublishedVersion()
+        }
+    }
 
     private void updateStep(
             String jobId,

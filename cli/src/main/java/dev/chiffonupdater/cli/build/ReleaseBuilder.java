@@ -380,6 +380,19 @@ public final class ReleaseBuilder {
         } else if (!report.buildRules().optionalGroups().isEmpty()) {
             activeOptionalGroupRules = report.buildRules().optionalGroups();
         }
+        // P2-02: Explicitly reject any CLI optional_groups rule targeting saves/ before manifest generation
+        for (BuildRulesConfig.BuildOptionalGroupRule rule : activeOptionalGroupRules) {
+            for (String p : rule.paths()) {
+                String lower = p == null ? "" : p.trim().replace('\\', '/').toLowerCase(Locale.ROOT);
+                while (lower.startsWith("./")) {
+                    lower = lower.substring(2);
+                }
+                if (lower.equals("saves") || lower.startsWith("saves/")) {
+                    throw CliException.failure("CLI optional_groups['" + rule.id() + "'] cannot target 'saves/' pattern '" + p
+                            + "': client saves require the dedicated SAVES zip_dir channel in Chiffon Workbench");
+                }
+            }
+        }
 
         // Resolve & validate MCEF runtime manifest block (CLI --mcef-runtime overrides .chiffon-build.json mcef_runtime)
         Set<String> validOptionalGroupIds = collectOptionalGroupIds(activeOptionalGroupRules, legacyOptionalGroupsJson);
@@ -1046,6 +1059,11 @@ public final class ReleaseBuilder {
     ) {
         dev.chiffonupdater.core.manifest.OptionalCategory cat =
                 dev.chiffonupdater.core.manifest.OptionalCategory.inferFromTargetPath(targetRelPath);
+        if (cat == dev.chiffonupdater.core.manifest.OptionalCategory.SAVES
+                || targetRelPath.toLowerCase(Locale.ROOT).startsWith("saves/")) {
+            throw CliException.failure("CLI optional_groups cannot package 'saves/' entries ('" + targetRelPath
+                    + "'): client saves require the dedicated SAVES zip_dir channel in Chiffon Workbench");
+        }
         int slash = targetRelPath.lastIndexOf('/');
         String filename = slash >= 0 ? targetRelPath.substring(slash + 1) : targetRelPath;
         String name = (displayName != null && !displayName.isBlank()) ? displayName.trim() : filename;

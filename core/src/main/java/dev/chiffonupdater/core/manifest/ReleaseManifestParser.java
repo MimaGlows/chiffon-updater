@@ -665,6 +665,7 @@ public final class ReleaseManifestParser {
         PathSafetyPolicy pathPolicy = new PathSafetyPolicy();
         List<OptionalItemSpec> list = new ArrayList<>(arr.size());
         Set<String> seenIds = new LinkedHashSet<>();
+        Set<String> seenTargetsLower = new LinkedHashSet<>();
         for (int i = 0; i < arr.size(); i++) {
             String prefix = "optional_items[" + i + "]";
             if (!(arr.get(i) instanceof JsonValue.JsonObject obj)) {
@@ -698,6 +699,9 @@ public final class ReleaseManifestParser {
                 targetRelPath = pathPolicy.validateManifestRelativePath(targetRelPath);
             } catch (SecurityPolicyException e) {
                 throw manifestError("Invalid '" + prefix + ".target_rel_path': " + e.getMessage(), e);
+            }
+            if (!seenTargetsLower.add(targetRelPath.toLowerCase(Locale.ROOT))) {
+                throw manifestError("Duplicate or case-conflicting target_rel_path '" + targetRelPath + "' in 'optional_items'");
             }
 
             long sizeBytes = -1L;

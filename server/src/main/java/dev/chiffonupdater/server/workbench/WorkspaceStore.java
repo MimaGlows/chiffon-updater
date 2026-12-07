@@ -836,6 +836,7 @@ public final class WorkspaceStore {
             if (cleanGroup != null) {
                 assertGroupExists(current, cleanGroup);
             }
+            assertUniqueOptionalTargetPath(current, "mods/" + filename, null);
             Path dest = resolveAssetPath(assetRel);
             Files.createDirectories(dest.getParent());
             Files.copy(stagedSourceFile, dest, StandardCopyOption.REPLACE_EXISTING);
@@ -882,6 +883,7 @@ public final class WorkspaceStore {
             if (cleanGroup != null) {
                 assertGroupExists(current, cleanGroup);
             }
+            assertUniqueOptionalTargetPath(current, "mods/" + cleanFilename, null);
             String id = "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
             WorkspaceModels.WorkspaceMod rec = new WorkspaceModels.WorkspaceMod(
                     id,
@@ -941,6 +943,7 @@ public final class WorkspaceStore {
             if (cleanGroup != null) {
                 assertGroupExists(current, cleanGroup);
             }
+            assertUniqueOptionalTargetPath(current, "mods/" + target.filename(), target.id());
             WorkspaceModels.WorkspaceMod updated = target.withOptionalSettings(
                     target.displayName(),
                     true,
@@ -1014,6 +1017,7 @@ public final class WorkspaceStore {
             if (cleanGroup != null) {
                 assertGroupExists(current, cleanGroup);
             }
+            assertUniqueOptionalTargetPath(current, targetRel, null);
             Path dest = resolveAssetPath(assetRel);
             Files.createDirectories(dest.getParent());
             Files.copy(stagedSourceFile, dest, StandardCopyOption.REPLACE_EXISTING);
@@ -1053,6 +1057,7 @@ public final class WorkspaceStore {
             if (cleanGroup != null) {
                 assertGroupExists(current, cleanGroup);
             }
+            assertUniqueOptionalTargetPath(current, targetRel, null);
             WorkspaceModels.WorkspaceExtraItem rec = new WorkspaceModels.WorkspaceExtraItem(
                     id, category, targetRel, cleanFilename, WorkspaceModels.ContentSourceType.MODRINTH,
                     null, null, sha512, sizeBytes, cleanGroup, modrinthRef,
@@ -1389,7 +1394,7 @@ public final class WorkspaceStore {
             throw new IllegalArgumentException("Config path must not be blank");
         }
         String norm = GlobPathMatcher.normalizePath(rawPath);
-        if (norm.contains("..") || norm.contains(":")) {
+        if (norm.contains(":") || hasTraversalSegment(norm)) {
             throw new IllegalArgumentException("Unsafe config path: " + rawPath);
         }
         if (!norm.toLowerCase(Locale.ROOT).startsWith("config/") && !norm.equalsIgnoreCase("options.txt")) {
@@ -1405,6 +1410,45 @@ public final class WorkspaceStore {
         }
     }
 
+    private static boolean hasTraversalSegment(String normalizedSlashPath) {
+        if (normalizedSlashPath == null || normalizedSlashPath.isEmpty()) {
+            return false;
+        }
+        for (String seg : normalizedSlashPath.split("/", -1)) {
+            if (".".equals(seg) || "..".equals(seg)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void assertUniqueOptionalTargetPath(
+            WorkspaceModels.WorkspaceState state,
+            String candidateTargetRelPath,
+            String excludeItemId
+    ) {
+        if (candidateTargetRelPath == null || candidateTargetRelPath.isBlank()) {
+            return;
+        }
+        String candidateLower = candidateTargetRelPath.trim().toLowerCase(Locale.ROOT);
+        for (WorkspaceModels.WorkspaceMod m : state.mods()) {
+            if (!m.isOptional() || (excludeItemId != null && excludeItemId.equals(m.id()))) {
+                continue;
+            }
+            if (("mods/" + m.filename()).toLowerCase(Locale.ROOT).equals(candidateLower)) {
+                throw new IllegalArgumentException("An optional item targeting '" + candidateTargetRelPath + "' already exists");
+            }
+        }
+        for (WorkspaceModels.WorkspaceExtraItem item : state.extraItems()) {
+            if (!item.isOptional() || (excludeItemId != null && excludeItemId.equals(item.id()))) {
+                continue;
+            }
+            if (item.targetRelPath() != null && item.targetRelPath().toLowerCase(Locale.ROOT).equals(candidateLower)) {
+                throw new IllegalArgumentException("An optional item targeting '" + candidateTargetRelPath + "' already exists");
+            }
+        }
+    }
+
     public static String sanitizeFilename(String raw) {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("Filename is required");
@@ -1413,7 +1457,7 @@ public final class WorkspaceStore {
         if (name.length() > 128) {
             throw new IllegalArgumentException("Filename exceeds 128 characters");
         }
-        if (name.contains("/") || name.contains("\\") || name.contains("..") || ".".equals(name)
+        if (name.contains("/") || name.contains("\\") || ".".equals(name) || "..".equals(name)
                 || name.endsWith(".") || name.endsWith(" ")) {
             throw new IllegalArgumentException("Illegal filename: " + name);
         }

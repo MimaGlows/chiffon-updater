@@ -103,7 +103,7 @@ function updateTopbarAndSidebar() {
   const metaEl = document.getElementById('sidebar-pack-meta');
   if (metaEl) {
     const packName = ctx.packMeta && ctx.packMeta.name ? ctx.packMeta.name : 'Chiffon Updater';
-    const ver = (ctx.packMeta && ctx.packMeta.version) || s.current_published_version || 'v0.2.1';
+    const ver = (ctx.packMeta && ctx.packMeta.version) || s.current_published_version || 'v0.2.2';
     metaEl.textContent = packName + ' · ' + ver;
   }
 }

@@ -298,7 +298,7 @@ export async function renderPublishPage(container, ctx) {
 
   const updaterPathInput = el('input', {
     type: 'text',
-    placeholder: '或填写本机 chiffon-updater-1.21.1-0.2.1.jar 路径'
+    placeholder: '或填写本机 chiffon-updater-1.21.1-0.2.2.jar 路径'
   });
 
   const saveUpdaterPathBtn = el('button', {

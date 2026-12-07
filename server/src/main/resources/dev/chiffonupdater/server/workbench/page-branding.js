@@ -287,7 +287,7 @@ export async function renderBrandingPage(container, ctx) {
       );
 
       const footer = el('div', { className: 'preview-footer' },
-        el('span', { text: 'Chiffon Updater Ver 0.2.1' }),
+        el('span', { text: 'Chiffon Updater Ver 0.2.2' }),
         el('span', { text: '© 2026 MimaGlows' })
       );
 

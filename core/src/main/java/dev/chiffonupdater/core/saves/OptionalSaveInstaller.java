@@ -216,6 +216,7 @@ public final class OptionalSaveInstaller {
                             pathPolicy
                     );
                     if (normalized.isEmpty() || SaveArchiveInspector.isMacOsMetadataEntry(normalized)) {
+                        extractedBytes = drainSkippedEntryBounded(zis, buffer, extractedBytes, maxUncompressedBytes, entry.getName());
                         zis.closeEntry();
                         continue;
                     }
@@ -361,6 +362,28 @@ public final class OptionalSaveInstaller {
             }
         }
         throw new IllegalStateException("Unable to allocate unique save folder name for '" + preferredName + "'");
+    }
+
+    private static long drainSkippedEntryBounded(
+            ZipInputStream zis,
+            byte[] buffer,
+            long currentTotal,
+            long maxUncompressedBytes,
+            String entryName
+    ) throws IOException {
+        long total = currentTotal;
+        int read;
+        while ((read = zis.read(buffer)) != -1) {
+            total += read;
+            if (total > maxUncompressedBytes) {
+                throw new SecurityPolicyException(
+                        SecurityErrorCode.PATH_TOO_LONG,
+                        entryName,
+                        "Save archive uncompressed size exceeds limit of " + maxUncompressedBytes + " bytes"
+                );
+            }
+        }
+        return total;
     }
 
     private static String truncateFolderName(String raw) {

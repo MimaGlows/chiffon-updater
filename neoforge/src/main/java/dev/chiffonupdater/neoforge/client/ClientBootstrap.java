@@ -1,16 +1,15 @@
 package dev.chiffonupdater.neoforge.client;
 
 import dev.chiffonupdater.neoforge.client.runtime.UpdateSessionController;
-import dev.chiffonupdater.neoforge.client.ui.ChangelogModalScreen;
-import dev.chiffonupdater.neoforge.client.ui.ChiffonConfigScreen;
+import dev.chiffonupdater.neoforge.client.ui.ChiffonIconButton;
+import dev.chiffonupdater.neoforge.client.ui.ChiffonMenuRouter;
 import dev.chiffonupdater.neoforge.client.ui.ChiffonSetupWizardScreen;
-import dev.chiffonupdater.neoforge.client.ui.OptionalGroupsScreen;
-import dev.chiffonupdater.neoforge.client.ui.OptionalItemsScreen;
+import dev.chiffonupdater.neoforge.client.ui.ChiffonUpdaterMenuScreen;
+import dev.chiffonupdater.neoforge.client.ui.ConfigWarningScreen;
 import dev.chiffonupdater.neoforge.client.ui.UpdaterLoadingScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
-import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
@@ -20,17 +19,16 @@ import net.neoforged.neoforge.client.event.ScreenEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.common.NeoForge;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Registers all NeoForge client-only event hooks for the startup update gate and main-menu changelog entry.
+ * Registers all NeoForge client-only event hooks for the startup update gate and main-menu icon entry.
  * Never loaded on {@code Dist.DEDICATED_SERVER}.
  */
 public final class ClientBootstrap {
     private final UpdateSessionController controller;
     private TitleScreen activeTitleScreen;
-    private List<Button> activeTitleButtons = List.of();
+    private List<AbstractWidget> activeTitleButtons = List.of();
     private String activeToastText;
     private long activeToastExpireMs;
 
@@ -45,9 +43,10 @@ public final class ClientBootstrap {
         UpdateSessionController controller = new UpdateSessionController(modVersion);
         ClientBootstrap bootstrap = new ClientBootstrap(controller);
         if (modContainer != null) {
+            // REQ-MENU-001: Every entry into ChiffonConfigScreen MUST pass through ConfigWarningScreen
             modContainer.registerExtensionPoint(
                     IConfigScreenFactory.class,
-                    (container, parent) -> new ChiffonConfigScreen(parent, controller)
+                    (container, parent) -> ConfigWarningScreen.create(parent, controller)
             );
         }
         NeoForge.EVENT_BUS.addListener(bootstrap::onScreenOpening);
@@ -87,73 +86,45 @@ public final class ClientBootstrap {
         if (!(event.getScreen() instanceof TitleScreen titleScreen) || !controller.isGateCleared()) {
             return;
         }
-        int btnWidth = 96;
-        int btnHeight = 20;
-        int gap = 4;
-        int x = Math.max(8, titleScreen.width - btnWidth - 8);
-        int y = 8;
-
-        List<Button> injected = new ArrayList<>(3);
-
-        Button changelogBtn = Button.builder(
-                Component.translatable("chiffon_updater.button.changelog"),
-                btn -> Minecraft.getInstance().setScreen(new ChangelogModalScreen(titleScreen, controller))
-        ).bounds(x, y, btnWidth, btnHeight).build();
-        event.addListener(changelogBtn);
-        injected.add(changelogBtn);
-
-        // FR-9.11 / A41: Main-menu Integrity Repair button bypassing local size+mtime cache
-        Button repairBtn = Button.builder(
-                Component.translatable("chiffon_updater.button.repair"),
-                btn -> {
-                    if (!controller.hasConfigFile() && !controller.loadCurrentUserPreferences().sourceOverride().enabled()) {
-                        Minecraft.getInstance().setScreen(new ChiffonSetupWizardScreen(titleScreen, titleScreen, controller, true));
-                        return;
-                    }
-                    controller.startRepair();
-                    Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(controller, titleScreen));
-                }
-        ).bounds(x, y + btnHeight + gap, btnWidth, btnHeight).build();
-        event.addListener(repairBtn);
-        injected.add(repairBtn);
-
-        // §4.4 / A13 / Stage 11: Optional Content Groups button when declared
-        if (controller.hasOptionalGroups()) {
-            Button optionalBtn = Button.builder(
-                    Component.translatable("chiffon_updater.button.optional_groups"),
-                    btn -> Minecraft.getInstance().setScreen(controller.hasOptionalItems()
-                            ? OptionalItemsScreen.forConfigManage(titleScreen, titleScreen, controller)
-                            : OptionalGroupsScreen.forConfigManage(titleScreen, titleScreen, controller))
-            ).bounds(x, y + (btnHeight + gap) * 2, btnWidth, btnHeight).build();
-            event.addListener(optionalBtn);
-            injected.add(optionalBtn);
-        }
+        // REQ-MENU-001: Inject ONLY a single square Chiffon brand icon button at top-right safe area
+        int[] bounds = ChiffonMenuRouter.computeTitleIconBounds(
+                titleScreen.width,
+                titleScreen.height,
+                ChiffonIconButton.DEFAULT_SIZE
+        );
+        ChiffonIconButton iconButton = new ChiffonIconButton(
+                bounds[0],
+                bounds[1],
+                bounds[2],
+                () -> Minecraft.getInstance().setScreen(new ChiffonUpdaterMenuScreen(titleScreen, controller))
+        );
+        event.addListener(iconButton);
+        List<AbstractWidget> injected = List.of(iconButton);
 
         // Diagnose any overlapping widgets registered by other UI mods (e.g. FancyMenu overlays)
         for (GuiEventListener existing : event.getListenersList()) {
             if (!(existing instanceof AbstractWidget widget) || injected.contains(widget)) {
                 continue;
             }
-            for (Button ours : injected) {
+            for (AbstractWidget ours : injected) {
                 if (intersects(widget, ours)) {
                     controller.logDiagnosticInfo("TitleScreen widget overlap detected: "
                             + widget.getClass().getName()
                             + " bounds=[" + widget.getX() + "," + widget.getY()
                             + "," + widget.getWidth() + "x" + widget.getHeight()
-                            + "] intersects Chiffon button '" + ours.getMessage().getString()
-                            + "' bounds=[" + ours.getX() + "," + ours.getY()
+                            + "] intersects Chiffon icon button bounds=[" + ours.getX() + "," + ours.getY()
                             + "," + ours.getWidth() + "x" + ours.getHeight() + "]");
                 }
             }
         }
 
         this.activeTitleScreen = titleScreen;
-        this.activeTitleButtons = List.copyOf(injected);
+        this.activeTitleButtons = injected;
     }
 
     /**
-     * Ensures our injected TitleScreen buttons receive left-clicks even when an earlier overlay widget
-     * (e.g. FancyMenu customization overlay) partially intersects the top-right button column (UI-002).
+     * Ensures our injected TitleScreen icon button receives left-clicks even when an earlier overlay widget
+     * (e.g. FancyMenu customization overlay) partially intersects the top-right corner (UI-002 / REQ-MENU-001).
      */
     private void onMouseButtonPressedPre(ScreenEvent.MouseButtonPressed.Pre event) {
         if (event.getButton() != 0 || !controller.isGateCleared()) {
@@ -164,7 +135,7 @@ public final class ClientBootstrap {
         }
         double mx = event.getMouseX();
         double my = event.getMouseY();
-        for (Button btn : activeTitleButtons) {
+        for (AbstractWidget btn : activeTitleButtons) {
             if (btn.visible && btn.active && btn.isMouseOver(mx, my)) {
                 if (btn.mouseClicked(mx, my, 0)) {
                     event.setCanceled(true);

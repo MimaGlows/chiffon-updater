@@ -54,7 +54,10 @@ public final class ChiffonConfigScreen extends Screen {
     private int statusToastColor = COLOR_OK;
     private long statusToastExpireMs;
 
-    public ChiffonConfigScreen(Screen parentScreen, UpdateSessionController controller) {
+    /**
+     * Package-private constructor so all entry points MUST pass through {@link ConfigWarningScreen}.
+     */
+    ChiffonConfigScreen(Screen parentScreen, UpdateSessionController controller) {
         super(Component.translatable("chiffon_updater.screen.config.title"));
         this.parentScreen = parentScreen;
         this.controller = controller;
