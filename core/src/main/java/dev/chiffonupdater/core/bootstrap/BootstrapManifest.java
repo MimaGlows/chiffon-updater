@@ -9,6 +9,7 @@ import dev.chiffonupdater.core.config.VerifyConfig;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.json.JsonValue;
+import dev.chiffonupdater.core.launcher.GameEndpoint;
 
 import java.net.URI;
 import java.security.PublicKey;
@@ -34,9 +35,58 @@ public record BootstrapManifest(
         VerifyConfig verify,
         Optional<String> packId,
         boolean allowSignedHttp,
-        boolean allowOfflineFallback
+        boolean allowOfflineFallback,
+        Optional<LauncherPointer> launcher
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
+
+    /**
+     * Backward-compatible optional {@code launcher} pointer inside {@code chiffon.json} (Schema v1).
+     * Ignored transparently by legacy {@code 0.1.x}/{@code 0.2.x} clients.
+     */
+    public record LauncherPointer(
+            URI descriptorUrl,
+            Optional<GameEndpoint> gameEndpoint,
+            List<String> features
+    ) {
+        public LauncherPointer {
+            Objects.requireNonNull(descriptorUrl, "descriptorUrl");
+            gameEndpoint = Objects.requireNonNullElse(gameEndpoint, Optional.empty());
+            features = List.copyOf(Objects.requireNonNullElse(features, List.of()));
+        }
+
+        public JsonValue.JsonObject toJsonObject() {
+            Map<String, JsonValue> obj = new LinkedHashMap<>();
+            obj.put("descriptor_url", new JsonValue.JsonString(descriptorUrl.toASCIIString()));
+            gameEndpoint.ifPresent(ep -> obj.put("game_endpoint", ep.toJsonObject()));
+            if (!features.isEmpty()) {
+                List<JsonValue> arr = new ArrayList<>(features.size());
+                for (String f : features) {
+                    arr.add(new JsonValue.JsonString(f));
+                }
+                obj.put("features", new JsonValue.JsonArray(arr));
+            }
+            return new JsonValue.JsonObject(obj);
+        }
+    }
+
+    public BootstrapManifest(
+            int schemaVersion,
+            String packName,
+            Optional<String> keyId,
+            URI releaseUrl,
+            List<MirrorSpec> mirrors,
+            List<String> allowedHosts,
+            VerifyConfig verify,
+            Optional<String> packId,
+            boolean allowSignedHttp,
+            boolean allowOfflineFallback
+    ) {
+        this(
+                schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify,
+                packId, allowSignedHttp, allowOfflineFallback, Optional.empty()
+        );
+    }
 
     public BootstrapManifest(
             int schemaVersion,
@@ -48,7 +98,7 @@ public record BootstrapManifest(
             VerifyConfig verify,
             Optional<String> packId
     ) {
-        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, packId, false, false);
+        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, packId, false, false, Optional.empty());
     }
 
     public BootstrapManifest(
@@ -60,7 +110,7 @@ public record BootstrapManifest(
             List<String> allowedHosts,
             VerifyConfig verify
     ) {
-        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, Optional.empty(), false, false);
+        this(schemaVersion, packName, keyId, releaseUrl, mirrors, allowedHosts, verify, Optional.empty(), false, false, Optional.empty());
     }
 
     public BootstrapManifest {
@@ -71,6 +121,7 @@ public record BootstrapManifest(
         allowedHosts = List.copyOf(Objects.requireNonNull(allowedHosts, "allowedHosts"));
         verify = Objects.requireNonNullElse(verify, VerifyConfig.DISABLED);
         packId = Objects.requireNonNullElse(packId, Optional.empty());
+        launcher = Objects.requireNonNullElse(launcher, Optional.empty());
     }
 
     public String effectiveKeyId(PublicKey keyA) {
@@ -168,6 +219,7 @@ public record BootstrapManifest(
         if (allowOfflineFallback) {
             root.put("allow_offline_fallback", new JsonValue.JsonBoolean(true));
         }
+        launcher.ifPresent(lp -> root.put("launcher", lp.toJsonObject()));
         return new JsonValue.JsonObject(root);
     }
 }

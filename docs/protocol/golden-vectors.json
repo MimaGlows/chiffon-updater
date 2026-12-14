@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "algorithm": "Ed25519",
+  "rfc_reference": "RFC 8032 Section 7.1 Test Vector 1 (deterministic key pair for cross-language verification ONLY — NEVER use in production)",
+  "key_pair": {
+    "key_id": "golden-key-a-1",
+    "seed_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "raw_public_key_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "pkcs8_private_key_base64": "MC4CAQAwBQYDK2VwBCIEIJ1hsZ3v/VpguoRK9JLsLMREScVpezJpGXA7rAMcrn9g",
+    "spki_public_key_base64": "MCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=",
+    "spki_sha256_fingerprint": "06e3fd8fda29bb60ab59557de61edb0aecdb231134be30e75b455f8e1b792fa9"
+  },
+  "vectors": [
+    {
+      "id": "launcher_manifest_v1",
+      "kind": "chiffon-launcher.json",
+      "allowed_hosts": ["pack.example.com"],
+      "raw_payload_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDEsCiAgImtleV9pZCI6ICJnb2xkZW4ta2V5LWEtMSIsCiAgInNlcnZlcl9pZCI6ICJjaGlmZm9uLWRlbW8iLAogICJkaXNwbGF5X25hbWUiOiAiQ2hpZmZvbiBHb2xkZW4gUmVhbG0iLAogICJ0YWdsaW5lIjogIlB1cmUgSmF2YSAyMSBNdWx0aS1FcmEgU2VydmVyIiwKICAiYWNjZW50X2NvbG9yIjogIiM0QTkwRTIiLAogICJwcm9maWxlcyI6IFsKICAgIHsKICAgICAgImlkIjogIm1haW4iLAogICAgICAibmFtZSI6ICJNYWluIFN1cnZpdmFsIiwKICAgICAgImNoYW5uZWwiOiAic3RhYmxlIiwKICAgICAgInJlbGVhc2VfdXJsIjogImh0dHBzOi8vcGFjay5leGFtcGxlLmNvbS9wYWNrL3JlbGVhc2UuanNvbiIsCiAgICAgICJ2ZXJpZnlfdXJsIjogImh0dHBzOi8vcGFjay5leGFtcGxlLmNvbS9wYWNrL2hhbmRzaGFrZSIsCiAgICAgICJnYW1lX2VuZHBvaW50IjogewogICAgICAgICJob3N0IjogInBsYXkuZXhhbXBsZS5jb20iLAogICAgICAgICJwb3J0IjogMjU1NjUKICAgICAgfSwKICAgICAgImVudmlyb25tZW50IjogewogICAgICAgICJtaW5lY3JhZnQiOiAiMS4yMS4xIiwKICAgICAgICAibWluZWNyYWZ0X3ZlcnNpb24iOiAiMS4yMS4xIiwKICAgICAgICAibG9hZGVyIjogewogICAgICAgICAgInR5cGUiOiAibmVvZm9yZ2UiLAogICAgICAgICAgInZlcnNpb24iOiAiMjEuMS4yNjQiCiAgICAgICAgfSwKICAgICAgICAibmVvZm9yZ2VfbWluIjogIjIxLjEuMjY0IiwKICAgICAgICAiamF2YV9tYWpvciI6IDIxLAogICAgICAgICJqYXZhX21pbiI6IDIxCiAgICAgIH0sCiAgICAgICJkZWZhdWx0X3Byb2ZpbGUiOiB0cnVlCiAgICB9CiAgXSwKICAic3RhdHVzX3VybCI6ICJodHRwczovL3BhY2suZXhhbXBsZS5jb20vYXBpL3YxL3N0YXR1cyIKfQo=",
+      "payload_sha256": "c9a3a070ff1d52ffc4a09ebc83f995db2b58f9f993225b86665a389d761ea507",
+      "signature_base64": "EQHtiJk30viMX5CzY7wGmmlWZz5r5SJ4KGP6wjFJqiOv+SMrgwJrJ+bHxr/rVhTqoqlDJLmP6CHO6m2++lcFDQ=="
+    },
+    {
+      "id": "release_manifest_v1",
+      "kind": "release.json",
+      "allowed_hosts": ["pack.example.com"],
+      "raw_payload_base64": "ewogICJzY2hlbWFfdmVyc2lvbiI6IDEsCiAgInZlcnNpb24iOiAiMS4wLjAiLAogICJjaGFubmVsIjogInN0YWJsZSIsCiAgInB1Ymxpc2hlZCI6ICIyMDI2LTEyLTE0VDEyOjAwOjAwKzA4OjAwIiwKICAia2V5X2lkIjogImdvbGRlbi1rZXktYS0xIiwKICAicGFja19pZCI6ICJjaGlmZm9uLWRlbW8iLAogICJwYWNrIjogewogICAgInVybCI6ICJodHRwczovL3BhY2suZXhhbXBsZS5jb20vcGFjay9wYWNrLnRvbWwiLAogICAgInNoYTI1NiI6ICJhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhIgogIH0sCiAgImZmbXBlZyI6IHt9Cn0K",
+      "payload_sha256": "eedbd422e70f8d7e02a5cc1a1005db3a8ecb0c4f8ec0f5c399697ffdf51d2673",
+      "signature_base64": "y5NJ+Rck7Q4lpBO8uotcu/gG4CplVAeLWNXBXpvN82tsxLaq5DjJ3kxqO2a8mcsCiPaGhxIh5oajq1/6ovN0Dw=="
+    }
+  ]
+}

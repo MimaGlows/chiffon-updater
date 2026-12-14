@@ -110,6 +110,21 @@ public final class StaticPackHttpHandler {
     }
 
     /**
+     * Serves {@code /.well-known/chiffon-launcher.json} or {@code .sig} (falling back to root
+     * {@code chiffon-launcher.json(.sig)}) strictly with {@code no-cache, no-store, must-revalidate}.
+     */
+    public void handleWellKnownLauncher(HttpExchange exchange, boolean signatureFile) throws IOException {
+        String wellKnownRel = signatureFile ? ".well-known/chiffon-launcher.json.sig" : ".well-known/chiffon-launcher.json";
+        Path wk = staticRootDir.resolve(wellKnownRel);
+        if (Files.isRegularFile(wk, LinkOption.NOFOLLOW_LINKS)) {
+            serveRelativePath(exchange, wellKnownRel, true);
+            return;
+        }
+        String rootRel = signatureFile ? "chiffon-launcher.json.sig" : "chiffon-launcher.json";
+        serveRelativePath(exchange, rootRel, true);
+    }
+
+    /**
      * Core read-only static file serving routine with traversal, symlink, Range, ETag, and HEAD support.
      */
     public void serveRelativePath(HttpExchange exchange, String rawRelativePath, boolean forceNoStore) throws IOException {

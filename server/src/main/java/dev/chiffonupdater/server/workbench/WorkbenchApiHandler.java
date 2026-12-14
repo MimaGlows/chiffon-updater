@@ -17,8 +17,13 @@ import dev.chiffonupdater.core.modrinth.ModrinthModels;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.status.MinecraftSlpClient;
+import dev.chiffonupdater.core.status.SlpProbeConfig;
+import dev.chiffonupdater.core.status.SlpStatusResult;
 import dev.chiffonupdater.server.ServerMode;
 import dev.chiffonupdater.server.admin.AdminAuditLogger;
+import dev.chiffonupdater.server.status.ServerStatusProxyService;
+import dev.chiffonupdater.server.status.StatusTargetConfig;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -89,6 +94,7 @@ public final class WorkbenchApiHandler {
     private final WorkbenchRuntimeBridge runtime;
     private final AdminAuditLogger auditLogger;
     private final ModrinthApiClient customModrinthClient;
+    private final ServerStatusProxyService statusProxyService;
 
     public WorkbenchApiHandler(
             WorkspaceStore store,
@@ -97,7 +103,7 @@ public final class WorkbenchApiHandler {
             WorkbenchRuntimeBridge runtime,
             AdminAuditLogger auditLogger
     ) {
-        this(store, publisher, mrpackExporter, runtime, auditLogger, null);
+        this(store, publisher, mrpackExporter, runtime, auditLogger, null, null);
     }
 
     public WorkbenchApiHandler(
@@ -108,12 +114,25 @@ public final class WorkbenchApiHandler {
             AdminAuditLogger auditLogger,
             ModrinthApiClient customModrinthClient
     ) {
+        this(store, publisher, mrpackExporter, runtime, auditLogger, customModrinthClient, null);
+    }
+
+    public WorkbenchApiHandler(
+            WorkspaceStore store,
+            WorkspacePublisher publisher,
+            MrpackBootstrapExporter mrpackExporter,
+            WorkbenchRuntimeBridge runtime,
+            AdminAuditLogger auditLogger,
+            ModrinthApiClient customModrinthClient,
+            ServerStatusProxyService statusProxyService
+    ) {
         this.store = Objects.requireNonNull(store, "store");
         this.publisher = Objects.requireNonNull(publisher, "publisher");
         this.mrpackExporter = Objects.requireNonNull(mrpackExporter, "mrpackExporter");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.auditLogger = Objects.requireNonNull(auditLogger, "auditLogger");
         this.customModrinthClient = customModrinthClient;
+        this.statusProxyService = statusProxyService;
     }
 
     public void handle(HttpExchange exchange, String path, String method, String clientIp) throws IOException {
@@ -369,6 +388,24 @@ public final class WorkbenchApiHandler {
                 }
                 return;
             }
+            if ("/api/workbench/launcher".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetLauncher(exchange);
+                } else if ("PUT".equalsIgnoreCase(method)) {
+                    handlePutLauncher(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET, PUT");
+                }
+                return;
+            }
+            if ("/api/workbench/status/test".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handlePostStatusTest(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
             if ("/api/workbench/publish".equals(path)) {
                 if ("POST".equalsIgnoreCase(method)) {
                     handleStartPublish(exchange, clientIp);
@@ -533,7 +570,7 @@ public final class WorkbenchApiHandler {
                     ws.schemaVersion(), ws.updatedAt(),
                     new WorkspaceModels.WorkspaceSetup(nextPublic, nextOffline, nextMirror, nextRewrite, cur.updaterModAssetRelPath()),
                     ws.pack(), nextMods, ws.configs(), ws.optionalGroups(), nextExtras,
-                    ws.denseDirectories(), ws.ignores(), ws.branding()
+                    ws.denseDirectories(), ws.ignores(), ws.branding(), ws.launcher(), ws.status()
             );
         });
 
@@ -1630,6 +1667,108 @@ public final class WorkbenchApiHandler {
 
     // ==================== 7. Branding, Agreement & Conditional Runtimes ====================
 
+    private void handleGetLauncher(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("launcher", ws.launcher().toJson());
+        resp.put("status", ws.status().toJson());
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handlePutLauncher(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        WorkspaceModels.WorkspaceState current = store.load();
+
+        WorkspaceModels.WorkspaceLauncherConfig nextLauncher = current.launcher();
+        if (root.get("launcher") instanceof JsonValue.JsonObject lObj) {
+            nextLauncher = WorkspaceModels.WorkspaceLauncherConfig.fromJson(lObj);
+        }
+        WorkspaceModels.WorkspaceStatusConfig nextStatus = current.status();
+        if (root.get("status") instanceof JsonValue.JsonObject sObj) {
+            nextStatus = WorkspaceModels.WorkspaceStatusConfig.fromJson(sObj);
+            Set<String> seenIds = new LinkedHashSet<>();
+            for (StatusTargetConfig t : nextStatus.targets()) {
+                if (!seenIds.add(t.id())) {
+                    throw new IllegalArgumentException("Duplicate status target id: '" + t.id() + "'");
+                }
+            }
+        }
+
+        WorkspaceModels.WorkspaceState updated = store.updateLauncherAndStatus(nextLauncher, nextStatus);
+        if (statusProxyService != null) {
+            statusProxyService.invalidateCache();
+        }
+        auditLogger.record(clientIp, "WORKBENCH_LAUNCHER_UPDATE", "SUCCESS",
+                "launcher_enabled=" + updated.launcher().enabled()
+                        + " status_targets=" + updated.status().targets().size());
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("updated"));
+        resp.put("launcher", updated.launcher().toJson());
+        resp.put("status_config", updated.status().toJson());
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handlePostStatusTest(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String targetId = optStr(root, "target_id", null);
+        String host = optStr(root, "host", null);
+        int port = StatusTargetConfig.DEFAULT_PORT;
+        if (root.get("port") instanceof JsonValue.JsonNumber pn && pn.isInteger()) {
+            port = pn.asIntExact();
+        }
+        Optional<Integer> protocolOpt = Optional.empty();
+        if (root.get("protocol_version") instanceof JsonValue.JsonNumber pr && pr.isInteger()) {
+            protocolOpt = Optional.of(pr.asIntExact());
+        }
+
+        if (targetId != null && !targetId.isBlank()) {
+            WorkspaceModels.WorkspaceState ws = store.load();
+            StatusTargetConfig found = null;
+            for (StatusTargetConfig t : ws.status().targets()) {
+                if (t.id().equals(targetId.trim())) {
+                    found = t;
+                    break;
+                }
+            }
+            if (found == null) {
+                throw new ApiErrorException(404, "target_not_found", "Status target not found in workspace: " + targetId);
+            }
+            host = found.host();
+            port = found.port();
+        } else if (host == null || host.isBlank()) {
+            throw new IllegalArgumentException("Either 'target_id' or 'host' is required");
+        }
+        if (port < 1 || port > 65535) {
+            throw new IllegalArgumentException("Port must be in [1, 65535]");
+        }
+
+        long startNanos = System.nanoTime();
+        SlpStatusResult result = statusProxyService != null
+                ? statusProxyService.diagnoseDirect(host.trim(), port, protocolOpt)
+                : new MinecraftSlpClient().probe(
+                        host.trim(),
+                        port,
+                        protocolOpt.map(SlpProbeConfig.defaults()::withProtocolVersion).orElseGet(SlpProbeConfig::defaults)
+                );
+        long elapsedMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+
+        auditLogger.record(clientIp, "WORKBENCH_STATUS_TEST", result.reachable() ? "SUCCESS" : "FAILED",
+                "target=" + (targetId != null ? targetId : (host + ":" + port)) + " error=" + result.errorCode().name());
+
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("reachable", JsonValue.JsonBoolean.of(result.reachable()));
+        resp.put("online_players", JsonValue.JsonNumber.of(result.onlinePlayers()));
+        resp.put("max_players", JsonValue.JsonNumber.of(result.maxPlayers()));
+        resp.put("motd", new JsonValue.JsonString(result.motdPlain()));
+        resp.put("version", new JsonValue.JsonString(result.versionName()));
+        resp.put("protocol_version", JsonValue.JsonNumber.of(result.protocolVersion()));
+        resp.put("latency_ms", JsonValue.JsonNumber.of(result.latencyMs()));
+        resp.put("probe_elapsed_ms", JsonValue.JsonNumber.of(elapsedMs));
+        resp.put("probed_at", new JsonValue.JsonString(result.probedAt().toString()));
+        resp.put("error_code", new JsonValue.JsonString(result.errorCode().name()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
     private void handleGetBranding(HttpExchange exchange) throws IOException {
         WorkspaceModels.WorkspaceState ws = store.load();
         Map<String, JsonValue> resp = new LinkedHashMap<>();
@@ -1758,7 +1897,7 @@ public final class WorkbenchApiHandler {
             return new WorkspaceModels.WorkspaceState(
                     ws.schemaVersion(), ws.updatedAt(), ws.setup(), nextPack,
                     ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
-                    ws.denseDirectories(), ws.ignores(), nextB
+                    ws.denseDirectories(), ws.ignores(), nextB, ws.launcher(), ws.status()
             );
         });
         auditLogger.record(clientIp, "WORKBENCH_BRANDING_UPDATE", "SUCCESS",
@@ -1816,7 +1955,7 @@ public final class WorkbenchApiHandler {
                 return new WorkspaceModels.WorkspaceState(
                         ws.schemaVersion(), ws.updatedAt(), ws.setup(), ws.pack(),
                         ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
-                        ws.denseDirectories(), ws.ignores(), nextB
+                        ws.denseDirectories(), ws.ignores(), nextB, ws.launcher(), ws.status()
                 );
             });
             auditLogger.record(clientIp, "WORKBENCH_BRANDING_UPLOAD", "SUCCESS", "slot=" + finalSlot + " asset=" + assetRel);

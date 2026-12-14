@@ -3,10 +3,14 @@ package dev.chiffonupdater.server.workbench;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonValue;
+import dev.chiffonupdater.core.launcher.GameEndpoint;
+import dev.chiffonupdater.core.launcher.LauncherManifest;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.OptionalCategory;
 import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.packwiz.ModSide;
+import dev.chiffonupdater.server.status.ServerStatusProxyService;
+import dev.chiffonupdater.server.status.StatusTargetConfig;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -1049,6 +1053,276 @@ public final class WorkspaceModels {
         }
     }
 
+    public record WorkspaceLauncherLink(
+            String id,
+            String label,
+            String url
+    ) {
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> m = new LinkedHashMap<>();
+            m.put("id", new JsonValue.JsonString(id));
+            m.put("label", new JsonValue.JsonString(label));
+            m.put("url", new JsonValue.JsonString(url));
+            return new JsonValue.JsonObject(m);
+        }
+
+        public static WorkspaceLauncherLink fromJson(JsonValue val) {
+            if (!(val instanceof JsonValue.JsonObject obj)) {
+                throw new IllegalArgumentException("Launcher link must be an object");
+            }
+            return new WorkspaceLauncherLink(
+                    reqStr(obj, "id").trim(),
+                    reqStr(obj, "label").trim(),
+                    reqStr(obj, "url").trim()
+            );
+        }
+    }
+
+    public record WorkspaceLauncherBanner(
+            String id,
+            String title,
+            String subtitle,
+            String imageUrl,
+            String linkUrl
+    ) {
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> m = new LinkedHashMap<>();
+            m.put("id", new JsonValue.JsonString(id));
+            m.put("title", new JsonValue.JsonString(title));
+            m.put("subtitle", strOrNull(subtitle));
+            m.put("image_url", new JsonValue.JsonString(imageUrl));
+            m.put("link_url", strOrNull(linkUrl));
+            return new JsonValue.JsonObject(m);
+        }
+
+        public static WorkspaceLauncherBanner fromJson(JsonValue val) {
+            if (!(val instanceof JsonValue.JsonObject obj)) {
+                throw new IllegalArgumentException("Launcher banner must be an object");
+            }
+            return new WorkspaceLauncherBanner(
+                    reqStr(obj, "id").trim(),
+                    reqStr(obj, "title").trim(),
+                    optStr(obj, "subtitle", ""),
+                    reqStr(obj, "image_url").trim(),
+                    optStr(obj, "link_url", null)
+            );
+        }
+    }
+
+    public record WorkspaceLauncherProfile(
+            String id,
+            String name,
+            String channel,
+            String releaseUrl,
+            String verifyUrl,
+            GameEndpoint gameEndpoint,
+            String mcVersion,
+            ModLoaderType loaderType,
+            String loaderVersion,
+            Integer javaMajor,
+            boolean defaultProfile
+    ) {
+        public WorkspaceLauncherProfile {
+            id = id != null ? id.trim() : "";
+            name = (name == null || name.isBlank()) ? id : name.trim();
+            channel = (channel == null || channel.isBlank()) ? "stable" : channel.trim();
+            releaseUrl = releaseUrl != null ? releaseUrl.trim() : "";
+            verifyUrl = (verifyUrl == null || verifyUrl.isBlank()) ? null : verifyUrl.trim();
+            mcVersion = (mcVersion == null || mcVersion.isBlank()) ? null : mcVersion.trim();
+            loaderVersion = (loaderVersion == null || loaderVersion.isBlank()) ? null : loaderVersion.trim();
+        }
+
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> m = new LinkedHashMap<>();
+            m.put("id", new JsonValue.JsonString(id));
+            m.put("name", new JsonValue.JsonString(name));
+            m.put("channel", new JsonValue.JsonString(channel));
+            m.put("release_url", new JsonValue.JsonString(releaseUrl));
+            m.put("verify_url", strOrNull(verifyUrl));
+            m.put("game_endpoint", gameEndpoint != null ? gameEndpoint.toJsonObject() : JsonValue.JsonNull.INSTANCE);
+            m.put("minecraft_version", strOrNull(mcVersion));
+            if (loaderType != null && loaderType != ModLoaderType.UNKNOWN) {
+                m.put("loader", new LoaderSpec(loaderType, loaderVersion != null ? loaderVersion : "").toJsonObject());
+            }
+            if (javaMajor != null) {
+                m.put("java_major", JsonValue.JsonNumber.of(javaMajor));
+            }
+            m.put("default_profile", JsonValue.JsonBoolean.of(defaultProfile));
+            return new JsonValue.JsonObject(m);
+        }
+
+        public static WorkspaceLauncherProfile fromJson(JsonValue val) {
+            if (!(val instanceof JsonValue.JsonObject obj)) {
+                throw new IllegalArgumentException("Launcher profile must be an object");
+            }
+            GameEndpoint ep = null;
+            if (obj.get("game_endpoint") instanceof JsonValue.JsonObject epObj) {
+                ep = GameEndpoint.fromJsonObject(epObj, "launcher.profiles[].game_endpoint");
+            }
+            ModLoaderType lType = null;
+            String lVer = null;
+            if (obj.get("loader") instanceof JsonValue.JsonObject lo) {
+                String rawT = optStr(lo, "type", null);
+                if (rawT != null) {
+                    lType = ModLoaderType.parseDeclared(rawT);
+                    lVer = optStr(lo, "version", "");
+                }
+            }
+            Integer jm = null;
+            if (obj.get("java_major") instanceof JsonValue.JsonNumber jn && jn.isInteger()) {
+                jm = jn.asIntExact();
+            }
+            return new WorkspaceLauncherProfile(
+                    reqStr(obj, "id").trim(),
+                    optStr(obj, "name", reqStr(obj, "id")).trim(),
+                    optStr(obj, "channel", "stable"),
+                    reqStr(obj, "release_url").trim(),
+                    optStr(obj, "verify_url", null),
+                    ep,
+                    optStr(obj, "minecraft_version", null),
+                    lType,
+                    lVer,
+                    jm,
+                    optBool(obj, "default_profile", false)
+            );
+        }
+    }
+
+    public record WorkspaceLauncherConfig(
+            boolean enabled,
+            String serverId,
+            String displayName,
+            String tagline,
+            String description,
+            String iconUrl,
+            String bannerUrl,
+            String accentColor,
+            GameEndpoint gameEndpoint,
+            List<WorkspaceLauncherLink> links,
+            List<WorkspaceLauncherBanner> banners,
+            List<WorkspaceLauncherProfile> profiles,
+            boolean exposeStatusUrl
+    ) {
+        public static final WorkspaceLauncherConfig DEFAULT = new WorkspaceLauncherConfig(
+                false, null, null, "", "", null, null, LauncherManifest.DEFAULT_ACCENT_COLOR,
+                null, List.of(), List.of(), List.of(), true
+        );
+
+        public WorkspaceLauncherConfig {
+            serverId = (serverId == null || serverId.isBlank()) ? null : serverId.trim();
+            displayName = (displayName == null || displayName.isBlank()) ? null : displayName.trim();
+            tagline = tagline != null ? tagline.trim() : "";
+            description = description != null ? description.trim() : "";
+            iconUrl = (iconUrl == null || iconUrl.isBlank()) ? null : iconUrl.trim();
+            bannerUrl = (bannerUrl == null || bannerUrl.isBlank()) ? null : bannerUrl.trim();
+            accentColor = (accentColor == null || accentColor.isBlank()) ? LauncherManifest.DEFAULT_ACCENT_COLOR : accentColor.trim();
+            links = List.copyOf(Objects.requireNonNullElse(links, List.of()));
+            banners = List.copyOf(Objects.requireNonNullElse(banners, List.of()));
+            profiles = List.copyOf(Objects.requireNonNullElse(profiles, List.of()));
+        }
+
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> m = new LinkedHashMap<>();
+            m.put("enabled", JsonValue.JsonBoolean.of(enabled));
+            m.put("server_id", strOrNull(serverId));
+            m.put("display_name", strOrNull(displayName));
+            m.put("tagline", new JsonValue.JsonString(tagline));
+            m.put("description", new JsonValue.JsonString(description));
+            m.put("icon_url", strOrNull(iconUrl));
+            m.put("banner_url", strOrNull(bannerUrl));
+            m.put("accent_color", new JsonValue.JsonString(accentColor));
+            m.put("game_endpoint", gameEndpoint != null ? gameEndpoint.toJsonObject() : JsonValue.JsonNull.INSTANCE);
+            m.put("links", new JsonValue.JsonArray(links.stream().map(l -> (JsonValue) l.toJson()).toList()));
+            m.put("banners", new JsonValue.JsonArray(banners.stream().map(b -> (JsonValue) b.toJson()).toList()));
+            m.put("profiles", new JsonValue.JsonArray(profiles.stream().map(p -> (JsonValue) p.toJson()).toList()));
+            m.put("expose_status_url", JsonValue.JsonBoolean.of(exposeStatusUrl));
+            return new JsonValue.JsonObject(m);
+        }
+
+        public static WorkspaceLauncherConfig fromJson(JsonValue val) {
+            if (!(val instanceof JsonValue.JsonObject obj)) {
+                return DEFAULT;
+            }
+            GameEndpoint ep = null;
+            if (obj.get("game_endpoint") instanceof JsonValue.JsonObject epObj) {
+                ep = GameEndpoint.fromJsonObject(epObj, "launcher.game_endpoint");
+            }
+            List<WorkspaceLauncherLink> links = new ArrayList<>();
+            if (obj.get("links") instanceof JsonValue.JsonArray arr) {
+                for (int i = 0; i < arr.size(); i++) {
+                    links.add(WorkspaceLauncherLink.fromJson(arr.get(i)));
+                }
+            }
+            List<WorkspaceLauncherBanner> banners = new ArrayList<>();
+            if (obj.get("banners") instanceof JsonValue.JsonArray arr) {
+                for (int i = 0; i < arr.size(); i++) {
+                    banners.add(WorkspaceLauncherBanner.fromJson(arr.get(i)));
+                }
+            }
+            List<WorkspaceLauncherProfile> profiles = new ArrayList<>();
+            if (obj.get("profiles") instanceof JsonValue.JsonArray arr) {
+                for (int i = 0; i < arr.size(); i++) {
+                    profiles.add(WorkspaceLauncherProfile.fromJson(arr.get(i)));
+                }
+            }
+            return new WorkspaceLauncherConfig(
+                    optBool(obj, "enabled", false),
+                    optStr(obj, "server_id", null),
+                    optStr(obj, "display_name", null),
+                    optStr(obj, "tagline", ""),
+                    optStr(obj, "description", ""),
+                    optStr(obj, "icon_url", null),
+                    optStr(obj, "banner_url", null),
+                    optStr(obj, "accent_color", LauncherManifest.DEFAULT_ACCENT_COLOR),
+                    ep,
+                    links,
+                    banners,
+                    profiles,
+                    optBool(obj, "expose_status_url", true)
+            );
+        }
+    }
+
+    public record WorkspaceStatusConfig(
+            boolean enabled,
+            int cacheTtlSeconds,
+            List<StatusTargetConfig> targets
+    ) {
+        public static final WorkspaceStatusConfig DEFAULT = new WorkspaceStatusConfig(
+                true, ServerStatusProxyService.DEFAULT_CACHE_TTL_SECONDS, List.of()
+        );
+
+        public WorkspaceStatusConfig {
+            cacheTtlSeconds = ServerStatusProxyService.clampTtlSeconds(cacheTtlSeconds);
+            targets = List.copyOf(Objects.requireNonNullElse(targets, List.of()));
+        }
+
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> m = new LinkedHashMap<>();
+            m.put("enabled", JsonValue.JsonBoolean.of(enabled));
+            m.put("cache_ttl_seconds", JsonValue.JsonNumber.of(cacheTtlSeconds));
+            m.put("targets", new JsonValue.JsonArray(targets.stream().map(t -> (JsonValue) t.toAdminJson()).toList()));
+            return new JsonValue.JsonObject(m);
+        }
+
+        public static WorkspaceStatusConfig fromJson(JsonValue val) {
+            if (!(val instanceof JsonValue.JsonObject obj)) {
+                return DEFAULT;
+            }
+            List<StatusTargetConfig> targets = new ArrayList<>();
+            if (obj.get("targets") instanceof JsonValue.JsonArray arr) {
+                for (int i = 0; i < arr.size(); i++) {
+                    targets.add(StatusTargetConfig.fromJson(arr.get(i), "status.targets[" + i + "]"));
+                }
+            }
+            return new WorkspaceStatusConfig(
+                    optBool(obj, "enabled", true),
+                    (int) optLong(obj, "cache_ttl_seconds", ServerStatusProxyService.DEFAULT_CACHE_TTL_SECONDS),
+                    targets
+            );
+        }
+    }
+
     public record WorkspaceState(
             int schemaVersion,
             String updatedAt,
@@ -1060,8 +1334,32 @@ public final class WorkspaceModels {
             List<WorkspaceExtraItem> extraItems,
             List<DenseDirectoryEntry> denseDirectories,
             WorkspaceIgnores ignores,
-            WorkspaceBranding branding
+            WorkspaceBranding branding,
+            WorkspaceLauncherConfig launcher,
+            WorkspaceStatusConfig status
     ) {
+        /**
+         * Backward-compatible 11-argument constructor defaulting {@code launcher} and {@code status}.
+         */
+        public WorkspaceState(
+                int schemaVersion,
+                String updatedAt,
+                WorkspaceSetup setup,
+                PackMetadata pack,
+                List<WorkspaceMod> mods,
+                List<WorkspaceConfigEntry> configs,
+                List<WorkspaceOptionalGroup> optionalGroups,
+                List<WorkspaceExtraItem> extraItems,
+                List<DenseDirectoryEntry> denseDirectories,
+                WorkspaceIgnores ignores,
+                WorkspaceBranding branding
+        ) {
+            this(
+                    schemaVersion, updatedAt, setup, pack, mods, configs, optionalGroups, extraItems,
+                    denseDirectories, ignores, branding, WorkspaceLauncherConfig.DEFAULT, WorkspaceStatusConfig.DEFAULT
+            );
+        }
+
         public static WorkspaceState empty(String timestamp) {
             return new WorkspaceState(
                     CURRENT_SCHEMA_VERSION,
@@ -1074,7 +1372,9 @@ public final class WorkspaceModels {
                     List.of(),
                     List.of(),
                     WorkspaceIgnores.EMPTY,
-                    WorkspaceBranding.DEFAULT
+                    WorkspaceBranding.DEFAULT,
+                    WorkspaceLauncherConfig.DEFAULT,
+                    WorkspaceStatusConfig.DEFAULT
             );
         }
 
@@ -1088,6 +1388,20 @@ public final class WorkspaceModels {
             denseDirectories = List.copyOf(Objects.requireNonNullElse(denseDirectories, List.of()));
             ignores = ignores != null ? ignores : WorkspaceIgnores.EMPTY;
             branding = branding != null ? branding : WorkspaceBranding.DEFAULT;
+            launcher = launcher != null ? launcher : WorkspaceLauncherConfig.DEFAULT;
+            status = status != null ? status : WorkspaceStatusConfig.DEFAULT;
+        }
+
+        public WorkspaceState withLauncherAndStatus(
+                WorkspaceLauncherConfig nextLauncher,
+                WorkspaceStatusConfig nextStatus
+        ) {
+            return new WorkspaceState(
+                    schemaVersion, updatedAt, setup, pack, mods, configs, optionalGroups, extraItems,
+                    denseDirectories, ignores, branding,
+                    nextLauncher != null ? nextLauncher : launcher,
+                    nextStatus != null ? nextStatus : status
+            );
         }
 
         public boolean hasAnyOptionalContent() {
@@ -1120,6 +1434,8 @@ public final class WorkspaceModels {
             root.put("dense_directories", new JsonValue.JsonArray(denseDirectories.stream().map(d -> (JsonValue) d.toJson()).toList()));
             root.put("ignores", ignores.toJson());
             root.put("branding", branding.toJson());
+            root.put("launcher", launcher.toJson());
+            root.put("status", status.toJson());
             return new JsonValue.JsonObject(root);
         }
 
@@ -1179,7 +1495,9 @@ public final class WorkspaceModels {
                     extras,
                     dense,
                     WorkspaceIgnores.fromJson(root.get("ignores")),
-                    WorkspaceBranding.fromJson(root.get("branding"))
+                    WorkspaceBranding.fromJson(root.get("branding")),
+                    WorkspaceLauncherConfig.fromJson(root.get("launcher")),
+                    WorkspaceStatusConfig.fromJson(root.get("status"))
             );
         }
     }

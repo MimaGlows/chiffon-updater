@@ -156,7 +156,9 @@ public final class WorkspaceStore {
                     updated.extraItems(),
                     updated.denseDirectories(),
                     updated.ignores(),
-                    updated.branding()
+                    updated.branding(),
+                    updated.launcher(),
+                    updated.status()
             );
             saveLocked(stamped);
             return stamped;
@@ -433,7 +435,9 @@ public final class WorkspaceStore {
                     current.extraItems(),
                     nextDense,
                     current.ignores(),
-                    current.branding()
+                    current.branding(),
+                    current.launcher(),
+                    current.status()
             );
             saveLocked(stamped);
             return stamped;
@@ -488,7 +492,9 @@ public final class WorkspaceStore {
                     current.extraItems(),
                     current.denseDirectories(),
                     nextIgnores,
-                    current.branding()
+                    current.branding(),
+                    current.launcher(),
+                    current.status()
             );
             saveLocked(stamped);
             return stamped;
@@ -530,7 +536,9 @@ public final class WorkspaceStore {
                     current.extraItems(),
                     current.denseDirectories(),
                     nextIgnores,
-                    current.branding()
+                    current.branding(),
+                    current.launcher(),
+                    current.status()
             );
             saveLocked(stamped);
             return stamped;
@@ -560,7 +568,9 @@ public final class WorkspaceStore {
                     current.extraItems(),
                     current.denseDirectories(),
                     new WorkspaceModels.WorkspaceIgnores(current.ignores().unignoredPaths(), custom),
-                    current.branding()
+                    current.branding(),
+                    current.launcher(),
+                    current.status()
             );
             saveLocked(stamped);
             return stamped;
@@ -588,7 +598,9 @@ public final class WorkspaceStore {
                     current.extraItems(),
                     current.denseDirectories(),
                     new WorkspaceModels.WorkspaceIgnores(current.ignores().unignoredPaths(), custom),
-                    current.branding()
+                    current.branding(),
+                    current.launcher(),
+                    current.status()
             );
             saveLocked(stamped);
             return stamped;
@@ -1269,11 +1281,20 @@ public final class WorkspaceStore {
                     current.extraItems(),
                     current.denseDirectories(),
                     current.ignores(),
-                    current.branding()
+                    current.branding(),
+                    current.launcher(),
+                    current.status()
             );
             saveLocked(stamped);
             return assetRel;
         }
+    }
+
+    public WorkspaceModels.WorkspaceState updateLauncherAndStatus(
+            WorkspaceModels.WorkspaceLauncherConfig nextLauncher,
+            WorkspaceModels.WorkspaceStatusConfig nextStatus
+    ) throws IOException {
+        return update(cur -> cur.withLauncherAndStatus(nextLauncher, nextStatus));
     }
 
     // ==================== Internal Helpers ====================
@@ -1313,7 +1334,9 @@ public final class WorkspaceStore {
                 extras,
                 current.denseDirectories(),
                 current.ignores(),
-                current.branding()
+                current.branding(),
+                current.launcher(),
+                current.status()
         );
         saveLocked(stamped);
         return stamped;

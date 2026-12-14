@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chiffonupdater.dev/schemas/chiffon-launcher-v1.schema.json",
+  "title": "Chiffon L0 Server Descriptor (chiffon-launcher.json v1)",
+  "description": "Key A Ed25519 raw-byte signed L0 static server branding, showcase banners, multi-profile discovery, and optional L2 status pointer.",
+  "type": "object",
+  "required": ["schema_version", "key_id", "server_id", "display_name", "profiles"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "server_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "display_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tagline": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "description": {
+      "type": "string",
+      "maxLength": 4096
+    },
+    "icon_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "banner_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "accent_color": {
+      "type": "string",
+      "pattern": "^#[0-9A-Fa-f]{6}$"
+    },
+    "links": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "url"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "label": { "type": "string", "minLength": 1, "maxLength": 64 },
+          "url": { "type": "string", "format": "uri", "pattern": "^https://" }
+        }
+      }
+    },
+    "banners": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "image_url"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "title": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "subtitle": { "type": "string", "maxLength": 256 },
+          "image_url": { "type": "string", "format": "uri" },
+          "link_url": { "type": "string", "format": "uri", "pattern": "^https://" }
+        }
+      }
+    },
+    "profiles": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "release_url"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+          "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "channel": { "type": "string", "pattern": "^[a-z0-9._-]{1,32}$" },
+          "release_url": { "type": "string", "format": "uri" },
+          "verify_url": { "type": "string", "format": "uri" },
+          "game_endpoint": {
+            "type": "object",
+            "required": ["host"],
+            "properties": {
+              "host": { "type": "string", "minLength": 1, "maxLength": 253 },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
+            }
+          },
+          "environment": {
+            "type": "object",
+            "properties": {
+              "minecraft": { "type": "string" },
+              "minecraft_version": { "type": "string" },
+              "loader": {
+                "type": "object",
+                "required": ["type", "version"],
+                "properties": {
+                  "type": { "enum": ["neoforge", "forge", "fabric", "vanilla"] },
+                  "version": { "type": "string" }
+                }
+              },
+              "java_major": { "type": "integer", "minimum": 1, "maximum": 999 }
+            }
+          },
+          "default_profile": { "type": "boolean" }
+        }
+      }
+    },
+    "status_url": {
+      "type": "string",
+      "format": "uri"
+    }
+  }
+}

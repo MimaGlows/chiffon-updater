@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chiffonupdater.dev/schemas/server-status-v1.schema.json",
+  "title": "Chiffon L2 Real-Time Server Status Proxy Response (/api/v1/status v1)",
+  "description": "Unsigned, strictly advisory real-time status aggregation response. MUST NEVER include internal backend host/port topology or update/version directives.",
+  "type": "object",
+  "required": ["schema_version", "advisory_only", "status", "online_players", "max_players", "updated_at", "targets"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "advisory_only": {
+      "const": true
+    },
+    "status": {
+      "enum": ["ONLINE", "DEGRADED", "OFFLINE", "MAINTENANCE", "UNCONFIGURED"]
+    },
+    "online_players": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_players": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "aggregation_mode": {
+      "enum": ["primary_only", "sum_all"]
+    },
+    "motd": {
+      "type": "string"
+    },
+    "version": {
+      "type": "string"
+    },
+    "latency_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "cache_ttl_seconds": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 120
+    },
+    "maintenance": {
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "message": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "eta": { "type": "string" }
+      }
+    },
+    "updated_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "targets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "primary", "status", "reachable", "online", "max", "latency_ms", "probed_at"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "primary": { "type": "boolean" },
+          "status": { "enum": ["ONLINE", "OFFLINE"] },
+          "reachable": { "type": "boolean" },
+          "online": { "type": "integer", "minimum": 0 },
+          "max": { "type": "integer", "minimum": 0 },
+          "latency_ms": { "type": "integer", "minimum": -1 },
+          "motd": { "type": "string" },
+          "version": { "type": "string" },
+          "probed_at": { "type": "string", "format": "date-time" },
+          "error_code": { "type": "string" }
+        }
+      }
+    }
+  }
+}

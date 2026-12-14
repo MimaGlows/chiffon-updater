@@ -13,7 +13,9 @@ public final class SignatureChainException extends RuntimeException {
         RELEASE_SIGNATURE,
         RELEASE_MANIFEST,
         PACK_TOML,
-        INDEX_TOML
+        INDEX_TOML,
+        LAUNCHER_SIGNATURE,
+        LAUNCHER_MANIFEST
     }
 
     public enum ErrorCode {
@@ -27,7 +29,9 @@ public final class SignatureChainException extends RuntimeException {
         INVALID_PACK_TOML,
         UNSUPPORTED_INDEX_HASH_FORMAT,
         INVALID_INDEX_PATH,
-        INDEX_HASH_MISMATCH
+        INDEX_HASH_MISMATCH,
+        INVALID_LAUNCHER_JSON,
+        INVALID_LAUNCHER_MANIFEST
     }
 
     private final ChainStage stage;

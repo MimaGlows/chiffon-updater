@@ -18,6 +18,7 @@ import dev.chiffonupdater.core.crypto.Ed25519Signer;
 import dev.chiffonupdater.core.crypto.Ed25519Verifier;
 import dev.chiffonupdater.core.download.AtomicFileOps;
 import dev.chiffonupdater.core.json.JsonWriter;
+import dev.chiffonupdater.core.launcher.GameEndpoint;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
@@ -52,6 +53,10 @@ public final class ExportBootstrapCommand {
             "--mirror",
             "--verify-url",
             "--verify-public-key",
+            "--launcher-descriptor-url",
+            "--game-host",
+            "--game-port",
+            "--feature",
             "--host",
             "--path",
             "--out-dir",
@@ -156,6 +161,33 @@ public final class ExportBootstrapCommand {
 
         VerifyConfig verifyCfg = resolveVerifyConfig(args, loadedConfig, allowLoopbackHttp);
 
+        Optional<BootstrapManifest.LauncherPointer> launcherPointer = Optional.empty();
+        if (args.getOptional("--launcher-descriptor-url").isPresent()) {
+            URI descUrl = parseUrl(args.getOptional("--launcher-descriptor-url").get(), "--launcher-descriptor-url", allowLoopbackHttp);
+            if (descUrl.getHost() != null) {
+                allowedHosts.add(HostPolicy.normalizeAndValidateHost(descUrl.getHost()));
+            }
+            Optional<GameEndpoint> endpoint = Optional.empty();
+            if (args.getOptional("--game-host").isPresent()) {
+                int gamePort = GameEndpoint.DEFAULT_MINECRAFT_PORT;
+                if (args.getOptional("--game-port").isPresent()) {
+                    try {
+                        gamePort = Integer.parseInt(args.getOptional("--game-port").get().trim());
+                    } catch (NumberFormatException e) {
+                        throw CliException.usage("Invalid integer for --game-port");
+                    }
+                }
+                try {
+                    endpoint = Optional.of(new GameEndpoint(args.getOptional("--game-host").get(), gamePort));
+                } catch (IllegalArgumentException e) {
+                    throw CliException.usage("Invalid game endpoint: " + e.getMessage());
+                }
+            }
+            launcherPointer = Optional.of(new BootstrapManifest.LauncherPointer(
+                    descUrl, endpoint, args.getAll("--feature")
+            ));
+        }
+
         BootstrapManifest draft = new BootstrapManifest(
                 BootstrapManifest.CURRENT_SCHEMA_VERSION,
                 packName.trim(),
@@ -163,7 +195,11 @@ public final class ExportBootstrapCommand {
                 releaseUrl,
                 mirrors,
                 List.copyOf(allowedHosts),
-                verifyCfg
+                verifyCfg,
+                Optional.empty(),
+                false,
+                false,
+                launcherPointer
         );
 
         byte[] rawJsonBytes = JsonWriter.writePrettyBytes(draft.toJsonObject());

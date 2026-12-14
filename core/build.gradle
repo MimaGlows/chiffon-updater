@@ -1,9 +1,51 @@
 plugins {
     id 'java-library'
+    id 'maven-publish'
+}
+
+java {
+    withSourcesJar()
 }
 
 dependencies {
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+publishing {
+    publications {
+        chiffonCore(MavenPublication) {
+            from components.java
+            groupId = project.group.toString()
+            artifactId = 'chiffon-core'
+            version = project.version.toString()
+
+            pom {
+                name = 'Chiffon Updater Core'
+                description = 'Pure Java 21 zero-dependency cryptographic verification, Packwiz resolution, sharded bundle, SLP status, and server identity core library.'
+                url = 'https://github.com/chiffon-updater/chiffon-updater'
+                licenses {
+                    license {
+                        name = 'GNU Affero General Public License v3.0 only'
+                        url = 'https://www.gnu.org/licenses/agpl-3.0.txt'
+                    }
+                }
+            }
+        }
+    }
+
+    repositories {
+        def remoteUrl = System.getenv('CHIFFON_MAVEN_URL')
+        if (remoteUrl != null && !remoteUrl.trim().isEmpty()) {
+            maven {
+                name = 'ChiffonRemote'
+                url = uri(remoteUrl.trim())
+                credentials {
+                    username = System.getenv('CHIFFON_MAVEN_USER') ?: ''
+                    password = System.getenv('CHIFFON_MAVEN_PASSWORD') ?: ''
+                }
+            }
+        }
+    }
 }

@@ -628,7 +628,9 @@ public final class LocalInstanceScanner {
                 nextExtras,
                 new ArrayList<>(denseByName.values()),
                 ws.ignores(),
-                ws.branding()
+                ws.branding(),
+                ws.launcher(),
+                ws.status()
         ));
     }
 

@@ -6,6 +6,7 @@ import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.launcher.GameEndpoint;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
@@ -37,6 +38,7 @@ import java.util.regex.Pattern;
 public final class BootstrapManifestParser {
     private static final int MAX_PACK_NAME_LENGTH = 128;
     private static final Pattern KEY_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
+    private static final Pattern FEATURE_PATTERN = Pattern.compile("^[a-z0-9_-]{1,48}$");
 
     private BootstrapManifestParser() {
     }
@@ -121,6 +123,9 @@ public final class BootstrapManifestParser {
         // Red Line 1: mirrors ALWAYS remain strictly HTTPS even under chiffon-http://
         List<MirrorSpec> mirrors = parseMirrors(root, hostPolicy, allowLoopbackHttpForTesting);
         VerifyConfig verify = parseVerifyConfig(root, keyA, allowLoopbackHttpForTesting, signedHttpOrigin);
+        Optional<BootstrapManifest.LauncherPointer> launcher = parseLauncherPointer(
+                root.get("launcher"), hostPolicy, allowLoopbackHttpForTesting, signedHttpOrigin
+        );
 
         boolean effectiveAllowSignedHttp = signedHttpOrigin != null || declaredAllowSignedHttp;
 
@@ -134,8 +139,69 @@ public final class BootstrapManifestParser {
                 verify,
                 packId,
                 effectiveAllowSignedHttp,
-                allowOfflineFallback
+                allowOfflineFallback,
+                launcher
         );
+    }
+
+    private static Optional<BootstrapManifest.LauncherPointer> parseLauncherPointer(
+            JsonValue val,
+            HostPolicy hostPolicy,
+            boolean allowLoopbackHttpForTesting,
+            SignedHttpOrigin signedHttpOrigin
+    ) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            throw new BootstrapException(BootstrapErrorCode.INVALID_MANIFEST, "'launcher' must be a JSON object");
+        }
+        String descriptorRaw = requireNonBlankString(obj, "descriptor_url", "launcher.descriptor_url").trim();
+        URI descriptorUrl = validateHostAllowedUrl(
+                "launcher.descriptor_url",
+                descriptorRaw,
+                hostPolicy,
+                allowLoopbackHttpForTesting,
+                signedHttpOrigin
+        );
+
+        Optional<GameEndpoint> gameEndpoint = Optional.empty();
+        JsonValue epVal = obj.get("game_endpoint");
+        if (epVal != null && !(epVal instanceof JsonValue.JsonNull)) {
+            if (!(epVal instanceof JsonValue.JsonObject epObj)) {
+                throw new BootstrapException(BootstrapErrorCode.INVALID_MANIFEST, "'launcher.game_endpoint' must be an object");
+            }
+            try {
+                gameEndpoint = Optional.of(GameEndpoint.fromJsonObject(epObj, "launcher.game_endpoint"));
+            } catch (IllegalArgumentException e) {
+                throw new BootstrapException(BootstrapErrorCode.INVALID_MANIFEST, e.getMessage(), e);
+            }
+        }
+
+        List<String> features = new ArrayList<>();
+        JsonValue featVal = obj.get("features");
+        if (featVal != null && !(featVal instanceof JsonValue.JsonNull)) {
+            if (!(featVal instanceof JsonValue.JsonArray arr)) {
+                throw new BootstrapException(BootstrapErrorCode.INVALID_MANIFEST, "'launcher.features' must be an array of strings");
+            }
+            Set<String> seen = new LinkedHashSet<>();
+            for (int i = 0; i < arr.size(); i++) {
+                if (!(arr.get(i) instanceof JsonValue.JsonString fs) || fs.value().isBlank()) {
+                    throw new BootstrapException(BootstrapErrorCode.INVALID_MANIFEST,
+                            "'launcher.features[" + i + "]' must be a non-blank string");
+                }
+                String norm = fs.value().trim().toLowerCase(Locale.ROOT);
+                if (!FEATURE_PATTERN.matcher(norm).matches()) {
+                    throw new BootstrapException(BootstrapErrorCode.INVALID_MANIFEST,
+                            "'launcher.features[" + i + "]' must match [a-z0-9_-]{1,48}, got '" + norm + "'");
+                }
+                if (seen.add(norm)) {
+                    features.add(norm);
+                }
+            }
+        }
+
+        return Optional.of(new BootstrapManifest.LauncherPointer(descriptorUrl, gameEndpoint, features));
     }
 
     private static String parsePackName(JsonValue.JsonObject root) {

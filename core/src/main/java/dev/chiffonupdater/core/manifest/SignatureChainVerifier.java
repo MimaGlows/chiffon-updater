@@ -9,9 +9,14 @@ import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.launcher.LauncherManifest;
+import dev.chiffonupdater.core.launcher.LauncherManifestParser;
+import dev.chiffonupdater.core.launcher.VerifiedLauncherManifest;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
+import java.security.PublicKey;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 
@@ -214,6 +219,95 @@ public final class SignatureChainVerifier {
         }
 
         return new VerifiedIndexToml(verifiedPackToml.indexInfo().file(), rawIndexTomlBytes, actualSha256);
+    }
+
+    /**
+     * Verifies L0 {@code chiffon-launcher.json} exact untouched raw bytes against {@code signatureBase64}
+     * using {@code keyRing} (matched via read-only {@code key_id}), then validates URLs and schema.
+     */
+    public VerifiedLauncherManifest verifyLauncherManifest(
+            byte[] rawLauncherBytes,
+            String signatureBase64,
+            TrustedKeyRing keyRing,
+            UrlValidator urlValidator
+    ) {
+        return verifyLauncherManifest(rawLauncherBytes, signatureBase64, keyRing, urlValidator, false);
+    }
+
+    /**
+     * Verifies L0 {@code chiffon-launcher.json} raw bytes against a pinned Key A {@link PublicKey}.
+     */
+    public VerifiedLauncherManifest verifyLauncherManifest(
+            byte[] rawLauncherBytes,
+            String signatureBase64,
+            PublicKey pinnedKeyA,
+            UrlValidator urlValidator
+    ) {
+        Objects.requireNonNull(rawLauncherBytes, "rawLauncherBytes");
+        Objects.requireNonNull(pinnedKeyA, "pinnedKeyA");
+        Objects.requireNonNull(urlValidator, "urlValidator");
+
+        JsonValue.JsonObject parsedRoot = parseLauncherJsonObject(rawLauncherBytes);
+        String keyId = extractKeyId(parsedRoot);
+        if (keyId == null || keyId.isBlank()) {
+            throw new SignatureChainException(
+                    SignatureChainException.ChainStage.LAUNCHER_SIGNATURE,
+                    SignatureChainException.ErrorCode.SIGNATURE_VERIFICATION_FAILED,
+                    "chiffon-launcher.json is missing required string field 'key_id'"
+            );
+        }
+        TrustedKeyRing singleKeyRing = new TrustedKeyRing(List.of(TrustedKey.of(keyId, pinnedKeyA)));
+        return verifyLauncherManifest(rawLauncherBytes, signatureBase64, singleKeyRing, urlValidator, false);
+    }
+
+    public VerifiedLauncherManifest verifyLauncherManifest(
+            byte[] rawLauncherBytes,
+            String signatureBase64,
+            TrustedKeyRing keyRing,
+            UrlValidator urlValidator,
+            boolean enforceSsrfOnExternalLinks
+    ) {
+        Objects.requireNonNull(rawLauncherBytes, "rawLauncherBytes");
+        Objects.requireNonNull(keyRing, "keyRing");
+        Objects.requireNonNull(urlValidator, "urlValidator");
+
+        JsonValue.JsonObject parsedRoot = parseLauncherJsonObject(rawLauncherBytes);
+        String keyId = extractKeyId(parsedRoot);
+
+        // Mandatory raw-byte Ed25519 signature check BEFORE trusting any parsed field
+        SignatureVerificationResult audit = keyRing.verifyWithKeyId(keyId, rawLauncherBytes, signatureBase64);
+        if (!audit.valid()) {
+            throw new SignatureChainException(
+                    SignatureChainException.ChainStage.LAUNCHER_SIGNATURE,
+                    SignatureChainException.ErrorCode.SIGNATURE_VERIFICATION_FAILED,
+                    audit.detail(),
+                    audit
+            );
+        }
+
+        TrustedKey signingKey = keyRing.findByKeyId(keyId)
+                .orElseThrow(() -> new IllegalStateException("Verified key_id disappeared from keyring"));
+
+        LauncherManifest manifest = LauncherManifestParser.parse(parsedRoot, urlValidator, enforceSsrfOnExternalLinks);
+        return new VerifiedLauncherManifest(manifest, rawLauncherBytes, audit.payloadSha256(), signingKey, audit);
+    }
+
+    private static JsonValue.JsonObject parseLauncherJsonObject(byte[] rawLauncherBytes) {
+        try {
+            return StrictJsonParser.parseObject(rawLauncherBytes);
+        } catch (JsonParseException e) {
+            throw new SignatureChainException(
+                    SignatureChainException.ChainStage.LAUNCHER_SIGNATURE,
+                    SignatureChainException.ErrorCode.INVALID_LAUNCHER_JSON,
+                    "chiffon-launcher.json is not valid JSON: " + e.getMessage(),
+                    e
+            );
+        }
+    }
+
+    private static String extractKeyId(JsonValue.JsonObject root) {
+        JsonValue keyIdVal = root.get("key_id");
+        return (keyIdVal instanceof JsonValue.JsonString s) ? s.value() : null;
     }
 
     /**

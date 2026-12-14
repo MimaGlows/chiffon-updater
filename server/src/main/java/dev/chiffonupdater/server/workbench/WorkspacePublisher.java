@@ -14,15 +14,21 @@ import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.download.AtomicFileOps;
 import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.launcher.GameEndpoint;
+import dev.chiffonupdater.core.launcher.LauncherManifest;
+import dev.chiffonupdater.core.launcher.LauncherManifestParser;
+import dev.chiffonupdater.core.launcher.LauncherManifestWriter;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.PackTomlIndexInfo;
 import dev.chiffonupdater.core.manifest.PackTomlParser;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.manifest.ReleaseManifestParser;
 import dev.chiffonupdater.core.manifest.ReleaseManifestWriter;
+import dev.chiffonupdater.core.manifest.SignatureChainVerifier;
 import dev.chiffonupdater.core.modrinth.ModrinthClientConfig;
 import dev.chiffonupdater.core.packwiz.IndexFileEntry;
 import dev.chiffonupdater.core.packwiz.IndexToml;
@@ -927,9 +933,40 @@ public final class WorkspacePublisher implements AutoCloseable {
             String releaseSigBase64 = null;
             byte[] bootstrapJsonBytes = null;
             String bootstrapSigBase64 = null;
+            byte[] launcherJsonBytes = null;
+            String launcherSigBase64 = null;
             String bootstrapUri = null;
             List<String> allowedHosts = collectAllowedHosts(publicBaseUrl, mrConfig, ffmpegJson, mcefJson);
             boolean allowSignedHttp = "http".equalsIgnoreCase(publicBaseUrl.getScheme());
+
+            URI releaseUrl = PackUrlEncoder.resolveRelative(packBaseUrl, "release.json");
+            URI verifyUrl = URI.create(stripTrailingSlash(publicBaseUrl.toASCIIString()) + "/pack/handshake");
+            Optional<BootstrapManifest.LauncherPointer> launcherPointer = Optional.empty();
+
+            if (ws.launcher().enabled()) {
+                LauncherManifest launcherManifest = buildLauncherManifest(
+                        ws, keyAInfo.keyId(), publicBaseUrl, packBaseUrl, releaseUrl, verifyUrl, envSpec
+                );
+                launcherJsonBytes = LauncherManifestWriter.toPrettyUtf8Bytes(launcherManifest);
+                AtomicFileOps.writeAtomically(jobStagingDir.resolve("chiffon-launcher.json"), launcherJsonBytes);
+
+                URI descriptorUrl = PackUrlEncoder.resolveRelative(packBaseUrl, "chiffon-launcher.json");
+                List<String> features = new ArrayList<>();
+                if (!clientBundles.isEmpty()) {
+                    features.add("bundles");
+                }
+                if (launcherManifest.profiles().size() > 1) {
+                    features.add("multi_profile");
+                }
+                if (launcherManifest.statusUrl().isPresent()) {
+                    features.add("status_proxy");
+                }
+                launcherPointer = Optional.of(new BootstrapManifest.LauncherPointer(
+                        descriptorUrl,
+                        Optional.ofNullable(ws.launcher().gameEndpoint()),
+                        features
+                ));
+            }
 
             if (runtime.mode() == ServerMode.STANDALONE) {
                 updateStep(jobId, stepMap, currentStep, "RUNNING", "Signing release.json and /.well-known/chiffon.json with unlocked Key A...", startedAt, targetVersion);
@@ -939,8 +976,14 @@ public final class WorkspacePublisher implements AutoCloseable {
                         (releaseSigBase64 + "\n").getBytes(StandardCharsets.UTF_8)
                 );
 
-                URI releaseUrl = PackUrlEncoder.resolveRelative(packBaseUrl, "release.json");
-                URI verifyUrl = URI.create(stripTrailingSlash(publicBaseUrl.toASCIIString()) + "/pack/handshake");
+                if (launcherJsonBytes != null) {
+                    launcherSigBase64 = runtime.signWithStandaloneKeyABase64(launcherJsonBytes);
+                    AtomicFileOps.writeAtomically(
+                            jobStagingDir.resolve("chiffon-launcher.json.sig"),
+                            (launcherSigBase64 + "\n").getBytes(StandardCharsets.UTF_8)
+                    );
+                }
+
                 VerifyConfig verifyCfg = VerifyConfig.of(verifyUrl, runtime.keyBPublicKey(), false);
 
                 BootstrapManifest bootstrapDraft = new BootstrapManifest(
@@ -953,7 +996,8 @@ public final class WorkspacePublisher implements AutoCloseable {
                         verifyCfg,
                         Optional.ofNullable(ws.pack().packId()),
                         allowSignedHttp,
-                        ws.setup().allowOfflineFallback()
+                        ws.setup().allowOfflineFallback(),
+                        launcherPointer
                 );
                 bootstrapJsonBytes = JsonWriter.writePrettyBytes(bootstrapDraft.toJsonObject());
                 bootstrapSigBase64 = runtime.signWithStandaloneKeyABase64(bootstrapJsonBytes);
@@ -965,7 +1009,11 @@ public final class WorkspacePublisher implements AutoCloseable {
                         (bootstrapSigBase64 + "\n").getBytes(StandardCharsets.UTF_8));
 
                 bootstrapUri = buildBootstrapUri(publicBaseUrl, keyAInfo.publicKey());
-                updateStep(jobId, stepMap, currentStep, "DONE", "Signed release.json & /.well-known/chiffon.json in memory", startedAt, targetVersion);
+                updateStep(jobId, stepMap, currentStep, "DONE",
+                        launcherJsonBytes != null
+                                ? "Signed release.json, chiffon-launcher.json & /.well-known/chiffon.json in memory"
+                                : "Signed release.json & /.well-known/chiffon.json in memory",
+                        startedAt, targetVersion);
             } else {
                 // Production mode: STRICTLY NEVER touch Key A!
                 updateStep(jobId, stepMap, currentStep, "RUNNING", "Preparing unsigned production staging bundle (offline Key A signing required)...", startedAt, targetVersion);
@@ -977,9 +1025,15 @@ public final class WorkspacePublisher implements AutoCloseable {
                 checksums.put("client_index_sha256", new JsonValue.JsonString(clientIndexSha256));
                 checksums.put("server_index_file", new JsonValue.JsonString(serverIndexFile));
                 checksums.put("server_index_sha256", new JsonValue.JsonString(serverIndexSha256));
+                if (launcherJsonBytes != null) {
+                    checksums.put("launcher_json_sha256", new JsonValue.JsonString(HashUtil.sha256Hex(launcherJsonBytes)));
+                }
                 checksums.put("next_step", new JsonValue.JsonString(
-                        "Sign release.json offline with 'chiffon-updater-tools sign --private-key <keyA.priv> --release <bundle>/release.json' "
-                                + "and push via 'chiffon-updater-tools push' after syncing static files."
+                        "Sign release.json offline with 'chiffon-updater-tools sign --private-key <keyA.priv> --release <bundle>/release.json'"
+                                + (launcherJsonBytes != null
+                                ? " (and sign chiffon-launcher.json with '--launcher <bundle>/chiffon-launcher.json')"
+                                : "")
+                                + " and push via 'chiffon-updater-tools push' after syncing static files."
                 ));
                 AtomicFileOps.writeAtomically(
                         jobStagingDir.resolve("RELEASE-CHECKSUMS.json"),
@@ -998,6 +1052,8 @@ public final class WorkspacePublisher implements AutoCloseable {
                     releaseSigBase64,
                     bootstrapJsonBytes,
                     bootstrapSigBase64,
+                    launcherJsonBytes,
+                    launcherSigBase64,
                     publicBaseUrl,
                     allowedHosts,
                     keyAInfo.publicKey(),
@@ -1079,6 +1135,8 @@ public final class WorkspacePublisher implements AutoCloseable {
             String releaseSigBase64,
             byte[] bootstrapJsonBytes,
             String bootstrapSigBase64,
+            byte[] launcherJsonBytes,
+            String launcherSigBase64,
             URI publicBaseUrl,
             List<String> allowedHosts,
             PublicKey keyAPublicKey,
@@ -1149,7 +1207,106 @@ public final class WorkspacePublisher implements AutoCloseable {
                 throw new PublishFailureException("signature_self_check_failed", "chiffon.json Key A signature self-check failed");
             }
             BootstrapManifestParser.parseAndValidate(bootstrapJsonBytes, keyAPublicKey, false, signedHttpOrigin);
+            if (launcherJsonBytes != null) {
+                if (launcherSigBase64 == null) {
+                    throw new PublishFailureException("signature_self_check_failed", "chiffon-launcher.json missing Key A signature");
+                }
+                new SignatureChainVerifier(pathPolicy).verifyLauncherManifest(
+                        launcherJsonBytes, launcherSigBase64, keyAPublicKey, releaseUrlValidator
+                );
+            }
+        } else if (launcherJsonBytes != null) {
+            LauncherManifestParser.parse(StrictJsonParser.parseObject(launcherJsonBytes), releaseUrlValidator);
         }
+    }
+
+    private static LauncherManifest buildLauncherManifest(
+            WorkspaceModels.WorkspaceState ws,
+            String keyId,
+            URI publicBaseUrl,
+            URI packBaseUrl,
+            URI releaseUrl,
+            URI verifyUrl,
+            EnvironmentSpec defaultEnvSpec
+    ) {
+        WorkspaceModels.WorkspaceLauncherConfig lc = ws.launcher();
+        String serverId = lc.serverId() != null ? lc.serverId()
+                : (ws.pack().packId() != null ? ws.pack().packId() : "chiffon-server");
+        String displayName = lc.displayName() != null ? lc.displayName() : ws.pack().name();
+
+        Optional<URI> iconUrl = lc.iconUrl() != null ? Optional.of(URI.create(lc.iconUrl())) : Optional.empty();
+        Optional<URI> bannerUrl = lc.bannerUrl() != null ? Optional.of(URI.create(lc.bannerUrl())) : Optional.empty();
+
+        List<LauncherManifest.ExternalLink> links = new ArrayList<>();
+        for (WorkspaceModels.WorkspaceLauncherLink l : lc.links()) {
+            links.add(new LauncherManifest.ExternalLink(l.id(), l.label(), URI.create(l.url())));
+        }
+        List<LauncherManifest.BannerCard> banners = new ArrayList<>();
+        for (WorkspaceModels.WorkspaceLauncherBanner b : lc.banners()) {
+            banners.add(new LauncherManifest.BannerCard(
+                    b.id(), b.title(), b.subtitle(), URI.create(b.imageUrl()),
+                    b.linkUrl() != null ? Optional.of(URI.create(b.linkUrl())) : Optional.empty()
+            ));
+        }
+
+        List<LauncherManifest.ProfileEntry> profiles = new ArrayList<>();
+        if (lc.profiles().isEmpty()) {
+            profiles.add(new LauncherManifest.ProfileEntry(
+                    "default",
+                    ws.pack().name(),
+                    ws.pack().channel(),
+                    releaseUrl,
+                    Optional.of(verifyUrl),
+                    Optional.ofNullable(lc.gameEndpoint()),
+                    Optional.ofNullable(defaultEnvSpec),
+                    true
+            ));
+        } else {
+            for (WorkspaceModels.WorkspaceLauncherProfile p : lc.profiles()) {
+                Optional<EnvironmentSpec> pEnv = Optional.empty();
+                if (p.mcVersion() != null || p.loaderType() != null || p.javaMajor() != null) {
+                    LoaderSpec ls = p.loaderType() != null
+                            ? new LoaderSpec(p.loaderType(), p.loaderVersion() != null ? p.loaderVersion() : "")
+                            : null;
+                    pEnv = Optional.of(EnvironmentSpec.standardized(
+                            p.mcVersion(),
+                            ls,
+                            p.javaMajor() != null ? OptionalInt.of(p.javaMajor()) : OptionalInt.empty(),
+                            Optional.empty()
+                    ));
+                }
+                profiles.add(new LauncherManifest.ProfileEntry(
+                        p.id(),
+                        p.name(),
+                        p.channel(),
+                        URI.create(p.releaseUrl()),
+                        p.verifyUrl() != null ? Optional.of(URI.create(p.verifyUrl())) : Optional.empty(),
+                        Optional.ofNullable(p.gameEndpoint()),
+                        pEnv,
+                        p.defaultProfile()
+                ));
+            }
+        }
+
+        Optional<URI> statusUrl = lc.exposeStatusUrl()
+                ? Optional.of(URI.create(stripTrailingSlash(publicBaseUrl.toASCIIString()) + "/api/v1/status"))
+                : Optional.empty();
+
+        return new LauncherManifest(
+                LauncherManifest.CURRENT_SCHEMA_VERSION,
+                keyId,
+                serverId,
+                displayName,
+                lc.tagline(),
+                lc.description(),
+                iconUrl,
+                bannerUrl,
+                lc.accentColor(),
+                links,
+                banners,
+                profiles,
+                statusUrl
+        );
     }
 
     private static IndexToml verifySingleIndex(
@@ -1329,6 +1486,8 @@ public final class WorkspacePublisher implements AutoCloseable {
                 "pack.toml",
                 "release.json",
                 "release.json.sig",
+                "chiffon-launcher.json",
+                "chiffon-launcher.json.sig",
                 ".well-known/chiffon.json",
                 ".well-known/chiffon.json.sig"
         );
@@ -1346,6 +1505,8 @@ public final class WorkspacePublisher implements AutoCloseable {
         // Phase B: Snapshot existing mutable pointer bytes for atomic rollback
         List<String> pointerOrder = List.of(
                 "pack.toml",
+                "chiffon-launcher.json",
+                "chiffon-launcher.json.sig",
                 ".well-known/chiffon.json",
                 ".well-known/chiffon.json.sig",
                 "release.json.sig",
@@ -1415,7 +1576,8 @@ public final class WorkspacePublisher implements AutoCloseable {
                 return new WorkspaceModels.WorkspaceState(
                         cur.schemaVersion(), cur.updatedAt(), cur.setup(), nextPack,
                         cur.mods(), cur.configs(), cur.optionalGroups(), cur.extraItems(),
-                        cur.denseDirectories(), cur.ignores(), cur.branding()
+                        cur.denseDirectories(), cur.ignores(), cur.branding(),
+                        cur.launcher(), cur.status()
                 );
             });
         } catch (IOException ignored) {

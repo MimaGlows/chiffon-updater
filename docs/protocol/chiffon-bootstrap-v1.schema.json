@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://chiffonupdater.dev/schemas/chiffon-bootstrap-v1.schema.json",
+  "title": "Chiffon Bootstrap Discovery Manifest (chiffon.json v1)",
+  "description": "Key A Ed25519 raw-byte signed discovery document served at /.well-known/chiffon.json (with .sig). Schema version MUST remain 1 for 0.1.x/0.2.x backward compatibility.",
+  "type": "object",
+  "required": ["schema_version", "pack_name", "release_url", "allowed_hosts"],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "pack_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "pack_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "key_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,64}$"
+    },
+    "release_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "allowed_hosts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "mirrors": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          { "type": "string", "format": "uri" },
+          {
+            "type": "object",
+            "required": ["id", "label", "base_url"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "label": { "type": "string", "minLength": 1 },
+              "base_url": { "type": "string", "format": "uri" }
+            }
+          }
+        ]
+      }
+    },
+    "verify_url": {
+      "type": "string",
+      "format": "uri"
+    },
+    "verify_public_key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "verify_required": {
+      "type": "boolean"
+    },
+    "allow_signed_http": {
+      "type": "boolean"
+    },
+    "allow_offline_fallback": {
+      "type": "boolean"
+    },
+    "launcher": {
+      "type": "object",
+      "description": "Backward-compatible optional L0 launcher pointer (ignored transparently by 0.1.x/0.2.x clients).",
+      "required": ["descriptor_url"],
+      "properties": {
+        "descriptor_url": {
+          "type": "string",
+          "format": "uri",
+          "description": "URL of the Key A signed L0 chiffon-launcher.json document. Under chiffon-http://, HTTP is allowed strictly on the bound SignedHttpOrigin."
+        },
+        "game_endpoint": {
+          "type": "object",
+          "required": ["host"],
+          "properties": {
+            "host": { "type": "string", "minLength": 1, "maxLength": 253 },
+            "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 25565 }
+          }
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9_-]{1,48}$"
+          }
+        }
+      }
+    }
+  }
+}

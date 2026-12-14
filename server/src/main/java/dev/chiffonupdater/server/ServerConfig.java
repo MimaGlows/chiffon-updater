@@ -9,6 +9,8 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.server.cdn.CdnSignerConfig;
 import dev.chiffonupdater.server.security.ClientIpResolver;
+import dev.chiffonupdater.server.status.ServerStatusProxyService;
+import dev.chiffonupdater.server.status.StatusTargetConfig;
 
 import java.io.IOException;
 import java.net.URI;
@@ -58,7 +60,9 @@ public record ServerConfig(
         Path staticPackDir,
         URI publicBaseUrl,
         Path keyAStorePath,
-        Path updaterModJarPath
+        Path updaterModJarPath,
+        List<StatusTargetConfig> statusTargets,
+        int statusCacheTtlSeconds
 ) {
     public static final String DEFAULT_BIND_HOST = "127.0.0.1";
     public static final int DEFAULT_PORT = 8080;
@@ -75,6 +79,52 @@ public record ServerConfig(
     public static final int DEFAULT_MAX_PUBLISH_BODY_BYTES = 1024 * 1024;
     public static final int MIN_MAX_PUBLISH_BODY_BYTES = 64 * 1024;
     public static final int MAX_MAX_PUBLISH_BODY_BYTES = 16 * 1024 * 1024;
+
+    /**
+     * Backward-compatible 29-arg constructor defaulting {@code statusTargets} to empty and TTL to 20s.
+     */
+    public ServerConfig(
+            String bindHost,
+            int port,
+            Path dataDir,
+            List<TrustedKey> trustedKeys,
+            String expectedChannel,
+            Set<String> trustedProxies,
+            int globalRateLimitPerMinute,
+            int authMaxFailedAttempts,
+            Duration authLockoutDuration,
+            CdnSignerConfig cdnSignerConfig,
+            boolean adminUiEnabled,
+            String adminBindHost,
+            int adminBindPort,
+            boolean trustProxyHeaders,
+            List<String> trustedProxyCidrs,
+            boolean playerTrustProxyHeaders,
+            Path bootstrapFilePath,
+            UpstreamConfig upstream,
+            boolean emitPreviousRelease,
+            long releaseGraceWindowSeconds,
+            int authSignPathsPerMinute,
+            List<String> adminAllowedHosts,
+            boolean trustCfConnectingIp,
+            int maxPublishBodyBytes,
+            ServerMode mode,
+            Path staticPackDir,
+            URI publicBaseUrl,
+            Path keyAStorePath,
+            Path updaterModJarPath
+    ) {
+        this(
+                bindHost, port, dataDir, trustedKeys, expectedChannel, trustedProxies,
+                globalRateLimitPerMinute, authMaxFailedAttempts, authLockoutDuration, cdnSignerConfig,
+                adminUiEnabled, adminBindHost, adminBindPort, trustProxyHeaders, trustedProxyCidrs,
+                playerTrustProxyHeaders, bootstrapFilePath, upstream,
+                emitPreviousRelease, releaseGraceWindowSeconds,
+                authSignPathsPerMinute, adminAllowedHosts, trustCfConnectingIp,
+                maxPublishBodyBytes, mode, staticPackDir, publicBaseUrl, keyAStorePath, updaterModJarPath,
+                List.of(), ServerStatusProxyService.DEFAULT_CACHE_TTL_SECONDS
+        );
+    }
 
     /**
      * Backward-compatible 28-arg constructor defaulting {@code updaterModJarPath} to {@code null}.
@@ -446,6 +496,8 @@ public record ServerConfig(
         }
 
         assertNoDirectoryOverlap(dataDir, staticPackDir, keyAStorePath);
+        statusTargets = List.copyOf(Objects.requireNonNullElse(statusTargets, List.of()));
+        statusCacheTtlSeconds = ServerStatusProxyService.clampTtlSeconds(statusCacheTtlSeconds);
     }
 
     public boolean isStandalone() {
@@ -712,6 +764,21 @@ public record ServerConfig(
             updaterModJarPath = p.toAbsolutePath().normalize();
         }
 
+        List<StatusTargetConfig> statusTargets = new ArrayList<>();
+        if (root.get("status_targets") instanceof JsonValue.JsonArray stArr) {
+            Set<String> seenIds = new LinkedHashSet<>();
+            for (int i = 0; i < stArr.size(); i++) {
+                StatusTargetConfig t = StatusTargetConfig.fromJson(stArr.get(i), "status_targets[" + i + "]");
+                if (!seenIds.add(t.id())) {
+                    throw new IllegalArgumentException("Duplicate status_targets id: '" + t.id() + "'");
+                }
+                statusTargets.add(t);
+            }
+        }
+        int statusCacheTtlSeconds = ServerStatusProxyService.clampTtlSeconds(
+                (int) optLong(root, "status_cache_ttl_seconds", ServerStatusProxyService.DEFAULT_CACHE_TTL_SECONDS)
+        );
+
         return new ServerConfig(
                 bindHost,
                 port,
@@ -741,7 +808,9 @@ public record ServerConfig(
                 staticPackDir,
                 publicBaseUrl,
                 keyAStorePath,
-                updaterModJarPath
+                updaterModJarPath,
+                statusTargets,
+                statusCacheTtlSeconds
         );
     }
 
@@ -783,6 +852,8 @@ public record ServerConfig(
         private URI publicBaseUrl;
         private Path keyAStorePath;
         private Path updaterModJarPath;
+        private List<StatusTargetConfig> statusTargets = List.of();
+        private int statusCacheTtlSeconds = ServerStatusProxyService.DEFAULT_CACHE_TTL_SECONDS;
 
         private Builder(Path dataDir, List<TrustedKey> trustedKeys) {
             this.dataDir = Objects.requireNonNull(dataDir, "dataDir");
@@ -924,6 +995,16 @@ public record ServerConfig(
             return this;
         }
 
+        public Builder statusTargets(List<StatusTargetConfig> statusTargets) {
+            this.statusTargets = statusTargets != null ? List.copyOf(statusTargets) : List.of();
+            return this;
+        }
+
+        public Builder statusCacheTtlSeconds(int seconds) {
+            this.statusCacheTtlSeconds = ServerStatusProxyService.clampTtlSeconds(seconds);
+            return this;
+        }
+
         public ServerConfig build() {
             String effectiveBindHost = bindHostSet
                     ? bindHost
@@ -969,7 +1050,9 @@ public record ServerConfig(
                     staticPackDir,
                     publicBaseUrl,
                     keyAStorePath,
-                    updaterModJarPath
+                    updaterModJarPath,
+                    statusTargets,
+                    statusCacheTtlSeconds
             );
         }
     }

@@ -6,8 +6,10 @@ import dev.chiffonupdater.cli.cmd.KeygenCommand;
 import dev.chiffonupdater.cli.cmd.PushCommand;
 import dev.chiffonupdater.cli.cmd.ServeCommand;
 import dev.chiffonupdater.cli.cmd.SignCommand;
+import dev.chiffonupdater.cli.cmd.StatusProbeCommand;
 import dev.chiffonupdater.cli.cmd.SyncServerCommand;
 import dev.chiffonupdater.cli.cmd.VerifyCommand;
+import dev.chiffonupdater.cli.cmd.VerifyLauncherCommand;
 import dev.chiffonupdater.core.ChiffonCore;
 
 import java.io.PrintStream;
@@ -49,6 +51,8 @@ public final class CliApp {
                 case "sign" -> SignCommand.execute(subArgs, out);
                 case "export-bootstrap", "export-uri" -> ExportBootstrapCommand.execute(subArgs, out);
                 case "verify" -> VerifyCommand.execute(subArgs, out);
+                case "verify-launcher" -> VerifyLauncherCommand.execute(subArgs, out);
+                case "status-probe" -> StatusProbeCommand.execute(subArgs, out);
                 case "sync-server" -> SyncServerCommand.execute(subArgs, out);
                 case "push" -> PushCommand.execute(subArgs, out);
                 case "serve" -> ServeCommand.execute(subArgs, out);
@@ -76,9 +80,11 @@ public final class CliApp {
                 Commands:
                   keygen           Generate an offline Ed25519 signing key pair (Key A)
                   build            Run pre-flight checks and build content-addressed release + release.json
-                  sign             Sign release.json raw bytes with Key A to produce release.json.sig
+                  sign             Sign release.json or chiffon-launcher.json raw bytes with Key A (.sig)
                   export-bootstrap Generate & offline-sign chiffon.json + .sig and print shareable chiffon:// URI
                   verify           Verify remote HTTPS or local HTTP release signature chain, CDN auth, and file hashes
+                  verify-launcher  Verify offline Key A signature and schema of L0 chiffon-launcher.json
+                  status-probe     Probe a Minecraft server via pure-Java TCP SLP for operator diagnostics
                   sync-server      Verify signed release and synchronize a dedicated server directory via server_index
                   push             Push signed release/notice/auth-config to HandshakeServer or export static handshake.json
                   serve            Run the embeddable Java 21 HandshakeServer (Key B + pluggable CDN auth)

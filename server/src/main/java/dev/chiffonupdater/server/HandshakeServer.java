@@ -25,6 +25,8 @@ import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PackVersion;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.status.MinecraftSlpClient;
+import dev.chiffonupdater.core.status.SlpProbeConfig;
 import dev.chiffonupdater.server.admin.AdminAuditLogger;
 import dev.chiffonupdater.server.admin.AdminContentStore;
 import dev.chiffonupdater.server.admin.AdminHttpHandler;
@@ -34,6 +36,8 @@ import dev.chiffonupdater.server.security.AuthPathValidator;
 import dev.chiffonupdater.server.security.ClientIpResolver;
 import dev.chiffonupdater.server.security.IpRateLimiter;
 import dev.chiffonupdater.server.security.SaltedSecretHash;
+import dev.chiffonupdater.server.status.ServerStatusProxyService;
+import dev.chiffonupdater.server.status.StatusTargetConfig;
 import dev.chiffonupdater.server.workbench.MrpackBootstrapExporter;
 import dev.chiffonupdater.server.workbench.WorkbenchApiHandler;
 import dev.chiffonupdater.server.workbench.WorkspaceModels;
@@ -91,6 +95,9 @@ public final class HandshakeServer implements AutoCloseable {
     public static final String ROUTE_PACK_PREFIX = "/pack/";
     public static final String ROUTE_WELL_KNOWN_BOOTSTRAP = "/.well-known/chiffon.json";
     public static final String ROUTE_WELL_KNOWN_BOOTSTRAP_SIG = "/.well-known/chiffon.json.sig";
+    public static final String ROUTE_WELL_KNOWN_LAUNCHER = "/.well-known/chiffon-launcher.json";
+    public static final String ROUTE_WELL_KNOWN_LAUNCHER_SIG = "/.well-known/chiffon-launcher.json.sig";
+    public static final String ROUTE_API_V1_STATUS = "/api/v1/status";
     public static final String ROUTE_PUBLISH = "/api/publish";
     public static final String ROUTE_RELEASE = "/api/release";
     public static final String ROUTE_NOTICE = "/api/notice";
@@ -130,6 +137,7 @@ public final class HandshakeServer implements AutoCloseable {
     private final WorkspaceStore workspaceStore;
     private final MrpackBootstrapExporter mrpackExporter;
     private final WorkspacePublisher workspacePublisher;
+    private final ServerStatusProxyService statusProxyService;
     private final Clock clock;
     private final PrintStream bootstrapOut;
 
@@ -196,6 +204,48 @@ public final class HandshakeServer implements AutoCloseable {
         this.workspaceStore = new WorkspaceStore(config.dataDir(), this.clock);
         this.mrpackExporter = new MrpackBootstrapExporter(this.workspaceStore);
         this.workspacePublisher = new WorkspacePublisher(this.workspaceStore, new WorkbenchBridge(), this.clock);
+        this.statusProxyService = new ServerStatusProxyService(
+                new MinecraftSlpClient(this.clock),
+                SlpProbeConfig.defaults(),
+                this.clock,
+                this::resolveEffectiveStatusSettings,
+                this::currentMaintenanceStatus
+        );
+    }
+
+    public ServerStatusProxyService statusProxyService() {
+        return statusProxyService;
+    }
+
+    public MaintenanceStatus currentMaintenanceStatus() {
+        synchronized (stateLock) {
+            return currentState != null ? currentState.maintenance() : MaintenanceStatus.DISABLED;
+        }
+    }
+
+    public ServerStatusProxyService.EffectiveStatusSettings resolveEffectiveStatusSettings() {
+        Map<String, StatusTargetConfig> merged = new LinkedHashMap<>();
+        boolean enabled = true;
+        int ttl = config.statusCacheTtlSeconds();
+        if (workspaceStore.exists()) {
+            try {
+                WorkspaceModels.WorkspaceStatusConfig wsStatus = workspaceStore.load().status();
+                enabled = wsStatus.enabled();
+                ttl = wsStatus.cacheTtlSeconds();
+                for (StatusTargetConfig t : wsStatus.targets()) {
+                    merged.put(t.id(), t);
+                }
+            } catch (IOException | RuntimeException ignored) {
+            }
+        }
+        // Static ServerConfig targets always remain active and take precedence on ID collision
+        if (!config.statusTargets().isEmpty()) {
+            enabled = true;
+            for (StatusTargetConfig t : config.statusTargets()) {
+                merged.put(t.id(), t);
+            }
+        }
+        return new ServerStatusProxyService.EffectiveStatusSettings(enabled, ttl, List.copyOf(merged.values()));
     }
 
     public WorkspaceStore workspaceStore() {
@@ -264,7 +314,8 @@ public final class HandshakeServer implements AutoCloseable {
                         mrpackExporter,
                         new WorkbenchBridge(),
                         adminAuditLogger,
-                        customModrinthClient
+                        customModrinthClient,
+                        statusProxyService
                 );
                 adminHandler = new AdminHttpHandler(
                         new AdminOpsBridge(),
@@ -421,9 +472,10 @@ public final class HandshakeServer implements AutoCloseable {
             upstreamPoller.stop();
             upstreamPoller = null;
         }
-        // 4. Lock & clear any in-memory standalone Key A handle & stop publisher worker
+        // 4. Lock & clear any in-memory standalone Key A handle & stop publisher/status workers
         lockStandaloneKeyA();
         workspacePublisher.close();
+        statusProxyService.close();
         // 5. Flush persisted state to disk
         flushStateOnShutdown();
         // 6. Release exclusive data_dir lock (§5.1(5))
@@ -1187,6 +1239,9 @@ public final class HandshakeServer implements AutoCloseable {
     }
 
     private boolean isBusinessPortForbiddenAdminPath(String path) {
+        if (ROUTE_API_V1_STATUS.equals(path)) {
+            return false;
+        }
         if (path.equals("/workbench.html")
                 || path.equals("/assets")
                 || path.startsWith("/assets/")
@@ -1309,6 +1364,27 @@ public final class HandshakeServer implements AutoCloseable {
                     }
                     handleGetStaticBootstrap(exchange, true);
                 }
+                case ROUTE_WELL_KNOWN_LAUNCHER -> {
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
+                        return;
+                    }
+                    handleGetWellKnownLauncher(exchange, false);
+                }
+                case ROUTE_WELL_KNOWN_LAUNCHER_SIG -> {
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
+                        return;
+                    }
+                    handleGetWellKnownLauncher(exchange, true);
+                }
+                case ROUTE_API_V1_STATUS -> {
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
+                        return;
+                    }
+                    handleGetPublicStatusProxy(exchange, method);
+                }
                 case ROUTE_PUBLISH, ROUTE_RELEASE -> {
                     if (!"POST".equalsIgnoreCase(method)) {
                         sendMethodNotAllowed(exchange, "POST");
@@ -1365,6 +1441,67 @@ public final class HandshakeServer implements AutoCloseable {
             return;
         }
         sendMethodNotAllowed(exchange, "GET, HEAD");
+    }
+
+    private void handleGetWellKnownLauncher(HttpExchange exchange, boolean signatureFile) throws IOException {
+        if (config.isStandalone() && staticPackHandler != null) {
+            staticPackHandler.handleWellKnownLauncher(exchange, signatureFile);
+            return;
+        }
+        sendErrorJson(exchange, 404, "not_found", "chiffon-launcher.json is not served on this endpoint", Map.of());
+    }
+
+    /**
+     * Public L2 {@code GET/HEAD /api/v1/status} proxy handler.
+     * Enforces strict parameter allowlisting (ONLY optional {@code ?target=<whitelisted_id>}),
+     * rejecting any arbitrary {@code host}/{@code port} parameters with HTTP 400 (anti-SSRF).
+     */
+    private void handleGetPublicStatusProxy(HttpExchange exchange, String method) throws IOException {
+        String rawQuery = exchange.getRequestURI().getRawQuery();
+        String targetFilter = null;
+        if (rawQuery != null && !rawQuery.isBlank()) {
+            for (String part : rawQuery.split("&")) {
+                if (part.isEmpty()) {
+                    continue;
+                }
+                int eq = part.indexOf('=');
+                String rawKey = eq >= 0 ? part.substring(0, eq) : part;
+                String rawVal = eq >= 0 ? part.substring(eq + 1) : "";
+                String key = java.net.URLDecoder.decode(rawKey, StandardCharsets.UTF_8).trim();
+                String val = java.net.URLDecoder.decode(rawVal, StandardCharsets.UTF_8).trim();
+                if (!"target".equals(key)) {
+                    Map<String, JsonValue> extras = new LinkedHashMap<>();
+                    extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);
+                    sendErrorJson(exchange, 400, "invalid_query_parameter",
+                            "Only optional '?target=<whitelisted_id>' is permitted on /api/v1/status", extras);
+                    return;
+                }
+                if (val.isEmpty() || val.length() > 64 || !val.matches("^[A-Za-z0-9._-]+$")) {
+                    Map<String, JsonValue> extras = new LinkedHashMap<>();
+                    extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);
+                    sendErrorJson(exchange, 400, "invalid_target_id",
+                            "Parameter 'target' must match [A-Za-z0-9._-]{1,64}", extras);
+                    return;
+                }
+                targetFilter = val;
+            }
+        }
+
+        ServerStatusProxyService.StatusQueryResponse res = statusProxyService.queryPublicStatus(targetFilter);
+        byte[] body = JsonWriter.writePrettyBytes(res.body());
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", StaticPackHttpHandler.CACHE_CONTROL_NO_STORE);
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
+        if ("HEAD".equalsIgnoreCase(method)) {
+            exchange.getResponseHeaders().set("Content-Length", Integer.toString(body.length));
+            exchange.sendResponseHeaders(res.httpStatus(), -1);
+            return;
+        }
+        exchange.sendResponseHeaders(res.httpStatus(), body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
     }
 
     private void handleGetHandshake(HttpExchange exchange) throws IOException {
