@@ -802,7 +802,7 @@ public final class WorkbenchApiHandler {
         String mcVersion = q.getOrDefault("mc_version", ws.pack().mcVersion());
         String loader = q.get("loader");
         if (loader == null && "mod".equalsIgnoreCase(projectType)) {
-            loader = "neoforge";
+            loader = ws.pack().loaderType().modrinthLoaderSlug();
         }
         int limit = parseIntOrDefault(q.get("limit"), 20);
         int offset = parseIntOrDefault(q.get("offset"), 0);
@@ -886,12 +886,14 @@ public final class WorkbenchApiHandler {
 
         WorkspaceModels.WorkspaceState ws = store.load();
         ModrinthApiClient client = resolveModrinthClient(ws);
-        String loader = (category == WorkspaceModels.ExtraItemCategory.MOD) ? "neoforge" : null;
+        String loader = (category == WorkspaceModels.ExtraItemCategory.MOD)
+                ? ws.pack().loaderType().modrinthLoaderSlug()
+                : null;
         String mcVer = ws.pack().mcVersion();
 
         List<ModrinthModels.VersionInfo> versions = client.getProjectVersions(projectId, mcVer, loader);
         if (versions.isEmpty() && requestedVersionId != null) {
-            versions = client.getProjectVersions(projectId, null, null);
+            versions = client.getProjectVersions(projectId, null, (String) null);
         }
         ModrinthModels.VersionInfo chosen = selectModrinthVersion(versions, requestedVersionId);
         if (chosen == null) {
@@ -1647,13 +1649,43 @@ public final class WorkbenchApiHandler {
                     titles = WorkspaceModels.readStringMap(ann.get("title"));
                     bodies = WorkspaceModels.readStringMap(ann.get("body"));
                 }
+                String nextMc = pObj.members().containsKey("minecraft_version")
+                        ? optStr(pObj, "minecraft_version", ws.pack().mcVersion())
+                        : optStr(pObj, "mc_version", ws.pack().mcVersion());
+                dev.chiffonupdater.core.mod.ModLoaderType nextLoaderType = ws.pack().loaderType();
+                String nextLoaderVersion = ws.pack().loaderVersion();
+                if (pObj.get("loader") instanceof JsonValue.JsonObject loaderObj) {
+                    String rawType = optStr(loaderObj, "type", null);
+                    if (rawType != null && !rawType.isBlank()) {
+                        nextLoaderType = dev.chiffonupdater.core.mod.ModLoaderType.parseDeclared(rawType);
+                    }
+                    if (loaderObj.members().containsKey("version")) {
+                        nextLoaderVersion = optStr(loaderObj, "version", "");
+                    }
+                } else if (pObj.members().containsKey("neoforge_version")) {
+                    nextLoaderType = dev.chiffonupdater.core.mod.ModLoaderType.NEOFORGE;
+                    nextLoaderVersion = optStr(pObj, "neoforge_version", ws.pack().neoforgeVersion());
+                }
+                Integer nextJavaMajor = ws.pack().javaMajor();
+                if (pObj.members().containsKey("java_major")) {
+                    JsonValue jmVal = pObj.get("java_major");
+                    if (jmVal == null || jmVal instanceof JsonValue.JsonNull) {
+                        nextJavaMajor = null;
+                    } else if (jmVal instanceof JsonValue.JsonNumber n && n.isInteger()) {
+                        nextJavaMajor = n.asIntExact();
+                    } else {
+                        throw new IllegalArgumentException("pack.java_major must be a positive integer");
+                    }
+                }
                 nextPack = new WorkspaceModels.PackMetadata(
                         optStr(pObj, "name", ws.pack().name()),
                         pObj.members().containsKey("pack_id") ? optStr(pObj, "pack_id", null) : ws.pack().packId(),
                         optStr(pObj, "version", ws.pack().version()),
                         optStr(pObj, "channel", ws.pack().channel()),
-                        optStr(pObj, "mc_version", ws.pack().mcVersion()),
-                        optStr(pObj, "neoforge_version", ws.pack().neoforgeVersion()),
+                        nextMc,
+                        nextLoaderType,
+                        nextLoaderVersion,
+                        nextJavaMajor,
                         optStr(pObj, "maintainer", ws.pack().maintainer()),
                         titles,
                         bodies

@@ -109,7 +109,7 @@ public final class HandshakeDownloadAuthorizer implements DownloadAuthorizer {
     }
 
     /**
-     * Extracts a canonical {@code /files/...} object path from a download URI if present,
+     * Extracts a canonical {@code /files/...} or {@code /bundles/...} object path from a download URI if present,
      * otherwise returns {@code null} (e.g. for external origins like Modrinth or npmmirror).
      */
     public static String extractFilesObjectPath(URI downloadUri) {
@@ -120,15 +120,17 @@ public final class HandshakeDownloadAuthorizer implements DownloadAuthorizer {
         if (rawPath == null || rawPath.isBlank()) {
             return null;
         }
-        int idx = rawPath.indexOf("/files/");
-        if (idx < 0) {
-            return null;
+        int filesIdx = rawPath.indexOf("/files/");
+        if (filesIdx >= 0) {
+            String sub = rawPath.substring(filesIdx);
+            return sub.length() > "/files/".length() ? sub : null;
         }
-        String sub = rawPath.substring(idx);
-        if (sub.length() <= "/files/".length()) {
-            return null;
+        int bundlesIdx = rawPath.indexOf("/bundles/");
+        if (bundlesIdx >= 0) {
+            String sub = rawPath.substring(bundlesIdx);
+            return sub.length() > "/bundles/".length() ? sub : null;
         }
-        return sub;
+        return null;
     }
 
     @Override
@@ -139,7 +141,7 @@ public final class HandshakeDownloadAuthorizer implements DownloadAuthorizer {
             return AuthorizationGrant.EMPTY;
         }
 
-        // Convert to canonical /files/... paths; skip non-/files/ external paths
+        // Convert to canonical /files/... or /bundles/... paths; skip non-pack external paths
         List<String> filesPaths = new ArrayList<>();
         for (String raw : normalizedRelativePaths) {
             if (raw == null || raw.isBlank()) {
@@ -149,7 +151,9 @@ public final class HandshakeDownloadAuthorizer implements DownloadAuthorizer {
             if (!candidate.startsWith("/")) {
                 candidate = "/" + candidate;
             }
-            if (candidate.startsWith("/files/") && candidate.length() > "/files/".length()) {
+            boolean allowedPrefix = (candidate.startsWith("/files/") && candidate.length() > "/files/".length())
+                    || (candidate.startsWith("/bundles/") && candidate.length() > "/bundles/".length());
+            if (allowedPrefix) {
                 filesPaths.add(candidate);
             }
         }

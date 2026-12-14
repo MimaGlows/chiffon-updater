@@ -44,7 +44,9 @@ import java.util.zip.ZipInputStream;
  */
 public final class ModDependencyChecker {
     private static final int MAX_JAR_IN_JAR_DEPTH = 3;
-    private static final Set<String> BUILTIN_MOD_IDS = Set.of("minecraft", "neoforge", "java", "fml");
+    private static final Set<String> BUILTIN_MOD_IDS = Set.of(
+            "minecraft", "neoforge", "forge", "fabric", "fabricloader", "java", "fml"
+    );
 
     public record ModInfo(String modId, String version, String sourceFile) {
     }
@@ -273,9 +275,28 @@ public final class ModDependencyChecker {
         if (nf != null && !nf.isBlank()) {
             provided.put("neoforge", new ModInfo("neoforge", nf.trim(), "pack.toml"));
         }
-        String javaVer = envOpt != null && envOpt.isPresent() && envOpt.get().javaMin().isPresent()
-                ? Integer.toString(envOpt.get().javaMin().getAsInt())
-                : "21";
+        String fg = versions.get("forge");
+        if ((fg == null || fg.isBlank()) && envOpt != null && envOpt.isPresent()
+                && envOpt.get().loader().isPresent()
+                && envOpt.get().loader().get().type() == dev.chiffonupdater.core.mod.ModLoaderType.FORGE) {
+            fg = envOpt.get().loader().get().version();
+        }
+        if (fg != null && !fg.isBlank()) {
+            provided.put("forge", new ModInfo("forge", fg.trim(), "pack.toml"));
+        }
+        String fb = versions.get("fabric") != null ? versions.get("fabric") : versions.get("fabric-loader");
+        if ((fb == null || fb.isBlank()) && envOpt != null && envOpt.isPresent()
+                && envOpt.get().loader().isPresent()
+                && envOpt.get().loader().get().type() == dev.chiffonupdater.core.mod.ModLoaderType.FABRIC) {
+            fb = envOpt.get().loader().get().version();
+        }
+        if (fb != null && !fb.isBlank()) {
+            provided.put("fabric", new ModInfo("fabric", fb.trim(), "pack.toml"));
+            provided.put("fabricloader", new ModInfo("fabricloader", fb.trim(), "pack.toml"));
+        }
+        String javaVer = envOpt != null && envOpt.isPresent()
+                ? Integer.toString(envOpt.get().effectiveJavaMajor())
+                : Integer.toString(EnvironmentSpec.inferDefaultJavaMajor(mc));
         provided.put("java", new ModInfo("java", javaVer, "runtime"));
         provided.put("fml", new ModInfo("fml", "*", "runtime"));
     }

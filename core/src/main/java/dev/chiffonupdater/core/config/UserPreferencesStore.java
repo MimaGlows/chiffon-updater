@@ -12,6 +12,8 @@ import dev.chiffonupdater.core.options.OptionalGroupStore;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -168,6 +170,7 @@ public final class UserPreferencesStore {
         SourceOverrideConfig sourceOverride = parseSourceOverride(root.get("source_override"), warnings);
         Map<String, Boolean> optionalGroupSelections = parseOptionalGroupSelections(root.get("optional_group_selections"), warnings);
         Map<String, Boolean> optionalItemSelections = parseOptionalGroupSelections(root.get("optional_item_selections"), warnings);
+        Map<String, TrustedSourceRecord> trustedSources = parseTrustedSources(root.get("trusted_sources"), warnings);
 
         return new LoadResult(
                 new UserPreferences(
@@ -179,7 +182,8 @@ public final class UserPreferencesStore {
                         disableWebBackground,
                         dismissSetupWizard,
                         optionalGroupSelections,
-                        optionalItemSelections
+                        optionalItemSelections,
+                        trustedSources
                 ),
                 warnings,
                 true
@@ -253,6 +257,20 @@ public final class UserPreferencesStore {
                 oisObj.put(e.getKey(), new JsonValue.JsonBoolean(Boolean.TRUE.equals(e.getValue())));
             }
             root.put("optional_item_selections", new JsonValue.JsonObject(oisObj));
+        }
+        if (!prefs.trustedSources().isEmpty()) {
+            Map<String, JsonValue> tsObj = new LinkedHashMap<>();
+            for (Map.Entry<String, TrustedSourceRecord> e : prefs.trustedSources().entrySet()) {
+                TrustedSourceRecord rec = e.getValue();
+                Map<String, JsonValue> ro = new LinkedHashMap<>();
+                ro.put("schema_version", JsonValue.JsonNumber.of(rec.schemaVersion()));
+                ro.put("key_a_fingerprint", new JsonValue.JsonString(rec.keyAFingerprint()));
+                ro.put("source_origin", new JsonValue.JsonString(rec.sourceOrigin()));
+                ro.put("transport_mode", new JsonValue.JsonString(rec.transportMode().jsonValue()));
+                ro.put("confirmed_at", new JsonValue.JsonString(rec.confirmedAt().toString()));
+                tsObj.put(e.getKey(), new JsonValue.JsonObject(ro));
+            }
+            root.put("trusted_sources", new JsonValue.JsonObject(tsObj));
         }
 
         SourceOverrideConfig so = prefs.sourceOverride();
@@ -404,6 +422,47 @@ public final class UserPreferencesStore {
                 result.put(id, b.value());
             } else {
                 warnings.add("'optional_group_selections." + id + "' must be a boolean; skipped");
+            }
+        }
+        return result;
+    }
+
+    private static Map<String, TrustedSourceRecord> parseTrustedSources(JsonValue val, List<String> warnings) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Map.of();
+        }
+        if (!(val instanceof JsonValue.JsonObject obj)) {
+            warnings.add("'trusted_sources' must be a JSON object mapping source_id to trust record; ignored");
+            return Map.of();
+        }
+        Map<String, TrustedSourceRecord> result = new LinkedHashMap<>();
+        for (Map.Entry<String, JsonValue> entry : obj.members().entrySet()) {
+            String sourceId = entry.getKey() != null ? entry.getKey().trim() : "";
+            if (sourceId.isEmpty()) {
+                continue;
+            }
+            if (!(entry.getValue() instanceof JsonValue.JsonObject ro)) {
+                warnings.add("'trusted_sources." + sourceId + "' must be a JSON object; skipped");
+                continue;
+            }
+            String fp = optString(ro, "key_a_fingerprint");
+            String origin = optString(ro, "source_origin");
+            String modeRaw = optString(ro, "transport_mode");
+            String confirmedRaw = optString(ro, "confirmed_at");
+            int schemaVer = TrustedSourceRecord.CURRENT_SCHEMA_VERSION;
+            JsonValue svVal = ro.get("schema_version");
+            if (svVal instanceof JsonValue.JsonNumber n && n.isInteger()) {
+                try {
+                    schemaVer = n.asIntExact();
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            try {
+                TrustedSourceRecord.TransportMode mode = TrustedSourceRecord.TransportMode.parse(modeRaw);
+                Instant confirmedAt = Instant.parse(confirmedRaw);
+                result.put(sourceId, new TrustedSourceRecord(fp, origin, mode, confirmedAt, schemaVer));
+            } catch (IllegalArgumentException | DateTimeParseException e) {
+                warnings.add("'trusted_sources." + sourceId + "' is invalid (" + e.getMessage() + "); skipped");
             }
         }
         return result;

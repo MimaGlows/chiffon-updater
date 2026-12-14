@@ -279,7 +279,11 @@ public final class MrpackBootstrapExporter {
     private static byte[] buildModrinthIndexJson(WorkspaceModels.WorkspaceState ws, String effectiveVersion) {
         Map<String, JsonValue> deps = new LinkedHashMap<>();
         deps.put("minecraft", new JsonValue.JsonString(ws.pack().mcVersion()));
-        deps.put("neoforge", new JsonValue.JsonString(ws.pack().neoforgeVersion()));
+        String loaderDepKey = ws.pack().loaderType().mrpackDependencyKey();
+        String loaderVersion = ws.pack().loaderVersion();
+        if (loaderDepKey != null && loaderVersion != null && !loaderVersion.isBlank()) {
+            deps.put(loaderDepKey, new JsonValue.JsonString(loaderVersion));
+        }
 
         Map<String, JsonValue> root = new LinkedHashMap<>();
         root.put("formatVersion", JsonValue.JsonNumber.of(1));

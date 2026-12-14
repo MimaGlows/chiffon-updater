@@ -2,8 +2,9 @@ package dev.chiffonupdater.server.workbench;
 
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.json.JsonValue;
-import dev.chiffonupdater.core.mod.NeoForgeModMetadata;
-import dev.chiffonupdater.core.mod.NeoForgeModMetadataParser;
+import dev.chiffonupdater.core.mod.ModLoaderType;
+import dev.chiffonupdater.core.mod.UniversalModMetadata;
+import dev.chiffonupdater.core.mod.UniversalModMetadataParser;
 import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
 import dev.chiffonupdater.core.modrinth.ModrinthModels;
 import dev.chiffonupdater.core.packwiz.GlobPathMatcher;
@@ -74,8 +75,36 @@ public final class LocalInstanceScanner {
             List<String> serverOnlyReasons,
             boolean defaultSelected,
             WorkspaceModels.ModrinthRef modrinth,
-            List<String> associatedConfigPaths
+            List<String> associatedConfigPaths,
+            ModLoaderType loaderType
     ) {
+        public ScannedMod(
+                String relativePath,
+                String filename,
+                String modId,
+                String displayName,
+                String version,
+                String sha256,
+                String sha512,
+                long sizeBytes,
+                ModSide inferredSide,
+                boolean serverOnly,
+                List<String> serverOnlyReasons,
+                boolean defaultSelected,
+                WorkspaceModels.ModrinthRef modrinth,
+                List<String> associatedConfigPaths
+        ) {
+            this(
+                    relativePath, filename, modId, displayName, version, sha256, sha512, sizeBytes,
+                    inferredSide, serverOnly, serverOnlyReasons, defaultSelected, modrinth,
+                    associatedConfigPaths, ModLoaderType.UNKNOWN
+            );
+        }
+
+        public ScannedMod {
+            loaderType = loaderType != null ? loaderType : ModLoaderType.UNKNOWN;
+        }
+
         public JsonValue.JsonObject toJson() {
             Map<String, JsonValue> m = new LinkedHashMap<>();
             m.put("relative_path", new JsonValue.JsonString(relativePath));
@@ -83,6 +112,7 @@ public final class LocalInstanceScanner {
             m.put("mod_id", new JsonValue.JsonString(modId));
             m.put("display_name", new JsonValue.JsonString(displayName));
             m.put("version", new JsonValue.JsonString(version));
+            m.put("loader_type", new JsonValue.JsonString(loaderType.jsonValue()));
             m.put("sha256", new JsonValue.JsonString(sha256));
             m.put("sha512", new JsonValue.JsonString(sha512));
             m.put("size_bytes", JsonValue.JsonNumber.of(sizeBytes));
@@ -283,24 +313,35 @@ public final class LocalInstanceScanner {
             }
         }
 
-        // 4. Parse mod JAR metadata & detect server-only mods
+        // 4. Parse mod JAR metadata across all four eras & detect server-only mods
         List<ScannedModDraft> modDrafts = new ArrayList<>(rawMods.size());
         Map<String, ScannedModDraft> modByNormalizedId = new LinkedHashMap<>();
         for (RawFileInfo f : rawMods) {
-            Optional<NeoForgeModMetadata> parsed = NeoForgeModMetadataParser.parseJar(f.diskPath(), f.relativePath(), false);
+            UniversalModMetadata parsed = UniversalModMetadataParser.parseJar(f.diskPath(), f.relativePath(), false);
             ModrinthModels.HashMatch mrMatch = modrinthMatches.get(f.sha512());
 
-            String modId = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().modId() : null)
-                    .orElse(mrMatch != null && mrMatch.project() != null ? mrMatch.project().slug() : stripExt(f.filename()));
-            String displayName = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().displayName() : null)
-                    .orElse(mrMatch != null && mrMatch.project() != null ? mrMatch.project().title() : f.filename());
-            String version = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().version() : "")
-                    .orElse(mrMatch != null ? mrMatch.version().versionNumber() : "");
+            boolean hasDescriptor = !parsed.degradedFallback();
+            String modId = hasDescriptor
+                    ? parsed.modId()
+                    : (mrMatch != null && mrMatch.project() != null ? mrMatch.project().slug() : stripExt(f.filename()));
+            String displayName = hasDescriptor
+                    ? parsed.displayName()
+                    : (mrMatch != null && mrMatch.project() != null ? mrMatch.project().title() : f.filename());
+            String version = (hasDescriptor && !parsed.version().isEmpty())
+                    ? parsed.version()
+                    : (mrMatch != null ? mrMatch.version().versionNumber() : parsed.version());
 
             List<String> serverReasons = new ArrayList<>();
-            ModSide inferredSide = parsed.map(NeoForgeModMetadata::inferredSide).orElse(ModSide.BOTH);
-            if (parsed.isPresent() && parsed.get().serverOnlyHint()) {
-                serverReasons.add("neoforge.mods.toml declares SERVER-only");
+            ModSide inferredSide = parsed.toPackwizSide();
+            if (hasDescriptor && parsed.serverOnlyHint()) {
+                String descLabel = !parsed.sourceDescriptorPath().isEmpty()
+                        ? parsed.sourceDescriptorPath()
+                        : parsed.loaderType().displayName();
+                if (parsed.loaderType() == ModLoaderType.FABRIC) {
+                    serverReasons.add("fabric.mod.json declares environment=server");
+                } else {
+                    serverReasons.add(descLabel + " declares SERVER-only");
+                }
             }
             if (mrMatch != null && mrMatch.project() != null) {
                 if (mrMatch.project().isServerOnly()) {
@@ -330,7 +371,7 @@ public final class LocalInstanceScanner {
             ScannedModDraft draft = new ScannedModDraft(
                     f.relativePath(), f.filename(), modId.toLowerCase(Locale.ROOT), displayName, version,
                     f.sha256(), f.sha512(), f.sizeBytes(), inferredSide, serverOnly,
-                    List.copyOf(serverReasons), !serverOnly, mrRef, new ArrayList<>()
+                    List.copyOf(serverReasons), !serverOnly, mrRef, new ArrayList<>(), parsed.loaderType()
             );
             modDrafts.add(draft);
             modByNormalizedId.putIfAbsent(normalizeModKey(draft.modId), draft);
@@ -398,7 +439,7 @@ public final class LocalInstanceScanner {
                         d.relativePath, d.filename, d.modId, d.displayName, d.version,
                         d.sha256, d.sha512, d.sizeBytes, d.inferredSide, d.serverOnly,
                         d.serverOnlyReasons, d.defaultSelected, d.modrinth,
-                        List.copyOf(d.associatedConfigPaths)
+                        List.copyOf(d.associatedConfigPaths), d.loaderType
                 ))
                 .toList();
 
@@ -670,12 +711,13 @@ public final class LocalInstanceScanner {
         final boolean defaultSelected;
         final WorkspaceModels.ModrinthRef modrinth;
         final List<String> associatedConfigPaths;
+        final ModLoaderType loaderType;
 
         ScannedModDraft(
                 String relativePath, String filename, String modId, String displayName, String version,
                 String sha256, String sha512, long sizeBytes, ModSide inferredSide, boolean serverOnly,
                 List<String> serverOnlyReasons, boolean defaultSelected, WorkspaceModels.ModrinthRef modrinth,
-                List<String> associatedConfigPaths
+                List<String> associatedConfigPaths, ModLoaderType loaderType
         ) {
             this.relativePath = relativePath;
             this.filename = filename;
@@ -691,6 +733,7 @@ public final class LocalInstanceScanner {
             this.defaultSelected = defaultSelected;
             this.modrinth = modrinth;
             this.associatedConfigPaths = associatedConfigPaths;
+            this.loaderType = loaderType != null ? loaderType : ModLoaderType.UNKNOWN;
         }
     }
 

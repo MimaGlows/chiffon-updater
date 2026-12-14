@@ -18,7 +18,8 @@ public final class AuthPathValidator {
     public static final int DEFAULT_MAX_PATHS = 256;
     public static final int DEFAULT_MAX_SINGLE_PATH_LEN = 256;
     public static final int DEFAULT_MAX_TOTAL_PATH_CHARS = 32 * 1024;
-    private static final String REQUIRED_PREFIX = "/files/";
+    private static final String REQUIRED_FILES_PREFIX = "/files/";
+    private static final String REQUIRED_BUNDLES_PREFIX = "/bundles/";
 
     private AuthPathValidator() {
     }
@@ -76,8 +77,14 @@ public final class AuthPathValidator {
     }
 
     private static void checkForbiddenSyntax(String path) {
-        if (!path.startsWith(REQUIRED_PREFIX) || path.length() <= REQUIRED_PREFIX.length()) {
-            throw new IllegalArgumentException("Path must start with '/files/' and name an object under /files/");
+        String matchedPrefix = null;
+        if (path.startsWith(REQUIRED_FILES_PREFIX) && path.length() > REQUIRED_FILES_PREFIX.length()) {
+            matchedPrefix = REQUIRED_FILES_PREFIX;
+        } else if (path.startsWith(REQUIRED_BUNDLES_PREFIX) && path.length() > REQUIRED_BUNDLES_PREFIX.length()) {
+            matchedPrefix = REQUIRED_BUNDLES_PREFIX;
+        }
+        if (matchedPrefix == null) {
+            throw new IllegalArgumentException("Path must start with '/files/' or '/bundles/' and name an object beneath it");
         }
         if (path.contains("://") || path.indexOf(':') >= 0) {
             throw new IllegalArgumentException("Path must not contain URL schemes or ':'");
@@ -94,7 +101,7 @@ public final class AuthPathValidator {
                 throw new IllegalArgumentException("Path must not contain control characters");
             }
         }
-        String suffix = path.substring(REQUIRED_PREFIX.length());
+        String suffix = path.substring(matchedPrefix.length());
         String[] segments = suffix.split("/", -1);
         for (String seg : segments) {
             if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {

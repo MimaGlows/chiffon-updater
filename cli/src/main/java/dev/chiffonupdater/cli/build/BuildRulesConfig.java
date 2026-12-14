@@ -4,6 +4,7 @@ import dev.chiffonupdater.cli.CliException;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.EnvironmentVersion;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
@@ -11,6 +12,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.McefRuntimeArtifact;
 import dev.chiffonupdater.core.mcef.McefPlatformSpec;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
@@ -1014,7 +1016,7 @@ public final class BuildRulesConfig {
             throw CliException.failure("'environment' in " + rulesFile + " must be a JSON object");
         }
         Optional<String> minecraft = Optional.empty();
-        JsonValue mcVal = obj.get("minecraft");
+        JsonValue mcVal = obj.get("minecraft_version") != null ? obj.get("minecraft_version") : obj.get("minecraft");
         if (mcVal != null && !(mcVal instanceof JsonValue.JsonNull)) {
             if (!(mcVal instanceof JsonValue.JsonString s)) {
                 throw CliException.failure("'environment.minecraft' in " + rulesFile + " must be a string");
@@ -1026,6 +1028,33 @@ public final class BuildRulesConfig {
                     throw CliException.failure("Invalid 'environment.minecraft' in " + rulesFile + ": " + e.getMessage(), e);
                 }
             }
+        }
+
+        Optional<LoaderSpec> loader = Optional.empty();
+        JsonValue loaderVal = obj.get("loader");
+        if (loaderVal != null && !(loaderVal instanceof JsonValue.JsonNull)) {
+            if (!(loaderVal instanceof JsonValue.JsonObject lObj)) {
+                throw CliException.failure("'environment.loader' in " + rulesFile + " must be a JSON object");
+            }
+            JsonValue typeVal = lObj.get("type");
+            if (!(typeVal instanceof JsonValue.JsonString ts) || ts.value().isBlank()) {
+                throw CliException.failure("'environment.loader.type' in " + rulesFile + " must be a non-blank string");
+            }
+            ModLoaderType lt;
+            try {
+                lt = ModLoaderType.parseDeclared(ts.value());
+            } catch (IllegalArgumentException e) {
+                throw CliException.failure("Invalid 'environment.loader.type' in " + rulesFile + ": " + e.getMessage(), e);
+            }
+            String lVer = "";
+            JsonValue lvVal = lObj.get("version");
+            if (lvVal != null && !(lvVal instanceof JsonValue.JsonNull)) {
+                if (!(lvVal instanceof JsonValue.JsonString lvs)) {
+                    throw CliException.failure("'environment.loader.version' in " + rulesFile + " must be a string");
+                }
+                lVer = lvs.value().trim();
+            }
+            loader = Optional.of(new LoaderSpec(lt, lVer));
         }
 
         Optional<String> neoforgeMin = Optional.empty();
@@ -1084,6 +1113,23 @@ public final class BuildRulesConfig {
             }
         }
 
+        OptionalInt javaMajor = OptionalInt.empty();
+        JsonValue jmVal = obj.get("java_major");
+        if (jmVal != null && !(jmVal instanceof JsonValue.JsonNull)) {
+            if (!(jmVal instanceof JsonValue.JsonNumber n) || !n.isInteger()) {
+                throw CliException.failure("'environment.java_major' in " + rulesFile + " must be a positive integer");
+            }
+            try {
+                int j = n.asIntExact();
+                if (j <= 0 || j > 999) {
+                    throw CliException.failure("'environment.java_major' in " + rulesFile + " must be in [1, 999]");
+                }
+                javaMajor = OptionalInt.of(j);
+            } catch (NumberFormatException e) {
+                throw CliException.failure("'environment.java_major' in " + rulesFile + " out of range", e);
+            }
+        }
+
         Optional<URI> upgradeGuideUrl = Optional.empty();
         JsonValue guideVal = obj.get("upgrade_guide_url");
         if (guideVal != null && !(guideVal instanceof JsonValue.JsonNull)) {
@@ -1099,7 +1145,7 @@ public final class BuildRulesConfig {
             }
         }
 
-        EnvironmentSpec spec = new EnvironmentSpec(minecraft, neoforgeMin, neoforgeMax, javaMin, upgradeGuideUrl);
+        EnvironmentSpec spec = new EnvironmentSpec(minecraft, loader, neoforgeMin, neoforgeMax, javaMin, javaMajor, upgradeGuideUrl);
         return spec.isEmpty() ? Optional.empty() : Optional.of(spec);
     }
 

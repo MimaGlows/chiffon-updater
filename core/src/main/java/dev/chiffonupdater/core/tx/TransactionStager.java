@@ -1,6 +1,9 @@
 package dev.chiffonupdater.core.tx;
 
 import dev.chiffonupdater.core.auth.HandshakeDownloadAuthorizer;
+import dev.chiffonupdater.core.bundle.BundleExtractor;
+import dev.chiffonupdater.core.bundle.BundleSelectionPlanner;
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.crypto.HashAlgorithm;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.download.AtomicFileOps;
@@ -15,10 +18,12 @@ import dev.chiffonupdater.core.mcef.McefArchiveExtractor;
 import dev.chiffonupdater.core.mcef.McefPlatformSpec;
 import dev.chiffonupdater.core.mcef.McefPropertiesEditor;
 import dev.chiffonupdater.core.mcef.McefRuntimeInstaller;
+import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.progress.ChangeSummary;
 import dev.chiffonupdater.core.progress.ProgressTracker;
 import dev.chiffonupdater.core.progress.SyncPhase;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
+import dev.chiffonupdater.core.security.SecurityPolicyException;
 import dev.chiffonupdater.core.state.InstalledFfmpegRecord;
 import dev.chiffonupdater.core.state.InstalledMcefRuntimeRecord;
 import dev.chiffonupdater.core.state.LocalIntegrityChecker;
@@ -26,6 +31,7 @@ import dev.chiffonupdater.core.state.LocalState;
 import dev.chiffonupdater.core.state.ManagedFileRecord;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -57,6 +63,7 @@ public final class TransactionStager {
 
     private final DownloadEngine downloadEngine;
     private final SafeZipExtractor zipExtractor;
+    private final BundleExtractor bundleExtractor;
     private final FfmpegInstaller ffmpegInstaller;
     private final McefRuntimeInstaller mcefInstaller;
     private final PathSafetyPolicy pathPolicy;
@@ -83,8 +90,9 @@ public final class TransactionStager {
     ) {
         this.downloadEngine = Objects.requireNonNull(downloadEngine, "downloadEngine");
         this.zipExtractor = Objects.requireNonNull(zipExtractor, "zipExtractor");
+        this.bundleExtractor = new BundleExtractor(Objects.requireNonNull(pathPolicy, "pathPolicy"));
         this.ffmpegInstaller = Objects.requireNonNull(ffmpegInstaller, "ffmpegInstaller");
-        this.pathPolicy = Objects.requireNonNull(pathPolicy, "pathPolicy");
+        this.pathPolicy = pathPolicy;
         this.mcefInstaller = new McefRuntimeInstaller(downloadEngine, pathPolicy);
         this.integrityChecker = Objects.requireNonNull(integrityChecker, "integrityChecker");
         this.diskSpaceChecker = Objects.requireNonNull(diskSpaceChecker, "diskSpaceChecker");
@@ -189,10 +197,89 @@ public final class TransactionStager {
 
         boolean committedJournal = false;
         try {
-            // 1. Concurrent download of direct files + zip archives
-            List<DownloadRequest> requests = new ArrayList<>(directDownloads.size() + zipOps.size());
+            List<JournalOperation> journalOps = new ArrayList<>();
+            long totalStagedBytes = 0L;
+
+            // 1a. Generic sharded bundle download & verified extraction with transparent single-file fallback
+            BundleSelectionPlanner.BundleDownloadPlan bundlePlan = BundleSelectionPlanner.plan(
+                    directDownloads,
+                    plan.availableBundles()
+            );
+            List<PlannedOperation> effectiveDirectDownloads = new ArrayList<>(bundlePlan.individualOperations());
+            if (bundlePlan.usesAnyBundle()) {
+                Path stagingBundlesDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "bundles");
+                pathPolicy.verifyDirectoryNotSymlink(stagingBundlesDir);
+                Files.createDirectories(stagingBundlesDir);
+
+                for (BundleSelectionPlanner.SelectedBundle selected : bundlePlan.selectedBundles()) {
+                    BundleSpec bundle = selected.bundle();
+                    Path bundleArchiveDest = pathPolicy.resolveInsideTrustedDir(stagingBundlesDir, bundle.id() + ".zip");
+                    List<URI> bundleMirrors = resolveMirrorUrls(plan.mirrorBaseUris(), bundle.path());
+                    String authPath = HandshakeDownloadAuthorizer.extractFilesObjectPath(bundle.url());
+                    DownloadRequest bundleReq = new DownloadRequest(
+                            bundle.path(),
+                            bundle.url(),
+                            bundleMirrors,
+                            bundleArchiveDest,
+                            HashAlgorithm.SHA256,
+                            bundle.sha256(),
+                            Math.max(maxFileBytes, bundle.sizeBytes()),
+                            authPath != null ? authPath : bundle.path(),
+                            bundle.sizeBytes()
+                    );
+
+                    boolean bundleSucceeded = false;
+                    try {
+                        DownloadResult bundleRes = downloadEngine.download(bundleReq, progress);
+                        List<BundleExtractor.RequestedEntry> reqEntries = new ArrayList<>(selected.matchedOperations().size());
+                        for (PlannedOperation op : selected.matchedOperations()) {
+                            reqEntries.add(new BundleExtractor.RequestedEntry(
+                                    op.targetRelativePath(),
+                                    op.hashAlgorithm(),
+                                    op.expectedHash(),
+                                    op.packFileSpec().preserve()
+                            ));
+                        }
+                        BundleExtractor.ExtractionResult extracted = bundleExtractor.verifyAndExtractSelected(
+                                bundleRes.destination(),
+                                bundle,
+                                normalizedRoot,
+                                stagingFilesDir,
+                                reqEntries
+                        );
+                        totalStagedBytes += bundleRes.bytesDownloaded();
+                        for (BundleExtractor.ExtractedFile ef : extracted.extractedFiles()) {
+                            String stagedRel = toRelativePosix(normalizedRoot, ef.stagedFile());
+                            journalOps.add(new JournalOperation(
+                                    JournalOperation.Type.REPLACE,
+                                    ef.targetRelativePath(),
+                                    stagedRel,
+                                    ef.verifiedAlgorithm(),
+                                    ef.verifiedHash(),
+                                    ef.sizeBytes(),
+                                    null
+                            ));
+                        }
+                        bundleSucceeded = true;
+                    } catch (SecurityPolicyException spe) {
+                        // Never silently swallow path traversal / symlink / protected-path violations!
+                        throw spe;
+                    } catch (IOException | RuntimeException bundleFailure) {
+                        // Corrupt or unavailable bundle archive: transparently fall back to individual verified downloads
+                        effectiveDirectDownloads.addAll(selected.matchedOperations());
+                    } finally {
+                        AtomicFileOps.deleteQuietly(bundleArchiveDest);
+                    }
+                    if (!bundleSucceeded) {
+                        // Fallback operations already appended to effectiveDirectDownloads
+                    }
+                }
+            }
+
+            // 1b. Concurrent download of remaining direct files + dense zip archives
+            List<DownloadRequest> requests = new ArrayList<>(effectiveDirectDownloads.size() + zipOps.size());
             Map<String, PlannedOperation> directOpByLabel = new LinkedHashMap<>();
-            for (PlannedOperation op : directDownloads) {
+            for (PlannedOperation op : effectiveDirectDownloads) {
                 Path stagedDest = pathPolicy.resolveInsideTrustedDir(stagingFilesDir, op.targetRelativePath());
                 String authPath = HandshakeDownloadAuthorizer.extractFilesObjectPath(op.packFileSpec().primaryUrl());
                 requests.add(new DownloadRequest(
@@ -237,7 +324,6 @@ public final class TransactionStager {
                 throw new IOException("下载结果数量不完整（期望 " + requests.size() + "，实际 " + downloadResults.size() + "），请重试");
             }
             Map<String, DownloadResult> resultByLabel = new LinkedHashMap<>();
-            long totalStagedBytes = 0L;
             for (DownloadResult res : downloadResults) {
                 if (res == null) {
                     throw new IOException("下载阶段返回空结果，暂存不完整，请重试");
@@ -246,10 +332,8 @@ public final class TransactionStager {
                 totalStagedBytes += res.bytesDownloaded();
             }
 
-            List<JournalOperation> journalOps = new ArrayList<>();
-
             // Add REPLACE journal entries for direct files
-            for (PlannedOperation op : directDownloads) {
+            for (PlannedOperation op : effectiveDirectDownloads) {
                 DownloadResult res = resultByLabel.get(op.targetRelativePath());
                 if (res == null || res.destination() == null || !Files.isRegularFile(res.destination(), LinkOption.NOFOLLOW_LINKS)) {
                     throw new IOException("文件 " + op.targetRelativePath() + " 下载不完整（暂存文件缺失），请重试");
@@ -624,6 +708,17 @@ public final class TransactionStager {
                 deleteEmptyDirectoriesQuietly(stagingDir);
             }
         }
+    }
+
+    private static List<URI> resolveMirrorUrls(List<URI> mirrorBaseUris, String relativePath) {
+        if (mirrorBaseUris == null || mirrorBaseUris.isEmpty()) {
+            return List.of();
+        }
+        List<URI> mirrors = new ArrayList<>(mirrorBaseUris.size());
+        for (URI base : mirrorBaseUris) {
+            mirrors.add(PackUrlEncoder.resolveRelative(base, relativePath));
+        }
+        return mirrors;
     }
 
     private static void cleanNonResumableStagingFiles(Path stagingDir) {

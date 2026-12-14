@@ -4,10 +4,13 @@ import dev.chiffonupdater.cli.CliArgs;
 import dev.chiffonupdater.cli.CliException;
 import dev.chiffonupdater.cli.build.ReleaseBuilder;
 import dev.chiffonupdater.cli.util.KeyFiles;
+import dev.chiffonupdater.core.bundle.BundlePackConfig;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.download.DownloadConfig;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonValue;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 
@@ -53,15 +56,20 @@ public final class BuildCommand {
             "--optional-groups",
             "--agreement",
             "--mc-version",
+            "--loader-type",
+            "--loader-version",
             "--neoforge-min",
             "--neoforge-max",
             "--java-min",
+            "--java-major",
             "--upgrade-guide-url",
             "--max-file-bytes",
             "--default-max-file-bytes",
-            "--assumed-instance-root"
+            "--assumed-instance-root",
+            "--bundle-threshold-bytes",
+            "--bundle-max-shard-bytes"
     );
-    private static final Set<String> BOOLEAN_FLAGS = Set.of("--rehash", "--clean", "--dry-run", "--skip-dep-check");
+    private static final Set<String> BOOLEAN_FLAGS = Set.of("--rehash", "--clean", "--dry-run", "--skip-dep-check", "--no-bundles");
 
     private BuildCommand() {
     }
@@ -137,6 +145,19 @@ public final class BuildCommand {
         boolean rehash = args.hasFlag("--rehash");
         boolean clean = args.hasFlag("--clean");
         boolean skipDepCheck = args.hasFlag("--skip-dep-check");
+        boolean disableBundles = args.hasFlag("--no-bundles");
+        long bundleThreshold = args.getOptionalPositiveLong("--bundle-threshold-bytes")
+                .orElse(BundlePackConfig.DEFAULT_MAX_SINGLE_FILE_BYTES);
+        long bundleMaxShard = args.getOptionalPositiveLong("--bundle-max-shard-bytes")
+                .orElse(BundlePackConfig.DEFAULT_TARGET_SHARD_BYTES);
+        BundlePackConfig bundlePackConfig;
+        try {
+            bundlePackConfig = disableBundles
+                    ? BundlePackConfig.disabled()
+                    : BundlePackConfig.validatedUserConfig(true, bundleThreshold, bundleMaxShard);
+        } catch (IllegalArgumentException e) {
+            throw CliException.usage("Invalid bundle configuration: " + e.getMessage());
+        }
 
         EnvironmentSpec cliEnvOverrides = parseCliEnvironmentOverrides(args);
 
@@ -164,7 +185,8 @@ public final class BuildCommand {
                         agreementBaseDir,
                         cliEnvOverrides,
                         skipDepCheck,
-                        mcefRuntimeJson
+                        mcefRuntimeJson,
+                        bundlePackConfig
                 ),
                 out,
                 err
@@ -194,9 +216,11 @@ public final class BuildCommand {
         if (result.writtenEnvironment().isPresent()) {
             EnvironmentSpec env = result.writtenEnvironment().get();
             out.println("  environment      : mc=" + env.minecraft().orElse("*")
-                    + ", neoforge_min=" + env.neoforgeMin().orElse("*")
+                    + (env.loader().isPresent() ? ", loader=" + env.loader().get().displayString() : "")
+                    + (env.neoforgeMin().isPresent() ? ", neoforge_min=" + env.neoforgeMin().get() : "")
                     + (env.neoforgeMax().isPresent() ? ", neoforge_max=" + env.neoforgeMax().get() : "")
-                    + (env.javaMin().isPresent() ? ", java_min=" + env.javaMin().getAsInt() : "")
+                    + (env.javaMajor().isPresent() ? ", java_major=" + env.javaMajor().getAsInt()
+                            : (env.javaMin().isPresent() ? ", java_min=" + env.javaMin().getAsInt() : ""))
                     + (env.upgradeGuideUrl().isPresent() ? ", guide=" + env.upgradeGuideUrl().get() : ""));
         }
         out.println("  client_index     : " + result.indexFileName() + " (sha256=" + result.indexSha256() + ")");
@@ -255,21 +279,23 @@ public final class BuildCommand {
 
     private static EnvironmentSpec parseCliEnvironmentOverrides(CliArgs args) {
         Optional<String> mc = args.getOptional("--mc-version");
+        Optional<String> loaderTypeRaw = args.getOptional("--loader-type");
+        Optional<String> loaderVerRaw = args.getOptional("--loader-version");
+        Optional<LoaderSpec> loader = Optional.empty();
+        if (loaderTypeRaw.isPresent()) {
+            try {
+                ModLoaderType lt = ModLoaderType.parseDeclared(loaderTypeRaw.get());
+                loader = Optional.of(new LoaderSpec(lt, loaderVerRaw.orElse("")));
+            } catch (IllegalArgumentException e) {
+                throw CliException.usage("Invalid --loader-type: " + e.getMessage());
+            }
+        } else if (loaderVerRaw.isPresent()) {
+            throw CliException.usage("--loader-version requires --loader-type (forge | neoforge | fabric | vanilla)");
+        }
         Optional<String> nfMin = args.getOptional("--neoforge-min");
         Optional<String> nfMax = args.getOptional("--neoforge-max");
-        OptionalInt javaMin = OptionalInt.empty();
-        Optional<String> javaRaw = args.getOptional("--java-min");
-        if (javaRaw.isPresent()) {
-            try {
-                int v = Integer.parseInt(javaRaw.get().trim());
-                if (v <= 0 || v > 999) {
-                    throw CliException.usage("Invalid --java-min: must be between 1 and 999");
-                }
-                javaMin = OptionalInt.of(v);
-            } catch (NumberFormatException e) {
-                throw CliException.usage("Invalid integer for --java-min: " + javaRaw.get());
-            }
-        }
+        OptionalInt javaMin = parseBoundedJavaOption(args, "--java-min");
+        OptionalInt javaMajor = parseBoundedJavaOption(args, "--java-major");
         Optional<URI> guideUrl = Optional.empty();
         Optional<String> guideRaw = args.getOptional("--upgrade-guide-url");
         if (guideRaw.isPresent()) {
@@ -279,8 +305,24 @@ public final class BuildCommand {
                 throw CliException.usage("Invalid HTTPS URL for --upgrade-guide-url: " + e.getMessage());
             }
         }
-        EnvironmentSpec spec = new EnvironmentSpec(mc, nfMin, nfMax, javaMin, guideUrl);
+        EnvironmentSpec spec = new EnvironmentSpec(mc, loader, nfMin, nfMax, javaMin, javaMajor, guideUrl);
         return spec.isEmpty() ? null : spec;
+    }
+
+    private static OptionalInt parseBoundedJavaOption(CliArgs args, String optionName) {
+        Optional<String> raw = args.getOptional(optionName);
+        if (raw.isEmpty()) {
+            return OptionalInt.empty();
+        }
+        try {
+            int v = Integer.parseInt(raw.get().trim());
+            if (v <= 0 || v > 999) {
+                throw CliException.usage("Invalid " + optionName + ": must be between 1 and 999");
+            }
+            return OptionalInt.of(v);
+        } catch (NumberFormatException e) {
+            throw CliException.usage("Invalid integer for " + optionName + ": " + raw.get());
+        }
     }
 
     public static String usage() {
@@ -298,17 +340,23 @@ public final class BuildCommand {
                   --ffmpeg <file.json>           Platform FFmpeg manifest JSON
                   --optional-groups <file.json>  Optional groups array JSON
                   --agreement <file.json>        Optional pre-download Terms/Privacy agreement JSON ({version, title, content_file, external_links})
-                  --mc-version <ver>             Override environment.minecraft (default: extracted from pack.toml)
+                  --mc-version <ver>             Override environment.minecraft_version (default: extracted from pack.toml)
+                  --loader-type <type>           Loader type: neoforge | forge | fabric | vanilla (default: inferred from pack.toml)
+                  --loader-version <ver>         Loader version paired with --loader-type
                   --neoforge-min <ver>           Override environment.neoforge_min (default: extracted from pack.toml)
                   --neoforge-max <ver>           Optional environment.neoforge_max upper bound
                   --java-min <int>               Optional environment.java_min major version (e.g. 21)
+                  --java-major <int>             Optional environment.java_major target Java major version (e.g. 8, 17, 21, 25)
                   --upgrade-guide-url <https://> Optional environment.upgrade_guide_url (HTTPS only)
                   --max-file-bytes <bytes>       Explicit max_file_bytes for release.json
                   --assumed-instance-root <dir>  Extra base path used for FR-7.3 <=220 total length check
                   --rehash                       Recompute hashes from disk instead of failing on stale index.toml
                   --clean                        Clear existing output directory before emitting release files
                   --dry-run                      Print dual-target classification summary and file ownership without writing to disk
-                  --skip-dep-check               Skip build-time NeoForge mod dependency closure validation
+                  --skip-dep-check               Skip build-time mod dependency closure validation
+                  --no-bundles                   Disable sharded small-file ZIP bundle generation
+                  --bundle-threshold-bytes <n>   Max single file size eligible for bundle sharding (default: 2 MiB)
+                  --bundle-max-shard-bytes <n>   Target shard size in bytes (4 MiB..32 MiB, default: 12 MiB)
 
                 Pre-flight checks abort the build on:
                   - Sensitive files: chiffon-updater-server.json, chiffon-server/, or any *.priv

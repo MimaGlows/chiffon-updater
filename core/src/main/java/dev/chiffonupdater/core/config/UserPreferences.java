@@ -18,12 +18,38 @@ public record UserPreferences(
         boolean disableWebBackground,
         boolean dismissSetupWizard,
         Map<String, Boolean> optionalGroupSelections,
-        Map<String, Boolean> optionalItemSelections
+        Map<String, Boolean> optionalItemSelections,
+        Map<String, TrustedSourceRecord> trustedSources
 ) {
     public static final boolean DEFAULT_AUTO_RESTART = false;
     public static final long DEFAULT_BANDWIDTH_LIMIT_KBPS = 0L;
     public static final boolean DEFAULT_DISABLE_WEB_BACKGROUND = false;
     public static final boolean DEFAULT_DISMISS_SETUP_WIZARD = false;
+
+    public UserPreferences(
+            String preferredMirrorId,
+            Integer maxConcurrency,
+            long bandwidthLimitKbps,
+            boolean autoRestartAfterUpdate,
+            SourceOverrideConfig sourceOverride,
+            boolean disableWebBackground,
+            boolean dismissSetupWizard,
+            Map<String, Boolean> optionalGroupSelections,
+            Map<String, Boolean> optionalItemSelections
+    ) {
+        this(
+                preferredMirrorId,
+                maxConcurrency,
+                bandwidthLimitKbps,
+                autoRestartAfterUpdate,
+                sourceOverride,
+                disableWebBackground,
+                dismissSetupWizard,
+                optionalGroupSelections,
+                optionalItemSelections,
+                Map.of()
+        );
+    }
 
     public UserPreferences(
             String preferredMirrorId,
@@ -44,6 +70,7 @@ public record UserPreferences(
                 disableWebBackground,
                 dismissSetupWizard,
                 optionalGroupSelections,
+                Map.of(),
                 Map.of()
         );
     }
@@ -66,6 +93,7 @@ public record UserPreferences(
                 disableWebBackground,
                 dismissSetupWizard,
                 Map.of(),
+                Map.of(),
                 Map.of()
         );
     }
@@ -86,6 +114,8 @@ public record UserPreferences(
                 sourceOverride,
                 disableWebBackground,
                 DEFAULT_DISMISS_SETUP_WIZARD,
+                Map.of(),
+                Map.of(),
                 Map.of()
         );
     }
@@ -105,6 +135,8 @@ public record UserPreferences(
                 sourceOverride,
                 DEFAULT_DISABLE_WEB_BACKGROUND,
                 DEFAULT_DISMISS_SETUP_WIZARD,
+                Map.of(),
+                Map.of(),
                 Map.of()
         );
     }
@@ -140,6 +172,17 @@ public record UserPreferences(
             }
             optionalItemSelections = Collections.unmodifiableMap(copy);
         }
+        if (trustedSources == null || trustedSources.isEmpty()) {
+            trustedSources = Map.of();
+        } else {
+            Map<String, TrustedSourceRecord> copy = new LinkedHashMap<>();
+            for (Map.Entry<String, TrustedSourceRecord> entry : trustedSources.entrySet()) {
+                if (entry.getKey() != null && !entry.getKey().isBlank() && entry.getValue() != null) {
+                    copy.put(entry.getKey().trim(), entry.getValue());
+                }
+            }
+            trustedSources = Collections.unmodifiableMap(copy);
+        }
     }
 
     public static UserPreferences defaults() {
@@ -151,6 +194,7 @@ public record UserPreferences(
                 SourceOverrideConfig.DISABLED,
                 DEFAULT_DISABLE_WEB_BACKGROUND,
                 DEFAULT_DISMISS_SETUP_WIZARD,
+                Map.of(),
                 Map.of(),
                 Map.of()
         );
@@ -176,7 +220,8 @@ public record UserPreferences(
                 disableWebBackground,
                 dismissSetupWizard,
                 optionalGroupSelections,
-                optionalItemSelections
+                optionalItemSelections,
+                trustedSources
         );
     }
 
@@ -196,7 +241,8 @@ public record UserPreferences(
                 nextDisableWebBackground,
                 dismissSetupWizard,
                 optionalGroupSelections,
-                optionalItemSelections
+                optionalItemSelections,
+                trustedSources
         );
     }
 
@@ -210,7 +256,8 @@ public record UserPreferences(
                 nextDisableWebBackground,
                 dismissSetupWizard,
                 optionalGroupSelections,
-                optionalItemSelections
+                optionalItemSelections,
+                trustedSources
         );
     }
 
@@ -224,7 +271,8 @@ public record UserPreferences(
                 disableWebBackground,
                 dismissSetupWizard,
                 optionalGroupSelections,
-                optionalItemSelections
+                optionalItemSelections,
+                trustedSources
         );
     }
 
@@ -238,7 +286,8 @@ public record UserPreferences(
                 disableWebBackground,
                 nextDismissSetupWizard,
                 optionalGroupSelections,
-                optionalItemSelections
+                optionalItemSelections,
+                trustedSources
         );
     }
 
@@ -252,7 +301,8 @@ public record UserPreferences(
                 disableWebBackground,
                 dismissSetupWizard,
                 nextSelections,
-                optionalItemSelections
+                optionalItemSelections,
+                trustedSources
         );
     }
 
@@ -266,7 +316,31 @@ public record UserPreferences(
                 disableWebBackground,
                 dismissSetupWizard,
                 optionalGroupSelections,
-                nextItemSelections
+                nextItemSelections,
+                trustedSources
         );
+    }
+
+    public UserPreferences withTrustedSources(Map<String, TrustedSourceRecord> nextTrustedSources) {
+        return new UserPreferences(
+                preferredMirrorId,
+                maxConcurrency,
+                bandwidthLimitKbps,
+                autoRestartAfterUpdate,
+                sourceOverride,
+                disableWebBackground,
+                dismissSetupWizard,
+                optionalGroupSelections,
+                optionalItemSelections,
+                nextTrustedSources
+        );
+    }
+
+    public UserPreferences withTrustedSource(String sourceId, TrustedSourceRecord record) {
+        Objects.requireNonNull(sourceId, "sourceId");
+        Objects.requireNonNull(record, "record");
+        Map<String, TrustedSourceRecord> merged = new LinkedHashMap<>(trustedSources);
+        merged.put(sourceId.trim(), record);
+        return withTrustedSources(merged);
     }
 }

@@ -1,16 +1,20 @@
 package dev.chiffonupdater.core.manifest;
 
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.EnvironmentVersion;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.ffmpeg.RuntimePlatform;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.mcef.McefPlatformSpec;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PackVersion;
 import dev.chiffonupdater.core.security.PathSafetyPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
+import dev.chiffonupdater.core.security.SensitiveFilePolicy;
 
 import java.net.URI;
 import java.time.OffsetDateTime;
@@ -81,6 +85,8 @@ public final class ReleaseManifestParser {
         Map<String, McefRuntimeArtifact> mcefRuntime = parseMcefRuntimeMap(root, urlValidator, optionalGroups, optionalItems);
         List<OptionalGroupSpec> effectiveOptionalGroups = enforceRestartModeForMcefGroups(optionalGroups, mcefRuntime);
         List<OptionalItemSpec> effectiveOptionalItems = enforceRestartModeForMcefItems(optionalItems, mcefRuntime);
+        List<BundleSpec> bundles = parseBundles(root, "bundles", urlValidator);
+        List<BundleSpec> serverBundles = parseBundles(root, "server_bundles", urlValidator);
 
         return new ReleaseManifest(
                 schemaVersion,
@@ -100,7 +106,9 @@ public final class ReleaseManifestParser {
                 packId,
                 mcefRuntime,
                 optionalCategories,
-                effectiveOptionalItems
+                effectiveOptionalItems,
+                bundles,
+                serverBundles
         );
     }
 
@@ -134,17 +142,57 @@ public final class ReleaseManifestParser {
             throw manifestError("'environment' must be an object");
         }
 
-        Optional<String> minecraft = Optional.empty();
-        JsonValue mcVal = obj.get("minecraft");
-        if (mcVal != null && !(mcVal instanceof JsonValue.JsonNull)) {
-            if (!(mcVal instanceof JsonValue.JsonString mcStr)) {
-                throw manifestError("'environment.minecraft' must be a string");
+        Optional<String> minecraftLegacy = parseOptionalMcVersionField(obj, "minecraft");
+        Optional<String> minecraftStd = parseOptionalMcVersionField(obj, "minecraft_version");
+        if (minecraftLegacy.isPresent() && minecraftStd.isPresent()
+                && !minecraftLegacy.get().equalsIgnoreCase(minecraftStd.get())) {
+            throw manifestError("Conflicting 'environment.minecraft' (" + minecraftLegacy.get()
+                    + ") and 'environment.minecraft_version' (" + minecraftStd.get() + ")");
+        }
+        Optional<String> minecraft = minecraftStd.isPresent() ? minecraftStd : minecraftLegacy;
+
+        Optional<LoaderSpec> loader = Optional.empty();
+        JsonValue loaderVal = obj.get("loader");
+        if (loaderVal != null && !(loaderVal instanceof JsonValue.JsonNull)) {
+            if (!(loaderVal instanceof JsonValue.JsonObject loaderObj)) {
+                throw manifestError("'environment.loader' must be an object");
             }
-            if (!mcStr.value().isBlank()) {
+            String rawType = requireNonBlankString(loaderObj, "type", "environment.loader.type");
+            ModLoaderType loaderType;
+            try {
+                loaderType = ModLoaderType.parseDeclared(rawType);
+            } catch (IllegalArgumentException e) {
+                throw manifestError("Invalid 'environment.loader.type': " + e.getMessage(), e);
+            }
+            String loaderVer = "";
+            JsonValue lvVal = loaderObj.get("version");
+            if (lvVal != null && !(lvVal instanceof JsonValue.JsonNull)) {
+                if (!(lvVal instanceof JsonValue.JsonString lvStr)) {
+                    throw manifestError("'environment.loader.version' must be a string");
+                }
+                loaderVer = lvStr.value().trim();
+            }
+            if (!loaderVer.isEmpty()) {
                 try {
-                    minecraft = Optional.of(EnvironmentVersion.validateMinecraftVersion(mcStr.value().trim()));
+                    EnvironmentVersion.validateMinecraftVersion(loaderVer);
                 } catch (IllegalArgumentException e) {
-                    throw manifestError("Invalid 'environment.minecraft': " + e.getMessage(), e);
+                    throw manifestError("Invalid 'environment.loader.version': " + e.getMessage(), e);
+                }
+            }
+            loader = Optional.of(new LoaderSpec(loaderType, loaderVer));
+        }
+
+        Optional<String> neoforgeLegacyVersion = Optional.empty();
+        JsonValue nfVerVal = obj.get("neoforge_version");
+        if (nfVerVal != null && !(nfVerVal instanceof JsonValue.JsonNull)) {
+            if (!(nfVerVal instanceof JsonValue.JsonString nfStr)) {
+                throw manifestError("'environment.neoforge_version' must be a string");
+            }
+            if (!nfStr.value().isBlank()) {
+                try {
+                    neoforgeLegacyVersion = Optional.of(EnvironmentVersion.parse(nfStr.value().trim()).raw());
+                } catch (IllegalArgumentException e) {
+                    throw manifestError("Invalid 'environment.neoforge_version': " + e.getMessage(), e);
                 }
             }
         }
@@ -164,6 +212,10 @@ public final class ReleaseManifestParser {
                     throw manifestError("Invalid 'environment.neoforge_min': " + e.getMessage(), e);
                 }
             }
+        }
+        if (neoforgeMin.isEmpty() && neoforgeLegacyVersion.isPresent()) {
+            neoforgeMin = neoforgeLegacyVersion;
+            parsedMin = EnvironmentVersion.parse(neoforgeLegacyVersion.get());
         }
 
         Optional<String> neoforgeMax = Optional.empty();
@@ -188,23 +240,8 @@ public final class ReleaseManifestParser {
                     + ") must not exceed 'environment.neoforge_max' (" + parsedMax.raw() + ")");
         }
 
-        OptionalInt javaMin = OptionalInt.empty();
-        JsonValue javaVal = obj.get("java_min");
-        if (javaVal != null && !(javaVal instanceof JsonValue.JsonNull)) {
-            if (!(javaVal instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
-                throw manifestError("'environment.java_min' must be a positive integer");
-            }
-            int parsed;
-            try {
-                parsed = num.asIntExact();
-            } catch (NumberFormatException e) {
-                throw manifestError("'environment.java_min' out of integer range", e);
-            }
-            if (parsed <= 0 || parsed > 999) {
-                throw manifestError("'environment.java_min' must be between 1 and 999, got " + parsed);
-            }
-            javaMin = OptionalInt.of(parsed);
-        }
+        OptionalInt javaMin = parseOptionalJavaMajorField(obj, "java_min");
+        OptionalInt javaMajor = parseOptionalJavaMajorField(obj, "java_major");
 
         Optional<URI> upgradeGuideUrl = Optional.empty();
         JsonValue guideVal = obj.get("upgrade_guide_url");
@@ -221,8 +258,48 @@ public final class ReleaseManifestParser {
             }
         }
 
-        EnvironmentSpec spec = new EnvironmentSpec(minecraft, neoforgeMin, neoforgeMax, javaMin, upgradeGuideUrl);
+        EnvironmentSpec spec = new EnvironmentSpec(
+                minecraft, loader, neoforgeMin, neoforgeMax, javaMin, javaMajor, upgradeGuideUrl
+        );
         return spec.isEmpty() ? Optional.empty() : Optional.of(spec);
+    }
+
+    private static Optional<String> parseOptionalMcVersionField(JsonValue.JsonObject obj, String field) {
+        JsonValue mcVal = obj.get(field);
+        if (mcVal == null || mcVal instanceof JsonValue.JsonNull) {
+            return Optional.empty();
+        }
+        if (!(mcVal instanceof JsonValue.JsonString mcStr)) {
+            throw manifestError("'environment." + field + "' must be a string");
+        }
+        if (mcStr.value().isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(EnvironmentVersion.validateMinecraftVersion(mcStr.value().trim()));
+        } catch (IllegalArgumentException e) {
+            throw manifestError("Invalid 'environment." + field + "': " + e.getMessage(), e);
+        }
+    }
+
+    private static OptionalInt parseOptionalJavaMajorField(JsonValue.JsonObject obj, String field) {
+        JsonValue javaVal = obj.get(field);
+        if (javaVal == null || javaVal instanceof JsonValue.JsonNull) {
+            return OptionalInt.empty();
+        }
+        if (!(javaVal instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("'environment." + field + "' must be a positive integer");
+        }
+        int parsed;
+        try {
+            parsed = num.asIntExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("'environment." + field + "' out of integer range", e);
+        }
+        if (parsed <= 0 || parsed > 999) {
+            throw manifestError("'environment." + field + "' must be between 1 and 999, got " + parsed);
+        }
+        return OptionalInt.of(parsed);
     }
 
     private static Optional<AgreementManifest> parseAgreement(JsonValue.JsonObject root) {
@@ -993,6 +1070,124 @@ public final class ReleaseManifestParser {
             ));
         }
         return list;
+    }
+
+    private static List<BundleSpec> parseBundles(
+            JsonValue.JsonObject root,
+            String fieldName,
+            UrlValidator urlValidator
+    ) {
+        JsonValue val = root.get(fieldName);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return List.of();
+        }
+        if (!(val instanceof JsonValue.JsonArray arr)) {
+            throw manifestError("'" + fieldName + "' must be an array");
+        }
+        PathSafetyPolicy pathPolicy = new PathSafetyPolicy();
+        List<BundleSpec> out = new ArrayList<>(arr.size());
+        Set<String> seenIds = new LinkedHashSet<>();
+        for (int i = 0; i < arr.size(); i++) {
+            String prefix = fieldName + "[" + i + "]";
+            if (!(arr.get(i) instanceof JsonValue.JsonObject obj)) {
+                throw manifestError("'" + prefix + "' must be an object");
+            }
+            String id = requireNonBlankString(obj, "id", prefix + ".id").trim();
+            if (!seenIds.add(id)) {
+                throw manifestError("Duplicate bundle id '" + id + "' in '" + fieldName + "'");
+            }
+            String path = requireNonBlankString(obj, "path", prefix + ".path").trim();
+            validateArchiveEntryPath(path, prefix + ".path");
+            if (!path.startsWith("bundles/")) {
+                throw manifestError("Field '" + prefix + ".path' must reside under 'bundles/', got: " + path);
+            }
+            String rawUrl = requireNonBlankString(obj, "url", prefix + ".url").trim();
+            URI url = validateHostUrl(rawUrl, prefix + ".url", urlValidator);
+            String sha256 = requireSha256(obj, "sha256", prefix + ".sha256");
+            long sizeBytes = requireNonNegativeLong(obj, "size_bytes", prefix + ".size_bytes");
+            long uncompressedBytes = parseOptionalNonNegativeLong(obj, "uncompressed_bytes", prefix + ".uncompressed_bytes")
+                    .orElse(sizeBytes);
+
+            String optionalGroup = null;
+            JsonValue ogVal = obj.get("optional_group");
+            if (ogVal != null && !(ogVal instanceof JsonValue.JsonNull)) {
+                if (!(ogVal instanceof JsonValue.JsonString s)) {
+                    throw manifestError("Field '" + prefix + ".optional_group' must be a string");
+                }
+                if (!s.value().isBlank()) {
+                    optionalGroup = s.value().trim();
+                }
+            }
+
+            String optionalItemId = null;
+            JsonValue oiVal = obj.get("optional_item_id");
+            if (oiVal != null && !(oiVal instanceof JsonValue.JsonNull)) {
+                if (!(oiVal instanceof JsonValue.JsonString s)) {
+                    throw manifestError("Field '" + prefix + ".optional_item_id' must be a string");
+                }
+                if (!s.value().isBlank()) {
+                    optionalItemId = s.value().trim();
+                }
+            }
+
+            JsonValue entriesVal = obj.get("entries");
+            if (!(entriesVal instanceof JsonValue.JsonArray entriesArr) || entriesArr.isEmpty()) {
+                throw manifestError("Field '" + prefix + ".entries' must be a non-empty array");
+            }
+            List<BundleSpec.Entry> entries = new ArrayList<>(entriesArr.size());
+            Set<String> seenEntryLower = new LinkedHashSet<>();
+            for (int j = 0; j < entriesArr.size(); j++) {
+                String ePrefix = prefix + ".entries[" + j + "]";
+                if (!(entriesArr.get(j) instanceof JsonValue.JsonObject eo)) {
+                    throw manifestError("'" + ePrefix + "' must be an object");
+                }
+                String rawEntryPath = requireNonBlankString(eo, "path", ePrefix + ".path").trim();
+                String normEntryPath;
+                try {
+                    normEntryPath = pathPolicy.validateManifestRelativePath(rawEntryPath);
+                    pathPolicy.enforceNotProtectedPath(normEntryPath);
+                } catch (SecurityPolicyException e) {
+                    throw manifestError("Invalid '" + ePrefix + ".path': " + e.getMessage(), e);
+                }
+                if (normEntryPath.toLowerCase(Locale.ROOT).startsWith("saves/")) {
+                    throw manifestError("Field '" + ePrefix + ".path' cannot reference saves/: " + normEntryPath);
+                }
+                if (SensitiveFilePolicy.isHardBlockedSensitivePath(normEntryPath)) {
+                    throw manifestError("Field '" + ePrefix + ".path' references forbidden sensitive file: " + normEntryPath);
+                }
+                if (!seenEntryLower.add(normEntryPath.toLowerCase(Locale.ROOT))) {
+                    throw manifestError("Duplicate entry path '" + normEntryPath + "' in '" + prefix + ".entries'");
+                }
+                String entrySha = requireSha256(eo, "sha256", ePrefix + ".sha256");
+                long entrySize = parseOptionalNonNegativeLong(eo, "size_bytes", ePrefix + ".size_bytes").orElse(0L);
+                entries.add(new BundleSpec.Entry(normEntryPath, entrySha, entrySize));
+            }
+
+            out.add(new BundleSpec(
+                    id, path, url, sha256, sizeBytes, uncompressedBytes, optionalGroup, optionalItemId, entries
+            ));
+        }
+        return out;
+    }
+
+    private static long requireNonNegativeLong(JsonValue.JsonObject obj, String key, String fieldPath) {
+        JsonValue val = obj.get(key);
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            throw manifestError("Required integer field '" + fieldPath + "' is missing");
+        }
+        if (!(val instanceof JsonValue.JsonNumber num) || !num.isInteger()) {
+            throw manifestError("Field '" + fieldPath + "' must be a non-negative integer");
+        }
+        long parsed;
+        try {
+            parsed = num.asLongExact();
+        } catch (NumberFormatException e) {
+            throw manifestError("Field '" + fieldPath + "' is out of long range", e);
+        }
+        if (parsed < 0L) {
+            throw manifestError("Field '" + fieldPath + "' must not be negative, got " + parsed);
+        }
+        return parsed;
     }
 
     private static long requireTotalBytesOrUnknown(JsonValue.JsonObject obj, String key, String fieldPath) {

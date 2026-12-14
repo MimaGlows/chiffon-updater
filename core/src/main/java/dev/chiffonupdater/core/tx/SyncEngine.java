@@ -470,7 +470,8 @@ public final class SyncEngine {
                 stateLoad,
                 opts.repairMode(),
                 desiredMcefRuntime
-        ).withBackupMoves(effectiveBackupMoves);
+        ).withBackupMoves(effectiveBackupMoves)
+                .withBundles(manifest.bundles(), config.mirrors());
         if (progress != null) {
             progress.setChangeSummary(plan.summary());
         }

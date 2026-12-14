@@ -2,6 +2,9 @@ package dev.chiffonupdater.server.workbench;
 
 import dev.chiffonupdater.core.bootstrap.BootstrapManifest;
 import dev.chiffonupdater.core.bootstrap.BootstrapManifestParser;
+import dev.chiffonupdater.core.bundle.BundlePackConfig;
+import dev.chiffonupdater.core.bundle.BundlePacker;
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.config.VerifyConfig;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.Ed25519Verifier;
@@ -72,6 +75,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -199,14 +203,20 @@ public final class WorkspacePublisher implements AutoCloseable {
     private final WorkspaceStore store;
     private final PublishRuntime runtime;
     private final Clock clock;
+    private final BundlePackConfig bundlePackConfig;
     private final ExecutorService executor;
     private final AtomicBoolean busy = new AtomicBoolean(false);
     private final Map<String, PublishJobSnapshot> jobs = new ConcurrentHashMap<>();
 
     public WorkspacePublisher(WorkspaceStore store, PublishRuntime runtime, Clock clock) {
+        this(store, runtime, clock, BundlePackConfig.defaults());
+    }
+
+    public WorkspacePublisher(WorkspaceStore store, PublishRuntime runtime, Clock clock, BundlePackConfig bundlePackConfig) {
         this.store = Objects.requireNonNull(store, "store");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.bundlePackConfig = bundlePackConfig != null ? bundlePackConfig : BundlePackConfig.defaults();
         this.executor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "chiffon-workbench-publisher");
             t.setDaemon(true);
@@ -748,6 +758,28 @@ public final class WorkspacePublisher implements AutoCloseable {
                 maxObservedBytes = stageBrandingAssetIfPresent(imgRel, clientEntries, jobStagingDir, maxObservedBytes);
             }
 
+            // 2f. Generic deterministic sharded bundles (strictly isolated between client and server)
+            List<BundleSpec> clientBundles = BundlePacker.pack(
+                    collectBundleInputs(clientEntries, jobStagingDir),
+                    jobStagingDir,
+                    packBaseUrl,
+                    bundlePackConfig,
+                    pathPolicy
+            );
+            List<BundleSpec> serverBundles = BundlePacker.pack(
+                    collectBundleInputs(serverEntries, jobStagingDir),
+                    jobStagingDir,
+                    packBaseUrl,
+                    bundlePackConfig,
+                    pathPolicy
+            );
+            for (BundleSpec b : clientBundles) {
+                maxObservedBytes = Math.max(maxObservedBytes, b.sizeBytes());
+            }
+            for (BundleSpec b : serverBundles) {
+                maxObservedBytes = Math.max(maxObservedBytes, b.sizeBytes());
+            }
+
             // Sort index entries deterministically and emit index-client, index-server, pack.toml
             Comparator<PackwizTomlWriter.IndexEntryData> order = Comparator.comparing(
                     e -> e.alias() != null ? e.alias() : e.file()
@@ -765,7 +797,10 @@ public final class WorkspacePublisher implements AutoCloseable {
 
             Map<String, String> packVersions = new LinkedHashMap<>();
             packVersions.put("minecraft", ws.pack().mcVersion());
-            packVersions.put("neoforge", ws.pack().neoforgeVersion());
+            String packLoaderKey = ws.pack().loaderType().packTomlVersionKey();
+            if (packLoaderKey != null && !ws.pack().loaderVersion().isBlank()) {
+                packVersions.put(packLoaderKey, ws.pack().loaderVersion());
+            }
 
             byte[] packTomlBytes = PackwizTomlWriter.writePackToml(
                     ws.pack().name(),
@@ -837,11 +872,10 @@ public final class WorkspacePublisher implements AutoCloseable {
                 agreementManifestJson = new JsonValue.JsonObject(agObj);
             }
 
-            EnvironmentSpec envSpec = new EnvironmentSpec(
-                    Optional.of(ws.pack().mcVersion()),
-                    Optional.of(ws.pack().neoforgeVersion()),
-                    Optional.empty(),
-                    OptionalInt.of(21),
+            EnvironmentSpec envSpec = EnvironmentSpec.standardized(
+                    ws.pack().mcVersion(),
+                    ws.pack().toLoaderSpec(),
+                    OptionalInt.of(ws.pack().effectiveJavaMajor()),
                     Optional.empty()
             );
 
@@ -851,6 +885,11 @@ public final class WorkspacePublisher implements AutoCloseable {
 
             URI packUrl = PackUrlEncoder.resolveRelative(packBaseUrl, "pack.toml");
             URI serverIndexUrl = PackUrlEncoder.resolveRelative(packBaseUrl, serverIndexFile);
+
+            JsonValue.JsonArray clientBundlesJson = clientBundles.isEmpty()
+                    ? null : ReleaseManifestWriter.bundlesToJson(clientBundles);
+            JsonValue.JsonArray serverBundlesJson = serverBundles.isEmpty()
+                    ? null : ReleaseManifestWriter.bundlesToJson(serverBundles);
 
             JsonValue.JsonObject releaseObj = ReleaseManifestWriter.buildReleaseJsonObject(
                     targetVersion,
@@ -872,7 +911,9 @@ public final class WorkspacePublisher implements AutoCloseable {
                     mcefJson,
                     ws.pack().packId(),
                     optionalCategoriesJson,
-                    optionalItemsJson
+                    optionalItemsJson,
+                    clientBundlesJson,
+                    serverBundlesJson
             );
 
             byte[] releaseJsonBytes = JsonWriter.writePrettyBytes(releaseObj);
@@ -1071,15 +1112,19 @@ public final class WorkspacePublisher implements AutoCloseable {
         }
         PackTomlIndexInfo packInfo = PackTomlParser.parse(packTomlBytes);
 
-        // Verify client index
-        verifySingleIndex(stagingDir, packInfo.file(), packInfo.hash(), pathPolicy, hostPolicy, signedHttpOrigin);
+        // Verify client index & client bundles
+        IndexToml parsedClientIdx = verifySingleIndex(stagingDir, packInfo.file(), packInfo.hash(), pathPolicy, hostPolicy, signedHttpOrigin);
+        verifyStagedBundles(stagingDir, parsedRelease.bundles(), parsedClientIdx, false, pathPolicy);
 
-        // Verify server index
+        // Verify server index & server bundles
         if (parsedRelease.serverIndex().isPresent()) {
             URI srvUri = parsedRelease.serverIndex().get().url();
             String srvPath = srvUri.getRawPath();
             String srvFile = srvPath.substring(srvPath.lastIndexOf('/') + 1);
-            verifySingleIndex(stagingDir, srvFile, parsedRelease.serverIndex().get().sha256(), pathPolicy, hostPolicy, signedHttpOrigin);
+            IndexToml parsedServerIdx = verifySingleIndex(stagingDir, srvFile, parsedRelease.serverIndex().get().sha256(), pathPolicy, hostPolicy, signedHttpOrigin);
+            verifyStagedBundles(stagingDir, parsedRelease.serverBundles(), parsedServerIdx, true, pathPolicy);
+        } else if (!parsedRelease.serverBundles().isEmpty()) {
+            throw new PublishFailureException("integrity_error", "release.json declares server_bundles without server_index");
         }
 
         // Verify optional agreement file
@@ -1107,7 +1152,7 @@ public final class WorkspacePublisher implements AutoCloseable {
         }
     }
 
-    private static void verifySingleIndex(
+    private static IndexToml verifySingleIndex(
             Path stagingDir,
             String indexFilename,
             String expectedIndexSha256,
@@ -1143,6 +1188,128 @@ public final class WorkspacePublisher implements AutoCloseable {
                 }
             }
         }
+        return parsedIdx;
+    }
+
+    /**
+     * Step 5 bundle self-check: verifies every declared {@code bundles/bundle-*.zip} exists, matches
+     * archive {@code sha256} and {@code size_bytes}, and every entry inside the ZIP matches both
+     * {@code BundleSpec} and the corresponding {@code index-client} / {@code index-server} entry
+     * (including strict optional-scope isolation).
+     */
+    static void verifyStagedBundles(
+            Path stagingDir,
+            List<BundleSpec> bundles,
+            IndexToml targetIndex,
+            boolean isServerSide,
+            PathSafetyPolicy pathPolicy
+    ) throws IOException {
+        if (bundles == null || bundles.isEmpty()) {
+            return;
+        }
+        Map<String, IndexFileEntry> indexByTargetLower = new LinkedHashMap<>();
+        for (IndexFileEntry entry : targetIndex.files()) {
+            if (!entry.metafile() && !entry.extract()) {
+                indexByTargetLower.put(entry.effectiveLocalRelativePath().toLowerCase(Locale.ROOT), entry);
+            }
+        }
+        byte[] buf = new byte[16 * 1024];
+        for (BundleSpec bundle : bundles) {
+            if (isServerSide && bundle.isOptionalScoped()) {
+                throw new PublishFailureException("integrity_error",
+                        "Server bundle '" + bundle.id() + "' must not carry optional group/item scope");
+            }
+            Path bundlePath = PathSafetyPolicy.resolveInsideDirectoryNoSymlinks(stagingDir, bundle.path());
+            if (!Files.isRegularFile(bundlePath, LinkOption.NOFOLLOW_LINKS)) {
+                throw new PublishFailureException("integrity_error",
+                        "Missing staged bundle archive: " + bundle.path());
+            }
+            long actualSize = Files.size(bundlePath);
+            if (actualSize != bundle.sizeBytes()) {
+                throw new PublishFailureException("integrity_error",
+                        "Bundle size mismatch for '" + bundle.path() + "': expected " + bundle.sizeBytes()
+                                + " but got " + actualSize);
+            }
+            String actualBundleSha = HashUtil.sha256Hex(bundlePath);
+            if (!HashUtil.constantTimeEqualsHex(bundle.sha256(), actualBundleSha)) {
+                throw new PublishFailureException("integrity_error",
+                        "Bundle SHA-256 mismatch for '" + bundle.path() + "'");
+            }
+
+            Map<String, BundleSpec.Entry> declaredByLower = bundle.entriesByLowerPath();
+            Set<String> seenInZip = new LinkedHashSet<>();
+            try (ZipFile zipFile = new ZipFile(bundlePath.toFile(), StandardCharsets.UTF_8)) {
+                var en = zipFile.entries();
+                while (en.hasMoreElements()) {
+                    ZipEntry ze = en.nextElement();
+                    if (ze.isDirectory()) {
+                        continue;
+                    }
+                    String entryPath = pathPolicy.validateManifestRelativePath(ze.getName());
+                    String lower = entryPath.toLowerCase(Locale.ROOT);
+                    BundleSpec.Entry declared = declaredByLower.get(lower);
+                    if (declared == null) {
+                        throw new PublishFailureException("integrity_error",
+                                "Bundle '" + bundle.id() + "' contains undeclared entry '" + entryPath + "'");
+                    }
+                    seenInZip.add(lower);
+                    java.security.MessageDigest digest = HashUtil.newDigest(HashAlgorithm.SHA256);
+                    try (InputStream in = zipFile.getInputStream(ze)) {
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            digest.update(buf, 0, n);
+                        }
+                    }
+                    String entryActualSha = HashUtil.formatHex(digest.digest());
+                    if (!HashUtil.constantTimeEqualsHex(declared.sha256(), entryActualSha)) {
+                        throw new PublishFailureException("integrity_error",
+                                "Bundle '" + bundle.id() + "' entry '" + entryPath + "' SHA-256 mismatch");
+                    }
+                    IndexFileEntry idxEntry = indexByTargetLower.get(lower);
+                    if (idxEntry == null) {
+                        throw new PublishFailureException("integrity_error",
+                                "Bundle '" + bundle.id() + "' entry '" + entryPath + "' is absent from target index");
+                    }
+                    if (idxEntry.hashFormat() == HashAlgorithm.SHA256
+                            && !HashUtil.constantTimeEqualsHex(idxEntry.hash(), entryActualSha)) {
+                        throw new PublishFailureException("integrity_error",
+                                "Bundle '" + bundle.id() + "' entry '" + entryPath + "' hash diverges from index");
+                    }
+                    if (!Objects.equals(bundle.optionalGroup(), idxEntry.group())
+                            || !Objects.equals(bundle.optionalItemId(), idxEntry.optionalItemId())) {
+                        throw new PublishFailureException("integrity_error",
+                                "Bundle '" + bundle.id() + "' entry '" + entryPath + "' violates optional scope isolation");
+                    }
+                }
+            }
+            if (seenInZip.size() != declaredByLower.size()) {
+                throw new PublishFailureException("integrity_error",
+                        "Bundle '" + bundle.id() + "' is missing one or more declared entries in ZIP");
+            }
+        }
+    }
+
+    private static List<BundlePacker.PackInput> collectBundleInputs(
+            List<PackwizTomlWriter.IndexEntryData> indexEntries,
+            Path stagingDir
+    ) {
+        List<BundlePacker.PackInput> inputs = new ArrayList<>();
+        for (PackwizTomlWriter.IndexEntryData e : indexEntries) {
+            if (e.metafile() || e.extract()) {
+                continue;
+            }
+            String targetRel = (e.alias() != null && !e.alias().isBlank()) ? e.alias() : e.file();
+            Path diskFile = PathSafetyPolicy.resolveInsideDirectoryNoSymlinks(stagingDir, e.file());
+            inputs.add(new BundlePacker.PackInput(
+                    targetRel,
+                    diskFile,
+                    e.sha256(),
+                    e.sizeBytes(),
+                    e.group(),
+                    e.optionalItemId()
+            ));
+        }
+        return inputs;
     }
 
     /**
@@ -1242,8 +1409,8 @@ public final class WorkspacePublisher implements AutoCloseable {
                 WorkspaceModels.PackMetadata p = cur.pack();
                 WorkspaceModels.PackMetadata nextPack = new WorkspaceModels.PackMetadata(
                         p.name(), p.packId(), publishedVersion, p.channel(),
-                        p.mcVersion(), p.neoforgeVersion(), p.maintainer(),
-                        p.announcementTitle(), p.announcementBody()
+                        p.mcVersion(), p.loaderType(), p.loaderVersion(), p.javaMajor(),
+                        p.maintainer(), p.announcementTitle(), p.announcementBody()
                 );
                 return new WorkspaceModels.WorkspaceState(
                         cur.schemaVersion(), cur.updatedAt(), cur.setup(), nextPack,

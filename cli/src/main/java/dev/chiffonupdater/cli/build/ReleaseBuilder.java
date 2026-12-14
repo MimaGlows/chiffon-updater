@@ -3,10 +3,14 @@ package dev.chiffonupdater.cli.build;
 import dev.chiffonupdater.cli.CliException;
 import dev.chiffonupdater.cli.util.CliUrlValidator;
 import dev.chiffonupdater.cli.util.TomlWriter;
+import dev.chiffonupdater.core.bundle.BundlePackConfig;
+import dev.chiffonupdater.core.bundle.BundlePacker;
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.crypto.HashUtil;
 import dev.chiffonupdater.core.download.AtomicFileOps;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.EnvironmentVersion;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
@@ -14,6 +18,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.markdown.AnnouncementDocument;
 import dev.chiffonupdater.core.markdown.MarkdownAnnouncementParser;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.packwiz.IndexFileEntry;
 import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.security.HostPolicy;
@@ -72,8 +77,41 @@ public final class ReleaseBuilder {
             Path agreementBaseDir,
             EnvironmentSpec environmentOverrides,
             boolean skipDepCheck,
-            JsonValue.JsonObject mcefRuntimeJson
+            JsonValue.JsonObject mcefRuntimeJson,
+            BundlePackConfig bundlePackConfig
     ) {
+        public BuildRequest(
+                Path packDir,
+                Path outDir,
+                String baseUrl,
+                String keyId,
+                String versionOverride,
+                String channel,
+                String publishedOverride,
+                Map<String, String> announcementTitles,
+                Map<String, String> announcementBodies,
+                JsonValue.JsonObject ffmpegJson,
+                JsonValue.JsonArray optionalGroupsJson,
+                OptionalLong explicitMaxFileBytes,
+                long defaultMaxFileBytes,
+                Path assumedInstanceRoot,
+                boolean rehash,
+                boolean cleanOutDir,
+                boolean dryRun,
+                JsonValue.JsonObject agreementJson,
+                Path agreementBaseDir,
+                EnvironmentSpec environmentOverrides,
+                boolean skipDepCheck,
+                JsonValue.JsonObject mcefRuntimeJson
+        ) {
+            this(
+                    packDir, outDir, baseUrl, keyId, versionOverride, channel, publishedOverride,
+                    announcementTitles, announcementBodies, ffmpegJson, optionalGroupsJson,
+                    explicitMaxFileBytes, defaultMaxFileBytes, assumedInstanceRoot, rehash, cleanOutDir, dryRun,
+                    agreementJson, agreementBaseDir, environmentOverrides, skipDepCheck, mcefRuntimeJson,
+                    BundlePackConfig.defaults()
+            );
+        }
         public BuildRequest(
                 Path packDir,
                 Path outDir,
@@ -481,6 +519,8 @@ public final class ReleaseBuilder {
             optionalRulesById.put(rule.id(), rule);
         }
         List<dev.chiffonupdater.core.manifest.OptionalItemSpec> builtOptionalItems = new ArrayList<>();
+        List<BundlePacker.PackInput> clientBundleInputs = new ArrayList<>();
+        List<BundlePacker.PackInput> serverBundleInputs = new ArrayList<>();
 
         for (PackPreFlightChecker.CheckedEntry checked : report.entries()) {
             IndexFileEntry src = checked.indexEntry();
@@ -586,6 +626,16 @@ public final class ReleaseBuilder {
                             clientGroup,
                             optionalItemId
                     ));
+                    if (!src.extract()) {
+                        clientBundleInputs.add(new BundlePacker.PackInput(
+                                checked.clientTargetPath(),
+                                checked.sourceDiskPath(),
+                                checked.sha256(),
+                                checked.byteSize(),
+                                clientGroup,
+                                optionalItemId
+                        ));
+                    }
                 }
                 // Hard isolation guardrail: optional entries MUST NEVER enter index-server-*.toml
                 if (checked.classification().includeInServer() && matchedOptionalGroup == null) {
@@ -600,6 +650,16 @@ public final class ReleaseBuilder {
                             src.extractDir(),
                             checked.byteSize()
                     ));
+                    if (!src.extract()) {
+                        serverBundleInputs.add(new BundlePacker.PackInput(
+                                checked.serverTargetPath(),
+                                checked.sourceDiskPath(),
+                                checked.sha256(),
+                                checked.byteSize(),
+                                null,
+                                null
+                        ));
+                    }
                 }
                 directCount++;
             }
@@ -651,7 +711,25 @@ public final class ReleaseBuilder {
         // Optional pre-download Terms of Use & Privacy Policy (--agreement)
         PreparedAgreement preparedAgreement = prepareAgreement(request.agreementJson(), request.agreementBaseDir(), request.packDir());
 
-        // Build release.json (§12.2 + optional server_index + optional agreement + optional environment)
+        // Generic sharded small-file bundles (strictly isolated between client and server)
+        BundlePackConfig effBundleConfig = request.bundlePackConfig() != null
+                ? request.bundlePackConfig()
+                : BundlePackConfig.defaults();
+        dev.chiffonupdater.core.security.PathSafetyPolicy bundlePathPolicy =
+                new dev.chiffonupdater.core.security.PathSafetyPolicy();
+        Path bundleOutDir = request.dryRun() ? null : outDir;
+        List<BundleSpec> clientBundles = BundlePacker.pack(
+                clientBundleInputs, bundleOutDir, baseUri, effBundleConfig, bundlePathPolicy
+        );
+        List<BundleSpec> serverBundles = BundlePacker.pack(
+                serverBundleInputs, bundleOutDir, baseUri, effBundleConfig, bundlePathPolicy
+        );
+        JsonValue.JsonArray clientBundlesJson = clientBundles.isEmpty()
+                ? null : dev.chiffonupdater.core.manifest.ReleaseManifestWriter.bundlesToJson(clientBundles);
+        JsonValue.JsonArray serverBundlesJson = serverBundles.isEmpty()
+                ? null : dev.chiffonupdater.core.manifest.ReleaseManifestWriter.bundlesToJson(serverBundles);
+
+        // Build release.json (§12.2 + optional server_index + optional agreement + optional environment + optional bundles)
         URI packUrl = PackUrlEncoder.resolveRelative(baseUri, "pack.toml");
         URI serverIndexUrl = PackUrlEncoder.resolveRelative(baseUri, serverIndexFileName);
         JsonValue.JsonObject releaseObj = buildReleaseJsonObject(
@@ -673,7 +751,9 @@ public final class ReleaseBuilder {
                 resolvedEnvironment.map(EnvironmentSpec::toJsonObject).orElse(null),
                 mcefRuntimeOutputJson,
                 optionalCategoriesJson,
-                optionalItemsJson
+                optionalItemsJson,
+                clientBundlesJson,
+                serverBundlesJson
         );
 
         byte[] releaseJsonBytes = JsonWriter.writePrettyBytes(releaseObj);
@@ -1017,7 +1097,9 @@ public final class ReleaseBuilder {
             JsonValue.JsonObject environmentJson,
             JsonValue.JsonObject mcefRuntimeJson,
             JsonValue.JsonArray optionalCategoriesJson,
-            JsonValue.JsonArray optionalItemsJson
+            JsonValue.JsonArray optionalItemsJson,
+            JsonValue.JsonArray bundlesJson,
+            JsonValue.JsonArray serverBundlesJson
     ) {
         return dev.chiffonupdater.core.manifest.ReleaseManifestWriter.buildReleaseJsonObject(
                 version,
@@ -1039,7 +1121,9 @@ public final class ReleaseBuilder {
                 mcefRuntimeJson,
                 null,
                 optionalCategoriesJson,
-                optionalItemsJson
+                optionalItemsJson,
+                bundlesJson,
+                serverBundlesJson
         );
     }
 
@@ -1214,9 +1298,11 @@ public final class ReleaseBuilder {
             Optional<EnvironmentSpec> cliOverride
     ) {
         String minecraft = null;
+        LoaderSpec loader = null;
         String neoforgeMin = null;
         String neoforgeMax = null;
         OptionalInt javaMin = OptionalInt.empty();
+        OptionalInt javaMajor = OptionalInt.empty();
         URI upgradeGuideUrl = null;
 
         if (packTomlVersions != null) {
@@ -1225,26 +1311,52 @@ public final class ReleaseBuilder {
                 minecraft = mc.trim();
             }
             String nf = packTomlVersions.get("neoforge");
+            String fg = packTomlVersions.get("forge");
+            String fb = packTomlVersions.get("fabric");
+            if (fb == null || fb.isBlank()) {
+                fb = packTomlVersions.get("fabric-loader");
+            }
             if (nf != null && !nf.isBlank()) {
                 neoforgeMin = nf.trim();
+                loader = LoaderSpec.neoforge(nf.trim());
+            } else if (fg != null && !fg.isBlank()) {
+                loader = LoaderSpec.forge(fg.trim());
+            } else if (fb != null && !fb.isBlank()) {
+                loader = LoaderSpec.fabric(fb.trim());
             }
         }
 
         if (buildRulesOverride != null && buildRulesOverride.isPresent()) {
             EnvironmentSpec o = buildRulesOverride.get();
             if (o.minecraft().isPresent()) minecraft = o.minecraft().get();
+            if (o.loader().isPresent()) {
+                loader = o.loader().get();
+                if (loader.type() != ModLoaderType.NEOFORGE) {
+                    neoforgeMin = null;
+                    neoforgeMax = null;
+                }
+            }
             if (o.neoforgeMin().isPresent()) neoforgeMin = o.neoforgeMin().get();
             if (o.neoforgeMax().isPresent()) neoforgeMax = o.neoforgeMax().get();
             if (o.javaMin().isPresent()) javaMin = o.javaMin();
+            if (o.javaMajor().isPresent()) javaMajor = o.javaMajor();
             if (o.upgradeGuideUrl().isPresent()) upgradeGuideUrl = o.upgradeGuideUrl().get();
         }
 
         if (cliOverride != null && cliOverride.isPresent()) {
             EnvironmentSpec o = cliOverride.get();
             if (o.minecraft().isPresent()) minecraft = o.minecraft().get();
+            if (o.loader().isPresent()) {
+                loader = o.loader().get();
+                if (loader.type() != ModLoaderType.NEOFORGE) {
+                    neoforgeMin = null;
+                    neoforgeMax = null;
+                }
+            }
             if (o.neoforgeMin().isPresent()) neoforgeMin = o.neoforgeMin().get();
             if (o.neoforgeMax().isPresent()) neoforgeMax = o.neoforgeMax().get();
             if (o.javaMin().isPresent()) javaMin = o.javaMin();
+            if (o.javaMajor().isPresent()) javaMajor = o.javaMajor();
             if (o.upgradeGuideUrl().isPresent()) upgradeGuideUrl = o.upgradeGuideUrl().get();
         }
 
@@ -1287,6 +1399,12 @@ public final class ReleaseBuilder {
                 throw CliException.failure("environment.java_min must be between 1 and 999, got " + j);
             }
         }
+        if (javaMajor.isPresent()) {
+            int j = javaMajor.getAsInt();
+            if (j <= 0 || j > 999) {
+                throw CliException.failure("environment.java_major must be between 1 and 999, got " + j);
+            }
+        }
 
         if (upgradeGuideUrl != null) {
             try {
@@ -1298,9 +1416,11 @@ public final class ReleaseBuilder {
 
         EnvironmentSpec result = new EnvironmentSpec(
                 Optional.ofNullable(minecraft),
+                Optional.ofNullable(loader),
                 Optional.ofNullable(neoforgeMin),
                 Optional.ofNullable(neoforgeMax),
                 javaMin,
+                javaMajor,
                 Optional.ofNullable(upgradeGuideUrl)
         );
         return result.isEmpty() ? Optional.empty() : Optional.of(result);

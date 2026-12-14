@@ -1,5 +1,6 @@
 package dev.chiffonupdater.core.manifest;
 
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.json.JsonValue;
 
 import java.util.ArrayList;
@@ -83,6 +84,56 @@ public final class ReleaseManifestWriter {
             JsonValue.JsonArray optionalCategoriesJson,
             JsonValue.JsonArray optionalItemsJson
     ) {
+        return buildReleaseJsonObject(
+                version,
+                channel,
+                publishedRaw,
+                keyId,
+                packUrl,
+                packSha256,
+                serverIndexUrl,
+                serverIndexSha256,
+                serverFileCount,
+                titles,
+                bodies,
+                ffmpegJson,
+                maxFileBytes,
+                optionalGroupsJson,
+                agreementManifestJson,
+                environmentJson,
+                mcefRuntimeJson,
+                packId,
+                optionalCategoriesJson,
+                optionalItemsJson,
+                null,
+                null
+        );
+    }
+
+    public static JsonValue.JsonObject buildReleaseJsonObject(
+            String version,
+            String channel,
+            String publishedRaw,
+            String keyId,
+            String packUrl,
+            String packSha256,
+            String serverIndexUrl,
+            String serverIndexSha256,
+            int serverFileCount,
+            Map<String, String> titles,
+            Map<String, String> bodies,
+            JsonValue.JsonObject ffmpegJson,
+            OptionalLong maxFileBytes,
+            JsonValue.JsonArray optionalGroupsJson,
+            JsonValue.JsonObject agreementManifestJson,
+            JsonValue.JsonObject environmentJson,
+            JsonValue.JsonObject mcefRuntimeJson,
+            String packId,
+            JsonValue.JsonArray optionalCategoriesJson,
+            JsonValue.JsonArray optionalItemsJson,
+            JsonValue.JsonArray bundlesJson,
+            JsonValue.JsonArray serverBundlesJson
+    ) {
         Objects.requireNonNull(version, "version");
         Objects.requireNonNull(channel, "channel");
         Objects.requireNonNull(publishedRaw, "publishedRaw");
@@ -154,7 +205,29 @@ public final class ReleaseManifestWriter {
             root.put("mcef_runtime", mcefRuntimeJson);
         }
 
+        if (bundlesJson != null && !bundlesJson.isEmpty()) {
+            root.put("bundles", bundlesJson);
+        }
+
+        if (serverBundlesJson != null && !serverBundlesJson.isEmpty()) {
+            root.put("server_bundles", serverBundlesJson);
+        }
+
         return new JsonValue.JsonObject(root);
+    }
+
+    /**
+     * Serializes {@link BundleSpec} entries for {@code release.json} {@code bundles[]} / {@code server_bundles[]}.
+     */
+    public static JsonValue.JsonArray bundlesToJson(List<BundleSpec> bundles) {
+        if (bundles == null || bundles.isEmpty()) {
+            return new JsonValue.JsonArray(List.of());
+        }
+        List<JsonValue> arr = new ArrayList<>(bundles.size());
+        for (BundleSpec b : bundles) {
+            arr.add(b.toJsonObject());
+        }
+        return new JsonValue.JsonArray(arr);
     }
 
     public static JsonValue.JsonObject toStringObject(Map<String, String> map) {

@@ -7,8 +7,8 @@ import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ApplyMode;
-import dev.chiffonupdater.core.mod.NeoForgeModMetadata;
-import dev.chiffonupdater.core.mod.NeoForgeModMetadataParser;
+import dev.chiffonupdater.core.mod.UniversalModMetadata;
+import dev.chiffonupdater.core.mod.UniversalModMetadataParser;
 import dev.chiffonupdater.core.packwiz.GlobPathMatcher;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.saves.SaveArchiveInspector;
@@ -190,12 +190,12 @@ public final class WorkspaceStore {
         String id = "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         String assetRel = "mods/" + id + "-" + filename;
 
-        Optional<NeoForgeModMetadata> parsed = NeoForgeModMetadataParser.parseJar(stagedSourceFile, filename, false);
-        String modId = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().modId() : null).orElse(stripJarExtension(filename));
-        String displayName = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().displayName() : null).orElse(filename);
-        String version = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().version() : "").orElse("");
-        ModSide side = parsed.map(NeoForgeModMetadata::inferredSide).orElse(ModSide.BOTH);
-        boolean serverOnly = parsed.map(NeoForgeModMetadata::serverOnlyHint).orElse(false);
+        UniversalModMetadata parsed = UniversalModMetadataParser.parseJar(stagedSourceFile, filename, false);
+        String modId = !parsed.degradedFallback() ? parsed.modId() : stripJarExtension(filename);
+        String displayName = !parsed.degradedFallback() ? parsed.displayName() : filename;
+        String version = parsed.version();
+        ModSide side = parsed.toPackwizSide();
+        boolean serverOnly = parsed.serverOnlyHint();
 
         synchronized (lock) {
             WorkspaceModels.WorkspaceState current = loadLocked();
@@ -808,14 +808,14 @@ public final class WorkspaceStore {
         assertRegularNonSymlinkBounded(stagedSourceFile, MAX_MOD_UPLOAD_BYTES, "Mod JAR");
         assertZipMagic(stagedSourceFile, filename);
 
-        Optional<NeoForgeModMetadata> parsed = NeoForgeModMetadataParser.parseJar(stagedSourceFile, filename, false);
-        String modId = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().modId() : null).orElse(stripJarExtension(filename));
+        UniversalModMetadata parsed = UniversalModMetadataParser.parseJar(stagedSourceFile, filename, false);
+        String modId = !parsed.degradedFallback() ? parsed.modId() : stripJarExtension(filename);
         String displayName = (displayNameOverride != null && !displayNameOverride.isBlank())
                 ? displayNameOverride.trim()
-                : parsed.map(m -> m.primaryMod() != null ? m.primaryMod().displayName() : null).orElse(filename);
-        String version = parsed.map(m -> m.primaryMod() != null ? m.primaryMod().version() : "").orElse("");
-        ModSide side = parsed.map(NeoForgeModMetadata::inferredSide).orElse(ModSide.BOTH);
-        boolean serverOnly = parsed.map(NeoForgeModMetadata::serverOnlyHint).orElse(false);
+                : (!parsed.degradedFallback() ? parsed.displayName() : filename);
+        String version = parsed.version();
+        ModSide side = parsed.toPackwizSide();
+        boolean serverOnly = parsed.serverOnlyHint();
 
         if (side == ModSide.SERVER) {
             throw new IllegalArgumentException("Server-only mod '" + displayName + "' cannot be added to client optional mods");

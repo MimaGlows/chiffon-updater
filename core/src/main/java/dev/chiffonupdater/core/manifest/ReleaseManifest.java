@@ -1,5 +1,6 @@
 package dev.chiffonupdater.core.manifest;
 
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 
 import java.time.OffsetDateTime;
@@ -32,9 +33,55 @@ public record ReleaseManifest(
         Optional<String> packId,
         Map<String, McefRuntimeArtifact> mcefRuntime,
         List<OptionalCategorySpec> optionalCategories,
-        List<OptionalItemSpec> optionalItems
+        List<OptionalItemSpec> optionalItems,
+        List<BundleSpec> bundles,
+        List<BundleSpec> serverBundles
 ) {
     public static final int CURRENT_SCHEMA_VERSION = 1;
+
+    public ReleaseManifest(
+            int schemaVersion,
+            String version,
+            String channel,
+            OffsetDateTime published,
+            String publishedRaw,
+            String keyId,
+            PackReference pack,
+            Optional<AnnouncementContent> announcement,
+            Map<String, FfmpegArtifact> ffmpeg,
+            OptionalLong maxFileBytes,
+            List<OptionalGroupSpec> optionalGroups,
+            Optional<ServerIndexReference> serverIndex,
+            Optional<AgreementManifest> agreement,
+            Optional<EnvironmentSpec> environment,
+            Optional<String> packId,
+            Map<String, McefRuntimeArtifact> mcefRuntime,
+            List<OptionalCategorySpec> optionalCategories,
+            List<OptionalItemSpec> optionalItems
+    ) {
+        this(
+                schemaVersion,
+                version,
+                channel,
+                published,
+                publishedRaw,
+                keyId,
+                pack,
+                announcement,
+                ffmpeg,
+                maxFileBytes,
+                optionalGroups,
+                serverIndex,
+                agreement,
+                environment,
+                packId,
+                mcefRuntime,
+                optionalCategories,
+                optionalItems,
+                List.of(),
+                List.of()
+        );
+    }
 
     public ReleaseManifest(
             int schemaVersion,
@@ -262,6 +309,8 @@ public record ReleaseManifest(
         mcefRuntime = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNullElse(mcefRuntime, Map.of())));
         optionalCategories = List.copyOf(Objects.requireNonNullElse(optionalCategories, List.of()));
         optionalItems = List.copyOf(Objects.requireNonNullElse(optionalItems, List.of()));
+        bundles = List.copyOf(Objects.requireNonNullElse(bundles, List.of()));
+        serverBundles = List.copyOf(Objects.requireNonNullElse(serverBundles, List.of()));
     }
 
     public boolean hasOptionalContent() {

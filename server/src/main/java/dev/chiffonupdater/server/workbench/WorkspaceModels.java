@@ -1,8 +1,11 @@
 package dev.chiffonupdater.server.workbench;
 
+import dev.chiffonupdater.core.env.EnvironmentSpec;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.manifest.OptionalCategory;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.packwiz.ModSide;
 
 import java.util.ArrayList;
@@ -181,7 +184,9 @@ public final class WorkspaceModels {
             String version,
             String channel,
             String mcVersion,
-            String neoforgeVersion,
+            ModLoaderType loaderType,
+            String loaderVersion,
+            Integer javaMajor,
             String maintainer,
             Map<String, String> announcementTitle,
             Map<String, String> announcementBody
@@ -192,11 +197,42 @@ public final class WorkspaceModels {
                 "1.0.0",
                 "stable",
                 "1.21.1",
+                ModLoaderType.NEOFORGE,
                 "21.1.264",
+                null,
                 "",
                 Map.of(),
                 Map.of()
         );
+
+        /**
+         * Backward-compatible 9-argument NeoForge constructor preserved for existing callers and tests.
+         */
+        public PackMetadata(
+                String name,
+                String packId,
+                String version,
+                String channel,
+                String mcVersion,
+                String neoforgeVersion,
+                String maintainer,
+                Map<String, String> announcementTitle,
+                Map<String, String> announcementBody
+        ) {
+            this(
+                    name,
+                    packId,
+                    version,
+                    channel,
+                    mcVersion,
+                    ModLoaderType.NEOFORGE,
+                    (neoforgeVersion == null || neoforgeVersion.isBlank()) ? "21.1.264" : neoforgeVersion.trim(),
+                    null,
+                    maintainer,
+                    announcementTitle,
+                    announcementBody
+            );
+        }
 
         public PackMetadata {
             name = (name == null || name.isBlank()) ? "My Modpack" : name.trim();
@@ -204,10 +240,37 @@ public final class WorkspaceModels {
             version = (version == null || version.isBlank()) ? "1.0.0" : version.trim();
             channel = (channel == null || channel.isBlank()) ? "stable" : channel.trim();
             mcVersion = (mcVersion == null || mcVersion.isBlank()) ? "1.21.1" : mcVersion.trim();
-            neoforgeVersion = (neoforgeVersion == null || neoforgeVersion.isBlank()) ? "21.1.264" : neoforgeVersion.trim();
+            loaderType = (loaderType == null || loaderType == ModLoaderType.UNKNOWN)
+                    ? ModLoaderType.NEOFORGE
+                    : loaderType;
+            if (loaderType == ModLoaderType.VANILLA) {
+                loaderVersion = "";
+            } else {
+                loaderVersion = (loaderVersion == null || loaderVersion.isBlank())
+                        ? (loaderType == ModLoaderType.NEOFORGE ? "21.1.264" : "")
+                        : loaderVersion.trim();
+            }
+            if (javaMajor != null && (javaMajor <= 0 || javaMajor > 999)) {
+                throw new IllegalArgumentException("java_major must be between 1 and 999, got " + javaMajor);
+            }
             maintainer = maintainer != null ? maintainer.trim() : "";
             announcementTitle = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNullElse(announcementTitle, Map.of())));
             announcementBody = Collections.unmodifiableMap(new LinkedHashMap<>(Objects.requireNonNullElse(announcementBody, Map.of())));
+        }
+
+        /**
+         * Backward-compatible NeoForge version accessor (returns {@link #loaderVersion()} for NeoForge, else {@code ""}).
+         */
+        public String neoforgeVersion() {
+            return loaderType == ModLoaderType.NEOFORGE ? loaderVersion : "";
+        }
+
+        public LoaderSpec toLoaderSpec() {
+            return new LoaderSpec(loaderType, loaderVersion);
+        }
+
+        public int effectiveJavaMajor() {
+            return javaMajor != null ? javaMajor : EnvironmentSpec.inferDefaultJavaMajor(mcVersion);
         }
 
         public JsonValue.JsonObject toJson() {
@@ -217,7 +280,14 @@ public final class WorkspaceModels {
             m.put("version", new JsonValue.JsonString(version));
             m.put("channel", new JsonValue.JsonString(channel));
             m.put("mc_version", new JsonValue.JsonString(mcVersion));
-            m.put("neoforge_version", new JsonValue.JsonString(neoforgeVersion));
+            m.put("minecraft_version", new JsonValue.JsonString(mcVersion));
+            m.put("loader", toLoaderSpec().toJsonObject());
+            if (loaderType == ModLoaderType.NEOFORGE) {
+                m.put("neoforge_version", new JsonValue.JsonString(loaderVersion));
+            }
+            if (javaMajor != null) {
+                m.put("java_major", JsonValue.JsonNumber.of(javaMajor));
+            }
             m.put("maintainer", new JsonValue.JsonString(maintainer));
             Map<String, JsonValue> ann = new LinkedHashMap<>();
             ann.put("title", stringMapJson(announcementTitle));
@@ -236,13 +306,39 @@ public final class WorkspaceModels {
                 titles = readStringMap(ann.get("title"));
                 bodies = readStringMap(ann.get("body"));
             }
+            String mc = optStr(obj, "minecraft_version", null);
+            if (mc == null || mc.isBlank()) {
+                mc = optStr(obj, "mc_version", "1.21.1");
+            }
+            ModLoaderType lType = ModLoaderType.NEOFORGE;
+            String lVer = optStr(obj, "neoforge_version", "21.1.264");
+            if (obj.get("loader") instanceof JsonValue.JsonObject loaderObj) {
+                String rawType = optStr(loaderObj, "type", null);
+                if (rawType != null && !rawType.isBlank()) {
+                    lType = ModLoaderType.parseDeclared(rawType);
+                }
+                lVer = optStr(loaderObj, "version", "");
+            }
+            Integer javaMaj = null;
+            JsonValue jmVal = obj.get("java_major");
+            if (jmVal instanceof JsonValue.JsonNumber n && n.isInteger()) {
+                try {
+                    int parsed = n.asIntExact();
+                    if (parsed > 0 && parsed <= 999) {
+                        javaMaj = parsed;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
             return new PackMetadata(
                     optStr(obj, "name", "My Modpack"),
                     optStr(obj, "pack_id", null),
                     optStr(obj, "version", "1.0.0"),
                     optStr(obj, "channel", "stable"),
-                    optStr(obj, "mc_version", "1.21.1"),
-                    optStr(obj, "neoforge_version", "21.1.264"),
+                    mc,
+                    lType,
+                    lVer,
+                    javaMaj,
                     optStr(obj, "maintainer", ""),
                     titles,
                     bodies

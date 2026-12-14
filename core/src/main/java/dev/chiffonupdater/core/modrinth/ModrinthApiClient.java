@@ -7,6 +7,7 @@ import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 
 import java.io.IOException;
 import java.net.URI;
@@ -83,8 +84,9 @@ public final class ModrinthApiClient {
         if (request.mcVersion() != null) {
             facets.add(new JsonValue.JsonArray(List.of(new JsonValue.JsonString("versions:" + request.mcVersion()))));
         }
-        if (request.loader() != null) {
-            facets.add(new JsonValue.JsonArray(List.of(new JsonValue.JsonString("categories:" + request.loader()))));
+        String normalizedLoader = normalizeModrinthLoader(request.loader());
+        if (normalizedLoader != null) {
+            facets.add(new JsonValue.JsonArray(List.of(new JsonValue.JsonString("categories:" + normalizedLoader))));
         }
         String facetsJson = JsonWriter.writeCompact(new JsonValue.JsonArray(facets));
 
@@ -113,6 +115,32 @@ public final class ModrinthApiClient {
     }
 
     /**
+     * Loader-aware convenience search using {@link ModLoaderType} ({@code VANILLA}/{@code UNKNOWN} omit loader filter).
+     */
+    public ModrinthModels.SearchResult search(
+            String query,
+            String projectType,
+            String mcVersion,
+            ModLoaderType loaderType,
+            int limit,
+            int offset
+    ) {
+        String loaderSlug = (loaderType != null && "mod".equalsIgnoreCase(projectType))
+                ? loaderType.modrinthLoaderSlug()
+                : null;
+        return search(new ModrinthModels.SearchRequest(query, projectType, mcVersion, loaderSlug, limit, offset));
+    }
+
+    /**
+     * Lists versions for a Modrinth project ({@code GET /v2/project/{id}/version}),
+     * optionally filtered by MC version and {@link ModLoaderType}.
+     */
+    public List<ModrinthModels.VersionInfo> getProjectVersions(String projectId, String mcVersion, ModLoaderType loaderType) {
+        String loaderSlug = loaderType != null ? loaderType.modrinthLoaderSlug() : null;
+        return getProjectVersions(projectId, mcVersion, loaderSlug);
+    }
+
+    /**
      * Lists versions for a Modrinth project ({@code GET /v2/project/{id}/version}),
      * optionally filtered by MC version and loader.
      */
@@ -123,9 +151,10 @@ public final class ModrinthApiClient {
         String cleanId = validatePathSegment(projectId.trim(), "projectId");
         StringBuilder path = new StringBuilder("/v2/project/").append(cleanId).append("/version");
         List<String> params = new ArrayList<>();
-        if (loader != null && !loader.isBlank()) {
+        String normalizedLoader = normalizeModrinthLoader(loader);
+        if (normalizedLoader != null) {
             String loadersJson = JsonWriter.writeCompact(
-                    new JsonValue.JsonArray(List.of(new JsonValue.JsonString(loader.trim().toLowerCase(Locale.ROOT))))
+                    new JsonValue.JsonArray(List.of(new JsonValue.JsonString(normalizedLoader)))
             );
             params.add("loaders=" + urlEncode(loadersJson));
         }
@@ -152,6 +181,20 @@ public final class ModrinthApiClient {
             }
         }
         return List.copyOf(out);
+    }
+
+    private static String normalizeModrinthLoader(String rawLoader) {
+        if (rawLoader == null || rawLoader.isBlank()) {
+            return null;
+        }
+        String lower = rawLoader.trim().toLowerCase(Locale.ROOT);
+        if ("vanilla".equals(lower) || "unknown".equals(lower) || "none".equals(lower)) {
+            return null;
+        }
+        if ("fabric-loader".equals(lower) || "fabric_loader".equals(lower)) {
+            return "fabric";
+        }
+        return lower;
     }
 
     /**

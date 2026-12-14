@@ -325,7 +325,7 @@ public final class NeoForgeModMetadataParser {
         return new SideInference(ModSide.BOTH, false);
     }
 
-    private static void inspectJarJarMetadata(
+    static void inspectJarJarMetadata(
             byte[] metadataBytes,
             ZipFile outerZip,
             String outerLabel,

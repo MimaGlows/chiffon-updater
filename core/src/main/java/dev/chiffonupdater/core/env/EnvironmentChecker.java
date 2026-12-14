@@ -1,10 +1,13 @@
 package dev.chiffonupdater.core.env;
 
+import dev.chiffonupdater.core.mod.ModLoaderType;
+
 import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 /**
  * Evaluates a signed {@link EnvironmentSpec} against the active {@link RuntimeEnvironment}.
@@ -13,6 +16,11 @@ import java.util.Optional;
  * and the future standalone Chiffon Launcher.
  */
 public final class EnvironmentChecker {
+    /**
+     * Kept stable ({@code MINECRAFT}, {@code NEOFORGE}, {@code JAVA}) for compile-time compatibility
+     * with existing {@code :neoforge} exhaustive switch statements; {@link #NEOFORGE} acts as the
+     * loader check slot for all loader types in v0.3.0-alpha.1.
+     */
     public enum ComponentType {
         MINECRAFT,
         NEOFORGE,
@@ -22,6 +30,7 @@ public final class EnvironmentChecker {
     public enum MismatchCode {
         OK,
         MINECRAFT_MISMATCH,
+        LOADER_TYPE_MISMATCH,
         NEOFORGE_BELOW_MIN,
         NEOFORGE_ABOVE_MAX,
         NEOFORGE_UNPARSEABLE,
@@ -85,10 +94,11 @@ public final class EnvironmentChecker {
                 }
                 sb.append('\n');
             }
+            String loaderLabel = required.loader().map(l -> l.type().displayName()).orElse("NeoForge");
             for (CheckItem item : items) {
                 String label = switch (item.component()) {
                     case MINECRAFT -> "Minecraft";
-                    case NEOFORGE -> "NeoForge";
+                    case NEOFORGE -> loaderLabel;
                     case JAVA -> "Java";
                 };
                 sb.append(label)
@@ -149,52 +159,85 @@ public final class EnvironmentChecker {
             }
         }
 
-        // 2. NeoForge min / max range check
-        if (spec.neoforgeMin().isPresent() || spec.neoforgeMax().isPresent()) {
-            String minStr = spec.neoforgeMin().orElse(null);
-            String maxStr = spec.neoforgeMax().orElse(null);
-            String rangeDesc = formatNeoForgeRange(minStr, maxStr);
-            String actNf = actual.neoforgeVersion();
-
-            MismatchCode code = MismatchCode.OK;
-            if (actNf.isEmpty()) {
-                code = MismatchCode.NEOFORGE_UNPARSEABLE;
-            } else {
-                try {
-                    EnvironmentVersion actualVer = EnvironmentVersion.parse(actNf);
-                    if (minStr != null) {
-                        EnvironmentVersion minVer = EnvironmentVersion.parse(minStr);
-                        if (actualVer.compareTo(minVer) < 0) {
-                            code = MismatchCode.NEOFORGE_BELOW_MIN;
-                        }
-                    }
-                    if (code == MismatchCode.OK && maxStr != null) {
-                        EnvironmentVersion maxVer = EnvironmentVersion.parse(maxStr);
-                        if (actualVer.compareTo(maxVer) > 0) {
-                            code = MismatchCode.NEOFORGE_ABOVE_MAX;
-                        }
-                    }
-                } catch (IllegalArgumentException e) {
-                    code = MismatchCode.NEOFORGE_UNPARSEABLE;
-                }
-            }
-
-            boolean ok = code == MismatchCode.OK;
-            items.add(new CheckItem(
-                    ComponentType.NEOFORGE,
-                    ok,
-                    actNf.isEmpty() ? "unknown" : actNf,
-                    rangeDesc,
-                    code
-            ));
-            if (!ok) {
+        // 2. Loader type + version check (supports NeoForge, Forge, Fabric, Vanilla, and legacy neoforge_min/max)
+        if (spec.loader().isPresent() || spec.neoforgeMin().isPresent() || spec.neoforgeMax().isPresent()) {
+            ModLoaderType requiredType = spec.loader().map(LoaderSpec::type).orElse(ModLoaderType.NEOFORGE);
+            boolean typeMatches = actual.loaderType() == requiredType;
+            if (!typeMatches) {
+                String reqDesc = spec.loader().map(LoaderSpec::displayString)
+                        .orElseGet(() -> "NeoForge " + formatNeoForgeRange(spec.neoforgeMin().orElse(null), spec.neoforgeMax().orElse(null)));
+                items.add(new CheckItem(
+                        ComponentType.NEOFORGE,
+                        false,
+                        actual.loaderDisplayString(),
+                        reqDesc,
+                        MismatchCode.LOADER_TYPE_MISMATCH
+                ));
                 allOk = false;
+            } else if (requiredType == ModLoaderType.VANILLA) {
+                items.add(new CheckItem(
+                        ComponentType.NEOFORGE,
+                        true,
+                        actual.loaderDisplayString(),
+                        ModLoaderType.VANILLA.displayName(),
+                        MismatchCode.OK
+                ));
+            } else {
+                String minStr = requiredType == ModLoaderType.NEOFORGE
+                        ? spec.neoforgeMin().orElse(spec.loader().map(LoaderSpec::version).filter(v -> !v.isEmpty()).orElse(null))
+                        : spec.loader().map(LoaderSpec::version).filter(v -> !v.isEmpty()).orElse(null);
+                String maxStr = requiredType == ModLoaderType.NEOFORGE ? spec.neoforgeMax().orElse(null) : null;
+                if (minStr != null || maxStr != null) {
+                    String rangeDesc = formatNeoForgeRange(minStr, maxStr);
+                    String actLoaderVer = actual.loaderVersion();
+
+                    MismatchCode code = MismatchCode.OK;
+                    if (actLoaderVer.isEmpty()) {
+                        code = MismatchCode.NEOFORGE_UNPARSEABLE;
+                    } else {
+                        try {
+                            EnvironmentVersion actualVer = EnvironmentVersion.parse(actLoaderVer);
+                            if (minStr != null) {
+                                EnvironmentVersion minVer = EnvironmentVersion.parse(minStr);
+                                if (actualVer.compareTo(minVer) < 0) {
+                                    code = MismatchCode.NEOFORGE_BELOW_MIN;
+                                }
+                            }
+                            if (code == MismatchCode.OK && maxStr != null) {
+                                EnvironmentVersion maxVer = EnvironmentVersion.parse(maxStr);
+                                if (actualVer.compareTo(maxVer) > 0) {
+                                    code = MismatchCode.NEOFORGE_ABOVE_MAX;
+                                }
+                            }
+                        } catch (IllegalArgumentException e) {
+                            // Fallback for non-numeric legacy Forge strings (e.g. 1.7.10-10.13.4.1614-1.7.10)
+                            if (minStr != null && actLoaderVer.equalsIgnoreCase(minStr)) {
+                                code = MismatchCode.OK;
+                            } else {
+                                code = MismatchCode.NEOFORGE_UNPARSEABLE;
+                            }
+                        }
+                    }
+
+                    boolean ok = code == MismatchCode.OK;
+                    items.add(new CheckItem(
+                            ComponentType.NEOFORGE,
+                            ok,
+                            actLoaderVer.isEmpty() ? "unknown" : actLoaderVer,
+                            rangeDesc,
+                            code
+                    ));
+                    if (!ok) {
+                        allOk = false;
+                    }
+                }
             }
         }
 
-        // 3. Java minimum feature version check
-        if (spec.javaMin().isPresent()) {
-            int reqJava = spec.javaMin().getAsInt();
+        // 3. Java minimum feature version check (supports java_min and java_major)
+        OptionalInt javaConstraint = spec.effectiveJavaConstraint();
+        if (javaConstraint.isPresent()) {
+            int reqJava = javaConstraint.getAsInt();
             int actJava = actual.javaFeatureVersion();
             boolean ok = actJava >= reqJava;
             items.add(new CheckItem(

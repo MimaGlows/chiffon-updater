@@ -14,6 +14,7 @@ import dev.chiffonupdater.core.bootstrap.BootstrapException;
 import dev.chiffonupdater.core.bootstrap.BootstrapManifest;
 import dev.chiffonupdater.core.bootstrap.BootstrapManifestParser;
 import dev.chiffonupdater.core.bootstrap.ChiffonUriResolver;
+import dev.chiffonupdater.core.bundle.BundleSpec;
 import dev.chiffonupdater.core.config.ConfigValidationException;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.config.UpdaterConfigLoader;
@@ -502,6 +503,12 @@ public final class VerifyCommand {
                 AtomicFileOps.deleteQuietly(r.destination());
             }
 
+            // 5a-2. Verify client bundles[] if declared
+            totalVerifiedBytes += verifyRemoteBundles(
+                    manifest.bundles(), indexToml, false, downloadEngine, downloadStageDir,
+                    effectiveMaxFileBytes, pathPolicy, redactKeys
+            );
+
             // 5b. Verify optional server_index (existence, SHA-256, file_count, cross-isolation assertions, and server files)
             if (manifest.serverIndex().isPresent()) {
                 ServerIndexReference serverIdxRef = manifest.serverIndex().get();
@@ -640,6 +647,10 @@ public final class VerifyCommand {
                     }
                 }
                 verifiedServerIndexFiles = serverIndexToml.files().size();
+                totalVerifiedBytes += verifyRemoteBundles(
+                        manifest.serverBundles(), serverIndexToml, true, downloadEngine, downloadStageDir,
+                        effectiveMaxFileBytes, pathPolicy, redactKeys
+                );
             }
 
             verifiedMetafiles = metaCounter.get();
@@ -1595,6 +1606,108 @@ public final class VerifyCommand {
             return "Connection refused (ConnectException)";
         }
         return e.getClass().getSimpleName();
+    }
+
+    private static long verifyRemoteBundles(
+            List<BundleSpec> bundles,
+            IndexToml targetIndex,
+            boolean isServerSide,
+            DownloadEngine downloadEngine,
+            Path downloadStageDir,
+            long effectiveMaxFileBytes,
+            PathSafetyPolicy pathPolicy,
+            Set<String> redactKeys
+    ) throws IOException {
+        if (bundles == null || bundles.isEmpty()) {
+            return 0L;
+        }
+        Map<String, IndexFileEntry> indexByLower = new java.util.LinkedHashMap<>();
+        for (IndexFileEntry e : targetIndex.files()) {
+            if (!e.metafile() && !e.extract()) {
+                indexByLower.put(e.effectiveLocalRelativePath().toLowerCase(Locale.ROOT), e);
+            }
+        }
+        long verifiedBytes = 0L;
+        byte[] buf = new byte[16 * 1024];
+        for (int i = 0; i < bundles.size(); i++) {
+            BundleSpec bundle = bundles.get(i);
+            if (isServerSide && bundle.isOptionalScoped()) {
+                throw CliException.failure("Cross-isolation assertion FAILED: server bundle '"
+                        + bundle.id() + "' must not carry optional group/item scope");
+            }
+            Path dest = downloadStageDir.resolve((isServerSide ? "server-bundle-" : "client-bundle-") + i + ".zip");
+            try {
+                String authPath = HandshakeDownloadAuthorizer.extractFilesObjectPath(bundle.url());
+                DownloadRequest req = new DownloadRequest(
+                        bundle.path(),
+                        bundle.url(),
+                        List.of(),
+                        dest,
+                        HashAlgorithm.SHA256,
+                        bundle.sha256(),
+                        Math.max(effectiveMaxFileBytes, bundle.sizeBytes()),
+                        authPath != null ? authPath : bundle.path(),
+                        bundle.sizeBytes()
+                );
+                DownloadResult res = downloadEngine.download(req, null);
+                verifiedBytes += res.bytesDownloaded();
+                if (Files.size(dest) != bundle.sizeBytes()) {
+                    throw CliException.failure("Bundle size mismatch for '" + bundle.path() + "'");
+                }
+                Map<String, BundleSpec.Entry> declaredByLower = bundle.entriesByLowerPath();
+                Set<String> seen = new LinkedHashSet<>();
+                try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(dest.toFile(), StandardCharsets.UTF_8)) {
+                    var en = zf.entries();
+                    while (en.hasMoreElements()) {
+                        ZipEntry ze = en.nextElement();
+                        if (ze.isDirectory()) {
+                            continue;
+                        }
+                        String normPath = pathPolicy.validateManifestRelativePath(ze.getName());
+                        String lower = normPath.toLowerCase(Locale.ROOT);
+                        BundleSpec.Entry declared = declaredByLower.get(lower);
+                        if (declared == null) {
+                            throw CliException.failure("Bundle '" + bundle.id() + "' contains undeclared entry '" + normPath + "'");
+                        }
+                        seen.add(lower);
+                        MessageDigest md = HashUtil.newDigest(HashAlgorithm.SHA256);
+                        try (InputStream in = zf.getInputStream(ze)) {
+                            int n;
+                            while ((n = in.read(buf)) != -1) {
+                                md.update(buf, 0, n);
+                            }
+                        }
+                        String actualSha = HashUtil.formatHex(md.digest());
+                        if (!HashUtil.constantTimeEqualsHex(declared.sha256(), actualSha)) {
+                            throw CliException.failure("Bundle '" + bundle.id() + "' entry '" + normPath + "' SHA-256 mismatch");
+                        }
+                        IndexFileEntry idxEntry = indexByLower.get(lower);
+                        if (idxEntry == null) {
+                            throw CliException.failure("Bundle '" + bundle.id() + "' entry '" + normPath + "' missing from target index");
+                        }
+                        if (idxEntry.hashFormat() == HashAlgorithm.SHA256
+                                && !HashUtil.constantTimeEqualsHex(idxEntry.hash(), actualSha)) {
+                            throw CliException.failure("Bundle '" + bundle.id() + "' entry '" + normPath + "' hash diverges from index");
+                        }
+                        if (!java.util.Objects.equals(bundle.optionalGroup(), idxEntry.group())
+                                || !java.util.Objects.equals(bundle.optionalItemId(), idxEntry.optionalItemId())) {
+                            throw CliException.failure("Bundle '" + bundle.id() + "' entry '" + normPath + "' violates optional scope isolation");
+                        }
+                    }
+                }
+                if (seen.size() != declaredByLower.size()) {
+                    throw CliException.failure("Bundle '" + bundle.id() + "' is missing one or more declared entries");
+                }
+            } catch (DownloadException de) {
+                throw CliException.failure(formatDownloadFailure("Bundle readback verification failed", de, redactKeys), de);
+            } catch (SecurityPolicyException spe) {
+                throw CliException.failure("Bundle verification security violation: "
+                        + SensitiveDataRedactor.redactText(spe.getMessage(), redactKeys), spe);
+            } finally {
+                AtomicFileOps.deleteQuietly(dest);
+            }
+        }
+        return verifiedBytes;
     }
 
     private static boolean hasDifferentOrigin(URI a, URI b) {
