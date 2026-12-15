@@ -219,6 +219,17 @@ public final class WorkspaceIgnoreRules {
             }
         }
 
+        // Tier 2b: Suspected credential/secret config filenames (soft-ignored by default; un-ignorable if benign)
+        String suspectedCred = SensitiveFilePolicy.checkSuspectedCredentialPath(norm);
+        if (suspectedCred != null) {
+            String zh = "疑似包含密钥或访问令牌的配置文件（默认忽略，如需下发请人工核查后手动取消忽略）：" + suspectedCred;
+            String en = "Suspected credential/token config file (ignored by default; review before un-ignoring): " + suspectedCred;
+            if (isUnignored) {
+                return new IgnoreEvaluation(false, false, true, "sec-suspected-credential", norm, zh, en);
+            }
+            return new IgnoreEvaluation(true, false, false, "sec-suspected-credential", norm, zh, en);
+        }
+
         // Tier 3: Custom glob rules (also overridable if explicitly un-ignored)
         if (customPatterns != null) {
             for (String pat : customPatterns) {

@@ -4,6 +4,7 @@ import {
   el,
   isValidHexColor,
   loaderDisplayName,
+  setStylesheetRuleVar,
   showToast,
   suggestJavaMajorForMcVersion
 } from './api.js';
@@ -120,7 +121,7 @@ export async function renderLauncherPage(container, ctx) {
     clearEl(previewMount);
     const safeAccent = isValidHexColor(state.accentColor) ? state.accentColor : '#2563eb';
     const card = el('div', { className: 'launcher-preview-card' });
-    card.style.setProperty('--launcher-accent', safeAccent);
+    setStylesheetRuleVar('.launcher-preview-card', '--launcher-accent', safeAccent);
 
     const hero = el('div', { className: 'launcher-preview-hero' });
     const bannerSrc = findLocalPreviewUrl(state.bannerUrl);

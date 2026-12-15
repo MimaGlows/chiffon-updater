@@ -1356,6 +1356,7 @@ public final class WorkspacePublisher implements AutoCloseable {
             throw new PublishFailureException("integrity_error", "Index SHA-256 mismatch for " + indexFilename);
         }
         IndexToml parsedIdx = IndexTomlParser.parse(idxBytes, pathPolicy);
+        Map<String, String> seenLowerTargets = new LinkedHashMap<>();
         for (IndexFileEntry entry : parsedIdx.files()) {
             Path staticFile = PathSafetyPolicy.resolveInsideDirectoryNoSymlinks(stagingDir, entry.file());
             if (!Files.isRegularFile(staticFile, LinkOption.NOFOLLOW_LINKS)) {
@@ -1367,12 +1368,30 @@ public final class WorkspacePublisher implements AutoCloseable {
                 throw new PublishFailureException("integrity_error",
                         "SHA-256 mismatch for staged file '" + entry.file() + "'");
             }
+            String resolvedTargetPath;
             if (entry.metafile()) {
                 PwTomlMeta meta = PwTomlParser.parse(Files.readAllBytes(staticFile), entry.file());
                 if (meta.downloadUrl() != null && !meta.downloadUrl().isBlank()) {
                     // External Modrinth / CDN URLs MUST always pass strict hostPolicy (HTTPS-only for external hosts)
                     hostPolicy.validateAllowedUrl(meta.downloadUrl(), signedHttpOrigin);
                 }
+                if (entry.alias() != null && !entry.alias().isBlank()) {
+                    resolvedTargetPath = entry.alias();
+                } else {
+                    String metaFile = entry.file();
+                    int lastSlash = metaFile.lastIndexOf('/');
+                    String parentDir = lastSlash >= 0 ? metaFile.substring(0, lastSlash + 1) : "";
+                    resolvedTargetPath = parentDir + meta.filename();
+                }
+            } else {
+                resolvedTargetPath = entry.effectiveLocalRelativePath();
+            }
+            String lowerTarget = resolvedTargetPath.toLowerCase(Locale.ROOT);
+            String conflictingTarget = seenLowerTargets.putIfAbsent(lowerTarget, resolvedTargetPath);
+            if (conflictingTarget != null) {
+                throw new PublishFailureException("integrity_error",
+                        "Duplicate or case-colliding target path in '" + indexFilename + "': '"
+                                + resolvedTargetPath + "' conflicts with '" + conflictingTarget + "'");
             }
         }
         return parsedIdx;

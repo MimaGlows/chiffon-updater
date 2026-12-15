@@ -205,17 +205,39 @@ public final class WorkspaceStore {
             if (optionalGroupId != null && !optionalGroupId.isBlank()) {
                 assertGroupExists(current, optionalGroupId);
             }
-            Path dest = resolveAssetPath(assetRel);
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            int existingIdx = findModIndexByFilenameIgnoreCase(nextMods, filename);
+            WorkspaceModels.WorkspaceMod existingMod = existingIdx >= 0 ? nextMods.get(existingIdx) : null;
+            String effectiveId = existingMod != null ? existingMod.id() : id;
+            String effectiveAssetRel = "mods/" + effectiveId + "-" + filename;
+            Path dest = resolveAssetPath(effectiveAssetRel);
             Files.createDirectories(dest.getParent());
             Files.copy(stagedSourceFile, dest, StandardCopyOption.REPLACE_EXISTING);
+            if (existingMod != null && existingMod.assetRelPath() != null
+                    && !existingMod.assetRelPath().equals(effectiveAssetRel)) {
+                AtomicFileOps.deleteQuietly(resolveAssetPath(existingMod.assetRelPath()));
+            }
 
+            String effectiveGroup = (optionalGroupId != null && !optionalGroupId.isBlank())
+                    ? optionalGroupId.trim()
+                    : (existingMod != null ? existingMod.optionalGroupId() : null);
             WorkspaceModels.WorkspaceMod rec = new WorkspaceModels.WorkspaceMod(
-                    id, modId, displayName, version, filename, side,
-                    WorkspaceModels.ContentSourceType.LOCAL, assetRel,
-                    sha256, sha512, size, optionalGroupId, serverOnly, null
+                    effectiveId, modId, displayName, version, filename, side,
+                    WorkspaceModels.ContentSourceType.LOCAL, effectiveAssetRel,
+                    sha256, sha512, size, effectiveGroup, serverOnly, null,
+                    effectiveGroup != null || (existingMod != null && existingMod.optional()),
+                    existingMod != null && existingMod.optionalDefaultEnabled(),
+                    existingMod != null ? existingMod.optionalApplyMode() : ApplyMode.RESTART,
+                    existingMod != null ? existingMod.optionalRequires() : List.of(),
+                    existingMod != null ? existingMod.optionalConflicts() : List.of(),
+                    parsed.loaderType(),
+                    parsed.sourceDescriptorPath()
             );
-            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
-            nextMods.add(rec);
+            if (existingIdx >= 0) {
+                nextMods.set(existingIdx, rec);
+            } else {
+                nextMods.add(rec);
+            }
             saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
             return rec;
         }
@@ -238,7 +260,18 @@ public final class WorkspaceStore {
             if (optionalGroupId != null && !optionalGroupId.isBlank()) {
                 assertGroupExists(current, optionalGroupId);
             }
-            String id = "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
+            int existingIdx = findModIndexByFilenameIgnoreCase(nextMods, cleanFilename);
+            WorkspaceModels.WorkspaceMod existingMod = existingIdx >= 0 ? nextMods.get(existingIdx) : null;
+            String id = existingMod != null
+                    ? existingMod.id()
+                    : "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            if (existingMod != null && existingMod.assetRelPath() != null) {
+                AtomicFileOps.deleteQuietly(resolveAssetPath(existingMod.assetRelPath()));
+            }
+            String effectiveGroup = (optionalGroupId != null && !optionalGroupId.isBlank())
+                    ? optionalGroupId.trim()
+                    : (existingMod != null ? existingMod.optionalGroupId() : null);
             WorkspaceModels.WorkspaceMod rec = new WorkspaceModels.WorkspaceMod(
                     id,
                     (modId == null || modId.isBlank()) ? stripJarExtension(cleanFilename) : modId,
@@ -251,12 +284,22 @@ public final class WorkspaceStore {
                     null,
                     sha512,
                     sizeBytes,
-                    optionalGroupId,
+                    effectiveGroup,
                     side == ModSide.SERVER,
-                    modrinthRef
+                    modrinthRef,
+                    effectiveGroup != null || (existingMod != null && existingMod.optional()),
+                    existingMod != null && existingMod.optionalDefaultEnabled(),
+                    existingMod != null ? existingMod.optionalApplyMode() : ApplyMode.RESTART,
+                    existingMod != null ? existingMod.optionalRequires() : List.of(),
+                    existingMod != null ? existingMod.optionalConflicts() : List.of(),
+                    current.pack().loaderType(),
+                    null
             );
-            List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
-            nextMods.add(rec);
+            if (existingIdx >= 0) {
+                nextMods.set(existingIdx, rec);
+            } else {
+                nextMods.add(rec);
+            }
             saveStateWithTimestampLocked(current, nextMods, current.configs(), current.optionalGroups(), current.extraItems());
             return rec;
         }
@@ -734,16 +777,41 @@ public final class WorkspaceStore {
             if (optionalGroupId != null && !optionalGroupId.isBlank()) {
                 assertGroupExists(current, optionalGroupId);
             }
-            Path dest = resolveAssetPath(assetRel);
+            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
+            int existingIdx = findExtraIndexByTargetIgnoreCase(nextExtras, targetRel);
+            WorkspaceModels.WorkspaceExtraItem existingItem = existingIdx >= 0 ? nextExtras.get(existingIdx) : null;
+            String effectiveId = existingItem != null ? existingItem.id() : id;
+            String effectiveAssetRel = category.targetDir() + "/" + effectiveId + "-" + filename;
+            Path dest = resolveAssetPath(effectiveAssetRel);
             Files.createDirectories(dest.getParent());
             Files.copy(stagedSourceFile, dest, StandardCopyOption.REPLACE_EXISTING);
+            if (existingItem != null && existingItem.assetRelPath() != null
+                    && !existingItem.assetRelPath().equals(effectiveAssetRel)) {
+                AtomicFileOps.deleteQuietly(resolveAssetPath(existingItem.assetRelPath()));
+            }
+            String effectiveGroup = (optionalGroupId != null && !optionalGroupId.isBlank())
+                    ? optionalGroupId.trim()
+                    : (existingItem != null ? existingItem.optionalGroupId() : null);
 
-            WorkspaceModels.WorkspaceExtraItem rec = new WorkspaceModels.WorkspaceExtraItem(
-                    id, category, targetRel, filename, WorkspaceModels.ContentSourceType.LOCAL,
-                    assetRel, sha256, sha512, size, optionalGroupId, null
-            );
-            List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
-            nextExtras.add(rec);
+            WorkspaceModels.WorkspaceExtraItem rec = existingItem != null
+                    ? new WorkspaceModels.WorkspaceExtraItem(
+                            effectiveId, category, targetRel, filename, WorkspaceModels.ContentSourceType.LOCAL,
+                            effectiveAssetRel, sha256, sha512, size, effectiveGroup, null,
+                            existingItem.displayName(),
+                            effectiveGroup != null || existingItem.optional(),
+                            existingItem.optionalDefaultEnabled(), existingItem.optionalApplyMode(),
+                            existingItem.archiveFormat(), existingItem.worldFolderName(),
+                            existingItem.optionalRequires(), existingItem.optionalConflicts()
+                    )
+                    : new WorkspaceModels.WorkspaceExtraItem(
+                            effectiveId, category, targetRel, filename, WorkspaceModels.ContentSourceType.LOCAL,
+                            effectiveAssetRel, sha256, sha512, size, effectiveGroup, null
+                    );
+            if (existingIdx >= 0) {
+                nextExtras.set(existingIdx, rec);
+            } else {
+                nextExtras.add(rec);
+            }
             saveStateWithTimestampLocked(current, current.mods(), current.configs(), current.optionalGroups(), nextExtras);
             return rec;
         }
@@ -761,19 +829,43 @@ public final class WorkspaceStore {
             throw new IllegalArgumentException("Use addModrinthMod for MOD items");
         }
         String cleanFilename = sanitizeFilename(filename);
-        String id = "item-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         String targetRel = category.targetDir() + "/" + cleanFilename;
         synchronized (lock) {
             WorkspaceModels.WorkspaceState current = loadLocked();
             if (optionalGroupId != null && !optionalGroupId.isBlank()) {
                 assertGroupExists(current, optionalGroupId);
             }
-            WorkspaceModels.WorkspaceExtraItem rec = new WorkspaceModels.WorkspaceExtraItem(
-                    id, category, targetRel, cleanFilename, WorkspaceModels.ContentSourceType.MODRINTH,
-                    null, null, sha512, sizeBytes, optionalGroupId, modrinthRef
-            );
             List<WorkspaceModels.WorkspaceExtraItem> nextExtras = new ArrayList<>(current.extraItems());
-            nextExtras.add(rec);
+            int existingIdx = findExtraIndexByTargetIgnoreCase(nextExtras, targetRel);
+            WorkspaceModels.WorkspaceExtraItem existingItem = existingIdx >= 0 ? nextExtras.get(existingIdx) : null;
+            String id = existingItem != null
+                    ? existingItem.id()
+                    : "item-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            if (existingItem != null && existingItem.assetRelPath() != null) {
+                AtomicFileOps.deleteQuietly(resolveAssetPath(existingItem.assetRelPath()));
+            }
+            String effectiveGroup = (optionalGroupId != null && !optionalGroupId.isBlank())
+                    ? optionalGroupId.trim()
+                    : (existingItem != null ? existingItem.optionalGroupId() : null);
+            WorkspaceModels.WorkspaceExtraItem rec = existingItem != null
+                    ? new WorkspaceModels.WorkspaceExtraItem(
+                            id, category, targetRel, cleanFilename, WorkspaceModels.ContentSourceType.MODRINTH,
+                            null, null, sha512, sizeBytes, effectiveGroup, modrinthRef,
+                            existingItem.displayName(),
+                            effectiveGroup != null || existingItem.optional(),
+                            existingItem.optionalDefaultEnabled(), existingItem.optionalApplyMode(),
+                            existingItem.archiveFormat(), existingItem.worldFolderName(),
+                            existingItem.optionalRequires(), existingItem.optionalConflicts()
+                    )
+                    : new WorkspaceModels.WorkspaceExtraItem(
+                            id, category, targetRel, cleanFilename, WorkspaceModels.ContentSourceType.MODRINTH,
+                            null, null, sha512, sizeBytes, effectiveGroup, modrinthRef
+                    );
+            if (existingIdx >= 0) {
+                nextExtras.set(existingIdx, rec);
+            } else {
+                nextExtras.add(rec);
+            }
             saveStateWithTimestampLocked(current, current.mods(), current.configs(), current.optionalGroups(), nextExtras);
             return rec;
         }
@@ -873,7 +965,9 @@ public final class WorkspaceStore {
                     sha256, sha512, size, cleanGroup, serverOnly, null,
                     true, defaultEnabled,
                     applyMode != null ? applyMode : ApplyMode.RESTART,
-                    List.of(), List.of()
+                    List.of(), List.of(),
+                    parsed.loaderType(),
+                    parsed.sourceDescriptorPath()
             );
             List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
             nextMods.add(rec);
@@ -1471,21 +1565,42 @@ public final class WorkspaceStore {
         }
         String candidateLower = candidateTargetRelPath.trim().toLowerCase(Locale.ROOT);
         for (WorkspaceModels.WorkspaceMod m : state.mods()) {
-            if (!m.isOptional() || (excludeItemId != null && excludeItemId.equals(m.id()))) {
+            if (excludeItemId != null && excludeItemId.equals(m.id())) {
                 continue;
             }
             if (("mods/" + m.filename()).toLowerCase(Locale.ROOT).equals(candidateLower)) {
-                throw new IllegalArgumentException("An optional item targeting '" + candidateTargetRelPath + "' already exists");
+                throw new IllegalArgumentException("An item targeting '" + candidateTargetRelPath + "' already exists in workspace");
             }
         }
         for (WorkspaceModels.WorkspaceExtraItem item : state.extraItems()) {
-            if (!item.isOptional() || (excludeItemId != null && excludeItemId.equals(item.id()))) {
+            if (excludeItemId != null && excludeItemId.equals(item.id())) {
                 continue;
             }
             if (item.targetRelPath() != null && item.targetRelPath().toLowerCase(Locale.ROOT).equals(candidateLower)) {
-                throw new IllegalArgumentException("An optional item targeting '" + candidateTargetRelPath + "' already exists");
+                throw new IllegalArgumentException("An item targeting '" + candidateTargetRelPath + "' already exists in workspace");
             }
         }
+    }
+
+    private static int findModIndexByFilenameIgnoreCase(List<WorkspaceModels.WorkspaceMod> mods, String filename) {
+        String targetLower = filename.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < mods.size(); i++) {
+            if (mods.get(i).filename().toLowerCase(Locale.ROOT).equals(targetLower)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findExtraIndexByTargetIgnoreCase(List<WorkspaceModels.WorkspaceExtraItem> extras, String targetRelPath) {
+        String targetLower = targetRelPath.toLowerCase(Locale.ROOT);
+        for (int i = 0; i < extras.size(); i++) {
+            String existing = extras.get(i).targetRelPath();
+            if (existing != null && existing.toLowerCase(Locale.ROOT).equals(targetLower)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     public static String sanitizeFilename(String raw) {

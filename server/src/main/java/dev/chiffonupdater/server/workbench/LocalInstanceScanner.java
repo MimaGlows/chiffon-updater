@@ -416,6 +416,20 @@ public final class LocalInstanceScanner {
                 WorkspaceIgnoreRules.IgnoreEvaluation eval = WorkspaceIgnoreRules.evaluate(
                         rel, ignores.unignoredPaths(), ignores.customPatterns()
                 );
+                if (!eval.ignored() && !eval.manuallyUnignored()) {
+                    String contentCredHit = SensitiveFilePolicy.checkSuspectedCredentialContent(cf);
+                    if (contentCredHit != null) {
+                        eval = new WorkspaceIgnoreRules.IgnoreEvaluation(
+                                true,
+                                false,
+                                false,
+                                "sec-suspected-credential-content",
+                                rel,
+                                "文件内容疑似包含敏感凭据/密钥（默认忽略，如需下发请核查并手动取消忽略）：" + contentCredHit,
+                                "File content appears to contain credentials/secrets (ignored by default; review before un-ignoring): " + contentCredHit
+                        );
+                    }
+                }
                 String ownerModId = findAssociatedModId(rel, modByNormalizedId);
                 if (ownerModId != null && !eval.ignored()) {
                     ScannedModDraft owner = modByNormalizedId.get(normalizeModKey(ownerModId));
@@ -549,8 +563,11 @@ public final class LocalInstanceScanner {
 
         List<WorkspaceModels.WorkspaceMod> nextMods = new ArrayList<>(current.mods());
         Map<String, String> modIdToEntryId = new LinkedHashMap<>();
-        for (WorkspaceModels.WorkspaceMod existing : nextMods) {
+        Map<String, Integer> modIdxByFilenameLower = new LinkedHashMap<>();
+        for (int i = 0; i < nextMods.size(); i++) {
+            WorkspaceModels.WorkspaceMod existing = nextMods.get(i);
             modIdToEntryId.putIfAbsent(normalizeModKey(existing.modId()), existing.id());
+            modIdxByFilenameLower.putIfAbsent(existing.filename().toLowerCase(Locale.ROOT), i);
         }
 
         for (ScannedMod sm : preview.mods()) {
@@ -560,7 +577,12 @@ public final class LocalInstanceScanner {
             if (!selected) {
                 continue;
             }
-            String entryId = "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            String filenameKey = sm.filename().toLowerCase(Locale.ROOT);
+            Integer existingIdx = modIdxByFilenameLower.get(filenameKey);
+            WorkspaceModels.WorkspaceMod existingMod = existingIdx != null ? nextMods.get(existingIdx) : null;
+            String entryId = existingMod != null
+                    ? existingMod.id()
+                    : "mod-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
             String assetRel = null;
             WorkspaceModels.ContentSourceType srcType = sm.modrinth() != null
                     ? WorkspaceModels.ContentSourceType.MODRINTH
@@ -572,13 +594,32 @@ public final class LocalInstanceScanner {
                 Files.createDirectories(dest.getParent());
                 Files.copy(src, dest, StandardCopyOption.REPLACE_EXISTING);
             }
+            if (existingMod != null && existingMod.assetRelPath() != null
+                    && !existingMod.assetRelPath().equals(assetRel)) {
+                dev.chiffonupdater.core.download.AtomicFileOps.deleteQuietly(store.resolveAssetPath(existingMod.assetRelPath()));
+            }
             WorkspaceModels.WorkspaceMod wm = new WorkspaceModels.WorkspaceMod(
                     entryId, sm.modId(), sm.displayName(), sm.version(), sm.filename(),
                     sm.inferredSide(), srcType, assetRel, sm.sha256(), sm.sha512(),
-                    sm.sizeBytes(), null, sm.serverOnly(), sm.modrinth()
+                    sm.sizeBytes(),
+                    existingMod != null ? existingMod.optionalGroupId() : null,
+                    sm.serverOnly(),
+                    sm.modrinth(),
+                    existingMod != null && existingMod.optional(),
+                    existingMod != null && existingMod.optionalDefaultEnabled(),
+                    existingMod != null ? existingMod.optionalApplyMode() : dev.chiffonupdater.core.manifest.ApplyMode.RESTART,
+                    existingMod != null ? existingMod.optionalRequires() : List.of(),
+                    existingMod != null ? existingMod.optionalConflicts() : List.of(),
+                    sm.loaderType(),
+                    sm.sourceDescriptorPath()
             );
-            nextMods.add(wm);
-            modIdToEntryId.putIfAbsent(normalizeModKey(sm.modId()), entryId);
+            if (existingIdx != null) {
+                nextMods.set(existingIdx, wm);
+            } else {
+                modIdxByFilenameLower.put(filenameKey, nextMods.size());
+                nextMods.add(wm);
+            }
+            modIdToEntryId.put(normalizeModKey(sm.modId()), entryId);
         }
 
         Map<String, WorkspaceModels.WorkspaceConfigEntry> configsByPath = new LinkedHashMap<>();
@@ -671,12 +712,24 @@ public final class LocalInstanceScanner {
             Set<String> selectedPaths,
             List<WorkspaceModels.WorkspaceExtraItem> out
     ) throws IOException {
+        Map<String, Integer> idxByTargetLower = new LinkedHashMap<>();
+        for (int i = 0; i < out.size(); i++) {
+            WorkspaceModels.WorkspaceExtraItem existing = out.get(i);
+            if (existing.targetRelPath() != null) {
+                idxByTargetLower.putIfAbsent(existing.targetRelPath().toLowerCase(Locale.ROOT), i);
+            }
+        }
         for (ScannedPackAsset asset : scanned) {
             boolean selected = selectedPaths == null || selectedPaths.contains(asset.relativePath());
             if (!selected) {
                 continue;
             }
-            String id = "item-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+            String targetKey = asset.relativePath().toLowerCase(Locale.ROOT);
+            Integer existingIdx = idxByTargetLower.get(targetKey);
+            WorkspaceModels.WorkspaceExtraItem existingItem = existingIdx != null ? out.get(existingIdx) : null;
+            String id = existingItem != null
+                    ? existingItem.id()
+                    : "item-" + UUID.randomUUID().toString().replace("-", "").substring(0, 10);
             WorkspaceModels.ContentSourceType srcType = asset.modrinth() != null
                     ? WorkspaceModels.ContentSourceType.MODRINTH
                     : WorkspaceModels.ContentSourceType.LOCAL;
@@ -688,10 +741,30 @@ public final class LocalInstanceScanner {
                 Files.createDirectories(dest.getParent());
                 Files.copy(src, dest, StandardCopyOption.REPLACE_EXISTING);
             }
-            out.add(new WorkspaceModels.WorkspaceExtraItem(
-                    id, asset.category(), asset.relativePath(), asset.filename(),
-                    srcType, assetRel, asset.sha256(), asset.sha512(), asset.sizeBytes(), null, asset.modrinth()
-            ));
+            if (existingItem != null && existingItem.assetRelPath() != null
+                    && !existingItem.assetRelPath().equals(assetRel)) {
+                dev.chiffonupdater.core.download.AtomicFileOps.deleteQuietly(store.resolveAssetPath(existingItem.assetRelPath()));
+            }
+            WorkspaceModels.WorkspaceExtraItem replacement = existingItem != null
+                    ? new WorkspaceModels.WorkspaceExtraItem(
+                            id, asset.category(), asset.relativePath(), asset.filename(),
+                            srcType, assetRel, asset.sha256(), asset.sha512(), asset.sizeBytes(),
+                            existingItem.optionalGroupId(), asset.modrinth(),
+                            existingItem.displayName(), existingItem.optional(),
+                            existingItem.optionalDefaultEnabled(), existingItem.optionalApplyMode(),
+                            existingItem.archiveFormat(), existingItem.worldFolderName(),
+                            existingItem.optionalRequires(), existingItem.optionalConflicts()
+                    )
+                    : new WorkspaceModels.WorkspaceExtraItem(
+                            id, asset.category(), asset.relativePath(), asset.filename(),
+                            srcType, assetRel, asset.sha256(), asset.sha512(), asset.sizeBytes(), null, asset.modrinth()
+                    );
+            if (existingIdx != null) {
+                out.set(existingIdx, replacement);
+            } else {
+                idxByTargetLower.put(targetKey, out.size());
+                out.add(replacement);
+            }
         }
     }
 

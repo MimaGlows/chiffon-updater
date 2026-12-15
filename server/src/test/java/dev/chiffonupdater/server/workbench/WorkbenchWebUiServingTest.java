@@ -64,6 +64,7 @@ class WorkbenchWebUiServingTest {
     private static final Set<String> REGISTERED_EXACT_ROUTES = Set.of(
             "/api/admin/login",
             "/api/admin/logout",
+            "/api/admin/session",
             "/api/admin/status",
             "/api/admin/notice",
             "/api/admin/auth-config",
@@ -193,6 +194,8 @@ class WorkbenchWebUiServingTest {
                     assertFalse(content.contains("innerHTML"), "JS must NEVER use innerHTML (XSS red line): " + route);
                     assertFalse(content.contains("setAttribute('style'") || content.contains("setAttribute(\"style\""),
                             "JS must NEVER use setAttribute('style', ...): " + route);
+                    assertFalse(content.contains("card.style.setProperty") || content.contains("stage.style.setProperty"),
+                            "JS must NEVER mutate DOM element inline style attributes (use setStylesheetRuleVar instead): " + route);
                     assertFalse(Pattern.compile("(?i)<script|https?://cdn\\.|https?://fonts\\.").matcher(content).find(),
                             "JS must not reference external CDN scripts/fonts: " + route);
 
@@ -241,6 +244,7 @@ class WorkbenchWebUiServingTest {
                     "/api/workbench/mods",
                     "/api/workbench/launcher",
                     "/api/workbench/status/test",
+                    "/api/admin/session",
                     "/api/admin/status"
             )) {
                 HttpResponse<String> r = http.send(
@@ -249,6 +253,20 @@ class WorkbenchWebUiServingTest {
                 );
                 assertEquals(403, r.statusCode(), "Business port MUST hard-block " + forbiddenBizRoute + " with 403");
             }
+
+            // 6. P2-04: Cold-load session probe & favicon must not emit 401/404 console errors on admin port
+            HttpResponse<String> sessionProbe = http.send(
+                    HttpRequest.newBuilder(admin.resolve("/api/admin/session")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+            );
+            assertEquals(200, sessionProbe.statusCode());
+            assertTrue(sessionProbe.body().contains("\"authenticated\":false"), sessionProbe.body());
+
+            HttpResponse<String> favResp = http.send(
+                    HttpRequest.newBuilder(admin.resolve("/favicon.ico")).GET().build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)
+            );
+            assertEquals(204, favResp.statusCode());
         }
     }
 

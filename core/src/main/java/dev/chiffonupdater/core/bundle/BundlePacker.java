@@ -197,7 +197,9 @@ public final class BundlePacker {
         }
         String rawPath = input.targetRelativePath();
         if (SensitiveFilePolicy.isHardBlockedSensitivePath(rawPath)
-                || SensitiveFilePolicy.checkPackManifestPath(rawPath) != null) {
+                || SensitiveFilePolicy.checkPackManifestPath(rawPath) != null
+                || SensitiveFilePolicy.checkSuspectedCredentialPath(rawPath) != null
+                || SensitiveFilePolicy.checkSuspectedCredentialContent(disk) != null) {
             return false;
         }
         String normalized;

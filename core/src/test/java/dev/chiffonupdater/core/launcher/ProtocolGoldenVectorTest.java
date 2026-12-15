@@ -112,6 +112,45 @@ class ProtocolGoldenVectorTest {
         }
     }
 
+    @Test
+    void launcherSchemaAlignsWithCoreWriterAndEnvironmentSpecFields() throws Exception {
+        Path repoRoot = locateRepoRoot();
+        Path schemaFile = repoRoot.resolve("docs/protocol/chiffon-launcher-v1.schema.json");
+        assertTrue(Files.isRegularFile(schemaFile), "Missing launcher schema: " + schemaFile);
+        JsonValue.JsonObject schema = StrictJsonParser.parseObject(Files.readAllBytes(schemaFile));
+
+        // P2-01: profiles is optional in LauncherManifestParser (defaults to empty list)
+        JsonValue.JsonArray reqArr = (JsonValue.JsonArray) schema.get("required");
+        List<String> requiredFields = new ArrayList<>();
+        for (int i = 0; i < reqArr.size(); i++) {
+            requiredFields.add(((JsonValue.JsonString) reqArr.get(i)).value());
+        }
+        assertTrue(requiredFields.contains("schema_version"));
+        assertTrue(requiredFields.contains("server_id"));
+        assertTrue(!requiredFields.contains("profiles"), "profiles must be optional in chiffon-launcher-v1.schema.json");
+
+        // Every key emitted by EnvironmentSpec.toJsonObject() must exist in profiles.items.properties.environment.properties
+        JsonValue.JsonObject props = (JsonValue.JsonObject) schema.get("properties");
+        JsonValue.JsonObject profilesProp = (JsonValue.JsonObject) props.get("profiles");
+        JsonValue.JsonObject profileItemProps = (JsonValue.JsonObject) ((JsonValue.JsonObject) profilesProp.get("items")).get("properties");
+        JsonValue.JsonObject envSchemaProps = (JsonValue.JsonObject) ((JsonValue.JsonObject) profileItemProps.get("environment")).get("properties");
+
+        dev.chiffonupdater.core.env.EnvironmentSpec neoEnv = dev.chiffonupdater.core.env.EnvironmentSpec.standardized(
+                "1.21.1",
+                dev.chiffonupdater.core.env.LoaderSpec.neoforge("21.1.264"),
+                java.util.OptionalInt.of(21),
+                java.util.Optional.empty()
+        );
+        JsonValue.JsonObject emittedEnv = neoEnv.toJsonObject();
+        for (String emittedKey : emittedEnv.keySet()) {
+            assertTrue(envSchemaProps.containsKey(emittedKey),
+                    "Schema profiles[].environment.properties is missing emitted EnvironmentSpec key: " + emittedKey);
+        }
+        assertTrue(envSchemaProps.containsKey("neoforge_min"));
+        assertTrue(envSchemaProps.containsKey("neoforge_max"));
+        assertTrue(envSchemaProps.containsKey("java_min"));
+    }
+
     private static Path locateRepoRoot() {
         Path cwd = Path.of("").toAbsolutePath().normalize();
         if (Files.isDirectory(cwd.resolve("docs/protocol"))) {

@@ -357,15 +357,20 @@ public final class OptionalItemsScreen extends Screen {
                     b -> saveOnly(),
                     false
             ));
-            addRenderableWidget(new FlatButton(
+            boolean managedByLauncher = controller.isManagedByLauncher();
+            FlatButton syncBtn = new FlatButton(
                     panelX + panelW - pad - syncW,
                     footerY,
                     syncW,
                     btnH,
-                    Component.translatable("chiffon_updater.optional_groups.button.sync_now"),
+                    Component.translatable(managedByLauncher
+                            ? "chiffon_updater.optional_groups.button.sync_in_launcher"
+                            : "chiffon_updater.optional_groups.button.sync_now"),
                     b -> applyAndSyncNow(),
-                    true
-            ));
+                    !managedByLauncher
+            );
+            syncBtn.active = !managedByLauncher;
+            addRenderableWidget(syncBtn);
         }
 
         // Secondary confirmation overlay buttons for unchecking an installed SAVES item
@@ -566,9 +571,12 @@ public final class OptionalItemsScreen extends Screen {
     private void saveOnly() {
         try {
             controller.saveOptionalItemSelections(buildSelectionMap());
+            String msgKey = controller.isManagedByLauncher()
+                    ? "chiffon_updater.optional_groups.saved_launcher_managed"
+                    : "chiffon_updater.optional_groups.saved_next_launch";
             showBanner(
-                    Component.translatable("chiffon_updater.optional_groups.saved_next_launch").getString(),
-                    COLOR_OK
+                    Component.translatable(msgKey).getString(),
+                    controller.isManagedByLauncher() ? COLOR_WARN : COLOR_OK
             );
         } catch (IOException e) {
             showBanner(Component.translatable("chiffon_updater.error.save_preferences_failed").getString(), COLOR_WARN);
@@ -576,6 +584,10 @@ public final class OptionalItemsScreen extends Screen {
     }
 
     private void applyAndSyncNow() {
+        if (controller.isManagedByLauncher()) {
+            saveOnly();
+            return;
+        }
         try {
             controller.applyOptionalItemSelectionsAndSync(buildSelectionMap());
             Minecraft mc = Minecraft.getInstance();
@@ -720,11 +732,15 @@ public final class OptionalItemsScreen extends Screen {
             }
         }
 
-        String subKey = mode == Mode.STARTUP_GATE
-                ? "chiffon_updater.optional_items.gate_subtitle"
-                : "chiffon_updater.optional_items.manage_subtitle";
+        boolean managedByLauncher = controller.isManagedByLauncher();
+        String subKey = managedByLauncher
+                ? "chiffon_updater.launcher_managed.banner"
+                : (mode == Mode.STARTUP_GATE
+                        ? "chiffon_updater.optional_items.gate_subtitle"
+                        : "chiffon_updater.optional_items.manage_subtitle");
         String sub = this.font.plainSubstrByWidth(Component.translatable(subKey).getString(), panelW - pad * 2);
-        graphics.drawString(this.font, sub, panelX + pad, panelY + 21, COLOR_SECONDARY, true);
+        graphics.drawString(this.font, sub, panelX + pad, panelY + 21,
+                managedByLauncher ? COLOR_WARN : COLOR_SECONDARY, true);
 
         // Scissored list viewport
         graphics.fill(listX, listY, listX + listW, listY + listH, 0x66000000);

@@ -135,7 +135,7 @@ export async function renderContentPage(container, ctx) {
       if (scopeFilter === 'modrinth' && m.source_type !== 'MODRINTH') return false;
       if (scopeFilter === 'local' && m.source_type !== 'LOCAL') return false;
       if (searchTerm) {
-        const hay = [m.display_name, m.mod_id, m.filename, m.version].join(' ').toLowerCase();
+        const hay = [m.display_name, m.mod_id, m.filename, m.version, m.loader_type || ''].join(' ').toLowerCase();
         if (!hay.includes(searchTerm)) return false;
       }
       return true;
@@ -158,6 +158,10 @@ export async function renderContentPage(container, ctx) {
       const srcBadge = m.source_type === 'MODRINTH'
         ? el('span', { className: 'badge badge-green', text: 'Modrinth 直链' })
         : el('span', { className: 'badge badge-neutral', text: '本地文件' });
+
+      const loaderBadge = (m.loader_type && m.loader_type !== 'unknown')
+        ? el('span', { className: 'badge badge-blue', text: String(m.loader_type).toUpperCase() })
+        : null;
 
       const cfgCount = m.linked_configs_count || 0;
       const cfgBadge = el('span', {
@@ -206,6 +210,7 @@ export async function renderContentPage(container, ctx) {
           el('div', { className: 'row-title' },
             el('span', { text: m.display_name || m.filename }),
             m.version ? el('span', { className: 'badge badge-neutral mono', text: m.version }) : null,
+            loaderBadge,
             groupBadge,
             srcBadge,
             m.server_only_detected ? el('span', { className: 'badge badge-red', text: '疑似仅服务端' }) : null
@@ -213,6 +218,7 @@ export async function renderContentPage(container, ctx) {
           el('div', {
             className: 'row-meta mono',
             text: m.filename + ' · id=' + m.mod_id + ' · ' + formatBytes(m.size_bytes) + ' · side=' + m.side
+              + (m.source_descriptor_path ? (' · ' + m.source_descriptor_path) : '')
           })
         ),
         el('div', { className: 'row-actions' }, cfgBadge, detailBtn, delBtn)

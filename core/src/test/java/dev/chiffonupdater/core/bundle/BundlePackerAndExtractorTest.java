@@ -609,4 +609,106 @@ class BundlePackerAndExtractorTest {
                 new VerifiedIndexToml("index.toml", indexBytes, indexSha)
         );
     }
+
+    @Test
+    void kubeJsContentAddressedPathAndIndexParserAllowKubeJsAndBlockOutsideJsOrExecutables() {
+        PathSafetyPolicy policy = new PathSafetyPolicy();
+        String sha = HashUtil.sha256Hex("console.log('hi')".getBytes(StandardCharsets.UTF_8));
+
+        // P0-02: kubejs/**/*.js maps to kubejs/_files/<sha16>/<name> (valid on both v0.2.x and v0.3.x)
+        String caKubeJs = dev.chiffonupdater.core.packwiz.PackArtifactPaths.contentAddressedPath(
+                "kubejs/client_scripts/script_00.js", sha
+        );
+        assertTrue(caKubeJs.startsWith("kubejs/_files/"), "Expected kubejs/_files/... but got " + caKubeJs);
+        assertEquals(caKubeJs, policy.validateManifestRelativePath(caKubeJs));
+
+        // Defense-in-depth: IndexTomlParser also accepts files/<sha16>/script.js when alias targets kubejs/
+        String indexWithFilesKubeJs = """
+                hash-format = "sha256"
+
+                [[files]]
+                file = "files/%s/script_00.js"
+                alias = "kubejs/client_scripts/script_00.js"
+                hash = "%s"
+                """.formatted(sha.substring(0, 16), sha);
+        dev.chiffonupdater.core.packwiz.IndexToml parsed = dev.chiffonupdater.core.packwiz.IndexTomlParser.parse(
+                indexWithFilesKubeJs.getBytes(StandardCharsets.UTF_8), policy
+        );
+        assertEquals(1, parsed.files().size());
+        assertEquals("kubejs/client_scripts/script_00.js", parsed.files().get(0).effectiveLocalRelativePath());
+
+        // Still strictly rejects .js targeting outside kubejs/ and forbidden executables like .exe
+        String badJsOutsideKubeJs = """
+                hash-format = "sha256"
+
+                [[files]]
+                file = "files/%s/evil.js"
+                alias = "config/evil.js"
+                hash = "%s"
+                """.formatted(sha.substring(0, 16), sha);
+        assertThrows(dev.chiffonupdater.core.packwiz.PackwizParseException.class, () ->
+                dev.chiffonupdater.core.packwiz.IndexTomlParser.parse(
+                        badJsOutsideKubeJs.getBytes(StandardCharsets.UTF_8), policy
+                ));
+
+        String badExeAliasedToKubeJs = """
+                hash-format = "sha256"
+
+                [[files]]
+                file = "files/%s/dropper.exe"
+                alias = "kubejs/dropper.js"
+                hash = "%s"
+                """.formatted(sha.substring(0, 16), sha);
+        assertThrows(dev.chiffonupdater.core.packwiz.PackwizParseException.class, () ->
+                dev.chiffonupdater.core.packwiz.IndexTomlParser.parse(
+                        badExeAliasedToKubeJs.getBytes(StandardCharsets.UTF_8), policy
+                ));
+    }
+
+    @Test
+    void suspectedCredentialConfigsExcludedFromGenericBundlesWhileBenignModConfigsPass() throws Exception {
+        Path srcDir = tempDir.resolve("cred-src");
+        Path stagingDir = tempDir.resolve("cred-stage");
+        Files.createDirectories(srcDir.resolve("config"));
+        Files.createDirectories(stagingDir);
+
+        Path secretByName = srcDir.resolve("config/azure-client-secret.json");
+        Path secretByContent = srcDir.resolve("config/oauth-integration.json");
+        Path benignSecretRooms = srcDir.resolve("config/secretroomsmod.toml");
+        Path normalCfg = srcDir.resolve("config/normal.toml");
+
+        Files.writeString(secretByName, "{\"client_secret\":\"s3cr3t-value\"}", StandardCharsets.UTF_8);
+        Files.writeString(secretByContent, "{\"api_key\":\"sk-live-12345\"}", StandardCharsets.UTF_8);
+        Files.writeString(benignSecretRooms, "enableGhostBlocks = true\n", StandardCharsets.UTF_8);
+        Files.writeString(normalCfg, "enabled = true\n", StandardCharsets.UTF_8);
+
+        assertTrue(dev.chiffonupdater.core.security.SensitiveFilePolicy.checkSuspectedCredentialPath("config/azure-client-secret.json") != null);
+        assertTrue(dev.chiffonupdater.core.security.SensitiveFilePolicy.checkSuspectedCredentialPath("config/secretroomsmod.toml") == null);
+        assertTrue(dev.chiffonupdater.core.security.SensitiveFilePolicy.checkSuspectedCredentialContent(secretByContent) != null);
+
+        List<BundlePacker.PackInput> inputs = List.of(
+                new BundlePacker.PackInput("config/azure-client-secret.json", secretByName,
+                        HashUtil.sha256Hex(secretByName), Files.size(secretByName), null, null),
+                new BundlePacker.PackInput("config/oauth-integration.json", secretByContent,
+                        HashUtil.sha256Hex(secretByContent), Files.size(secretByContent), null, null),
+                new BundlePacker.PackInput("config/secretroomsmod.toml", benignSecretRooms,
+                        HashUtil.sha256Hex(benignSecretRooms), Files.size(benignSecretRooms), null, null),
+                new BundlePacker.PackInput("config/normal.toml", normalCfg,
+                        HashUtil.sha256Hex(normalCfg), Files.size(normalCfg), null, null)
+        );
+
+        List<BundleSpec> bundles = BundlePacker.pack(
+                inputs,
+                stagingDir,
+                URI.create("https://pack.example.com/pack/"),
+                BundlePackConfig.defaults(),
+                new PathSafetyPolicy()
+        );
+        assertEquals(1, bundles.size());
+        List<String> bundledPaths = bundles.get(0).entries().stream().map(BundleSpec.Entry::path).toList();
+        assertTrue(bundledPaths.contains("config/normal.toml"));
+        assertTrue(bundledPaths.contains("config/secretroomsmod.toml"));
+        assertFalse(bundledPaths.contains("config/azure-client-secret.json"));
+        assertFalse(bundledPaths.contains("config/oauth-integration.json"));
+    }
 }

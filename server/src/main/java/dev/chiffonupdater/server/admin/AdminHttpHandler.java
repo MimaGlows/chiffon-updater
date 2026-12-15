@@ -276,12 +276,27 @@ public final class AdminHttpHandler {
                     }
                     sendWorkbenchHtml(exchange, "HEAD".equalsIgnoreCase(method));
                 }
+                case "/favicon.ico" -> {
+                    if (!"GET".equalsIgnoreCase(method) && !"HEAD".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET, HEAD");
+                        return;
+                    }
+                    exchange.getResponseHeaders().set("Cache-Control", "public, max-age=86400");
+                    exchange.sendResponseHeaders(204, -1);
+                }
                 case "/admin.html" -> {
                     if (!"GET".equalsIgnoreCase(method)) {
                         sendMethodNotAllowed(exchange, "GET");
                         return;
                     }
                     sendAdminHtml(exchange);
+                }
+                case "/api/admin/session" -> {
+                    if (!"GET".equalsIgnoreCase(method)) {
+                        sendMethodNotAllowed(exchange, "GET");
+                        return;
+                    }
+                    handleSessionProbe(exchange);
                 }
                 case "/api/admin/login" -> {
                     if (!"POST".equalsIgnoreCase(method)) {
@@ -494,6 +509,14 @@ public final class AdminHttpHandler {
 
         Map<String, JsonValue> resp = new LinkedHashMap<>();
         resp.put("status", new JsonValue.JsonString("logged_out"));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleSessionProbe(HttpExchange exchange) throws IOException {
+        String sid = extractSessionCookie(exchange);
+        boolean authenticated = sessionManager.validateAndTouch(sid);
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("authenticated", new JsonValue.JsonBoolean(authenticated));
         sendJson(exchange, 200, new JsonValue.JsonObject(resp));
     }
 

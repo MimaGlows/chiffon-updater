@@ -178,11 +178,18 @@ public final class SourceTrustEvaluator {
             if (spec == null || spec.primaryUrl() == null) {
                 continue;
             }
-            String host = spec.primaryUrl().getHost();
+            URI primaryUri = spec.primaryUrl();
+            String host = primaryUri.getHost();
             String normHost = host != null ? host.trim().toLowerCase(Locale.ROOT) : "unknown";
             hostCounts.merge(normHost, 1, Integer::sum);
 
-            boolean isModrinth = modrinthHosts.contains(normHost);
+            boolean isOfficialOrConfiguredMirror = modrinthHosts.contains(normHost);
+            boolean isKnownPublicMirrorCdnPath = !isOfficialOrConfiguredMirror
+                    && "https".equalsIgnoreCase(primaryUri.getScheme())
+                    && ModrinthClientConfig.KNOWN_MODRINTH_MIRROR_HOSTS.contains(normHost)
+                    && primaryUri.getRawPath() != null
+                    && primaryUri.getRawPath().startsWith("/data/");
+            boolean isModrinth = isOfficialOrConfiguredMirror || isKnownPublicMirrorCdnPath;
             if (isModrinth) {
                 modrinthCount++;
             } else {

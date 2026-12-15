@@ -370,8 +370,39 @@ public final class WorkspaceModels {
             boolean optionalDefaultEnabled,
             ApplyMode optionalApplyMode,
             List<String> optionalRequires,
-            List<String> optionalConflicts
+            List<String> optionalConflicts,
+            ModLoaderType loaderType,
+            String sourceDescriptorPath
     ) {
+        public WorkspaceMod(
+                String id,
+                String modId,
+                String displayName,
+                String version,
+                String filename,
+                ModSide side,
+                ContentSourceType sourceType,
+                String assetRelPath,
+                String sha256,
+                String sha512,
+                long sizeBytes,
+                String optionalGroupId,
+                boolean serverOnlyDetected,
+                ModrinthRef modrinth,
+                boolean optional,
+                boolean optionalDefaultEnabled,
+                ApplyMode optionalApplyMode,
+                List<String> optionalRequires,
+                List<String> optionalConflicts
+        ) {
+            this(
+                    id, modId, displayName, version, filename, side, sourceType,
+                    assetRelPath, sha256, sha512, sizeBytes, optionalGroupId, serverOnlyDetected, modrinth,
+                    optional, optionalDefaultEnabled, optionalApplyMode, optionalRequires, optionalConflicts,
+                    ModLoaderType.UNKNOWN, null
+            );
+        }
+
         public WorkspaceMod(
                 String id,
                 String modId,
@@ -395,7 +426,9 @@ public final class WorkspaceModels {
                     false,
                     ApplyMode.RESTART,
                     List.of(),
-                    List.of()
+                    List.of(),
+                    ModLoaderType.UNKNOWN,
+                    null
             );
         }
 
@@ -412,6 +445,8 @@ public final class WorkspaceModels {
             optionalApplyMode = optionalApplyMode != null ? optionalApplyMode : ApplyMode.RESTART;
             optionalRequires = List.copyOf(Objects.requireNonNullElse(optionalRequires, List.of()));
             optionalConflicts = List.copyOf(Objects.requireNonNullElse(optionalConflicts, List.of()));
+            loaderType = loaderType != null ? loaderType : ModLoaderType.UNKNOWN;
+            sourceDescriptorPath = (sourceDescriptorPath == null || sourceDescriptorPath.isBlank()) ? null : sourceDescriptorPath.trim();
         }
 
         public boolean isOptional() {
@@ -423,7 +458,8 @@ public final class WorkspaceModels {
             return new WorkspaceMod(
                     id, modId, displayName, version, filename, side, sourceType,
                     assetRelPath, sha256, sha512, sizeBytes, clean, serverOnlyDetected, modrinth,
-                    clean != null, optionalDefaultEnabled, optionalApplyMode, optionalRequires, optionalConflicts
+                    clean != null, optionalDefaultEnabled, optionalApplyMode, optionalRequires, optionalConflicts,
+                    loaderType, sourceDescriptorPath
             );
         }
 
@@ -449,7 +485,9 @@ public final class WorkspaceModels {
                     nextOptional && nextDefaultEnabled,
                     nextApplyMode != null ? nextApplyMode : optionalApplyMode,
                     nextRequires != null ? nextRequires : optionalRequires,
-                    nextConflicts != null ? nextConflicts : optionalConflicts
+                    nextConflicts != null ? nextConflicts : optionalConflicts,
+                    loaderType,
+                    sourceDescriptorPath
             );
         }
 
@@ -478,6 +516,8 @@ public final class WorkspaceModels {
             }
             m.put("server_only_detected", new JsonValue.JsonBoolean(serverOnlyDetected));
             m.put("modrinth", modrinth != null ? modrinth.toJson() : JsonValue.JsonNull.INSTANCE);
+            m.put("loader_type", new JsonValue.JsonString(loaderType.jsonValue()));
+            m.put("source_descriptor_path", strOrNull(sourceDescriptorPath));
             return new JsonValue.JsonObject(m);
         }
 
@@ -504,7 +544,9 @@ public final class WorkspaceModels {
                     optBool(obj, "optional_default_enabled", false),
                     mode,
                     readStringList(obj.get("optional_requires")),
-                    readStringList(obj.get("optional_conflicts"))
+                    readStringList(obj.get("optional_conflicts")),
+                    ModLoaderType.parse(optStr(obj, "loader_type", "unknown")),
+                    optStr(obj, "source_descriptor_path", null)
             );
         }
     }

@@ -4,7 +4,7 @@
   "title": "Chiffon L0 Server Descriptor (chiffon-launcher.json v1)",
   "description": "Key A Ed25519 raw-byte signed L0 static server branding, showcase banners, multi-profile discovery, and optional L2 status pointer.",
   "type": "object",
-  "required": ["schema_version", "key_id", "server_id", "display_name", "profiles"],
+  "required": ["schema_version", "key_id", "server_id", "display_name"],
   "properties": {
     "schema_version": {
       "const": 1
@@ -103,7 +103,10 @@
                   "version": { "type": "string" }
                 }
               },
-              "java_major": { "type": "integer", "minimum": 1, "maximum": 999 }
+              "java_major": { "type": "integer", "minimum": 1, "maximum": 999 },
+              "java_min": { "type": "integer", "minimum": 1, "maximum": 999 },
+              "neoforge_min": { "type": "string" },
+              "neoforge_max": { "type": "string" }
             }
           },
           "default_profile": { "type": "boolean" }

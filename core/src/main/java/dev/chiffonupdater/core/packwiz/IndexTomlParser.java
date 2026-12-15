@@ -135,13 +135,6 @@ public final class IndexTomlParser {
                         + entryAlgo.packwizName() + " hash for '" + rawFile + "'");
             }
 
-            String normalizedFile;
-            try {
-                normalizedFile = pathPolicy.validateManifestRelativePath(rawFile);
-            } catch (SecurityPolicyException e) {
-                throw new PackwizParseException(FILE_LABEL + " files[" + i + "]: unsafe path '" + rawFile + "': " + e.getMessage(), e);
-            }
-
             String alias = (String) raw.get("alias");
             if (alias != null) {
                 try {
@@ -149,6 +142,15 @@ public final class IndexTomlParser {
                 } catch (SecurityPolicyException e) {
                     throw new PackwizParseException(FILE_LABEL + " files[" + i + "]: unsafe alias '" + alias + "': " + e.getMessage(), e);
                 }
+            }
+
+            String normalizedFile;
+            try {
+                normalizedFile = alias != null
+                        ? pathPolicy.validateManifestSourcePathWithTargetAlias(rawFile, alias)
+                        : pathPolicy.validateManifestRelativePath(rawFile);
+            } catch (SecurityPolicyException e) {
+                throw new PackwizParseException(FILE_LABEL + " files[" + i + "]: unsafe path '" + rawFile + "': " + e.getMessage(), e);
             }
 
             boolean metafile = Boolean.TRUE.equals(raw.get("metafile"));

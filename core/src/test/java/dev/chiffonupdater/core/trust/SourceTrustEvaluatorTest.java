@@ -214,6 +214,27 @@ class SourceTrustEvaluatorTest {
         assertFalse(res.warnings().isEmpty());
     }
 
+    @Test
+    void knownPublicModrinthMirrorRecognizedEvenWithoutExplicitConfigWhileArbitraryHostsStaySelfHosted() {
+        List<PackFileSpec> filesToSync = List.of(
+                packFile("mods/mcim-mod.jar", "https://mod.mcimirror.top/data/AANobbMI/versions/1/sodium.jar"),
+                packFile("mods/mcim-non-data.jar", "https://mod.mcimirror.top/custom/untrusted.jar"),
+                packFile("mods/evil-spoof.jar", "https://evil.example.com/data/AANobbMI/versions/1/fake.jar"),
+                packFile("mods/official.jar", "https://cdn.modrinth.com/data/YL57xq9U/versions/1/iris.jar")
+        );
+
+        // Even when caller passes Set.of() (default client path), https://mod.mcimirror.top/data/... is recognized
+        SourceCompositionSummary comp = SourceTrustEvaluator.analyzeComposition(filesToSync, Set.of());
+        assertEquals(4, comp.totalFileCount());
+        assertEquals(2, comp.modrinthOfficialFileCount());
+        assertEquals(2, comp.selfHostedOrThirdPartyFileCount());
+        assertEquals(2, comp.selfHostedJarCount());
+        assertEquals(List.of("evil-spoof.jar", "mcim-non-data.jar"), comp.selfHostedJarSamples());
+        assertEquals(2, comp.hostFileCounts().get("mod.mcimirror.top"));
+        assertEquals(1, comp.hostFileCounts().get("cdn.modrinth.com"));
+        assertEquals(1, comp.hostFileCounts().get("evil.example.com"));
+    }
+
     private static VerifiedRelease buildVerifiedRelease(TrustedKey key, String packId, URI releaseUrl) {
         String packSha = HashUtil.sha256Hex("pack".getBytes(StandardCharsets.UTF_8));
         ReleaseManifest manifest = new ReleaseManifest(

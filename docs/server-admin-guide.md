@@ -207,7 +207,7 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
 
 1. **运行环境声明（`EnvironmentSpec`）**：
    - 在首次配置向导或「外观、条款与动态背景」页可填写任意 `minecraft_version`（如 `1.7.10`、`1.20.1`、`1.21.1`、`26.1.2`、`26.3`）、`loader.type`（`neoforge` / `forge` / `fabric` / `vanilla`）、`loader.version` 以及可选的 `java_major`（留空时自动按 MC 版本推导建议：`<= 1.16` -> `Java 8`、`1.17–1.20.4` -> `Java 17`、`1.20.5–1.21.x` -> `Java 21`、`26.x+` -> `Java 25`）。
-   - 对旧版 `0.1.x` / `0.2.x` NeoForge 客户端 100% 向下兼容：NeoForge 包发布时会自动同时保留旧版 `neoforge_version` 兼容字段。
+   - 对旧版 `0.1.x` / `0.2.x` NeoForge 客户端 100% 向下兼容：NeoForge 包发布时会在 `release.json` 的 `environment` 中同时保留旧版 `minecraft` / `neoforge_min` / `neoforge_max` / `java_min` 兼容字段，并并行输出新版标准化 `minecraft_version` / `loader: { type, version }` / `java_major` 字段。
 2. **四时代本机目录只读扫描**：
    - 「从本机游戏目录导入」使用纯 JDK `ZipFile` 统一解析 `META-INF/neoforge.mods.toml`（NeoForge）、`META-INF/mods.toml`（1.13–1.20.1 Forge）、`fabric.mod.json`（Fabric）以及 1.7.10–1.12.2 常见非严格 JSON 的 `mcmod.info`（兼容 UTF-8 BOM、原始换行、尾逗号、`[...]` 数组与 `modList` 对象），损坏模组自动安全降级为文件名元数据而不中断扫描。
    - 扫描弹窗会清晰标出每个模组识别出的加载器与元数据来源，并自动识别 Fabric `environment == "server"`、Forge/NeoForge 侧端声明与 Modrinth `client_side == "unsupported"` 的纯服务端模组。
@@ -246,9 +246,11 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
 
      # 离线验签与结构检查
      java -jar chiffon-updater-tools.jar verify-launcher \
-       --launcher /path/to/release-output/chiffon-launcher.json \
+       --file /path/to/release-output/chiffon-launcher.json \
+       --key-id maintainer-2026-01 \
        --public-key /path/outside/git/chiffon-keys/maintainer-2026-01.pub
      ```
+     （注：`--launcher` 可作为 `--file` 的兼容别名使用。）
 2. **L2 实时状态代理（`/api/v1/status`）与 Velocity 群组防重复计数**：
    - 在工作台配置静态探测白名单 `targets[]`（`id` / `name` / `host` / `port` / `enabled` / `primary`）与内存缓存 TTL（`5 ~ 120s`，默认 `20s`）。
    - **Velocity / BungeeCord 群组建议**：将总入口代理标记为 `primary = true`，后端子服保持 `primary = false`——顶层在线人数将仅汇总可达 `primary` 节点，防止“代理人数 + 子服人数”重复翻倍，同时仍保留各子服独立健康状态。
@@ -267,4 +269,5 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
 
 - **密钥轮换**：生成新 Key A 后，先在一个过渡版本中将新旧两把公钥同时写入玩家 `trusted_keys`；待多数玩家升级后，再用新 Key A 签名后续版本并移除旧公钥。
 - **易被游戏回写的配置文件**（如 FancyMenu、options.txt、fml.toml）：在工作台保持「首次下发保留修改 (`PRESERVE`)」或留在系统自动忽略清单中，避免触发玩家端更新循环熔断。
+- **敏感凭据与第三方配置隔离**：Chiffon 硬拦截框架自身的私钥、密钥库与服务端运行配置（`*.priv`、`*.enc.json`、`*.pem`、`chiffon-updater-server.json`、`config/chiffon-updater-user.json` 等）；自 `v0.3.0` 起，扫描与打包还会对文件名或正文疑似含凭据/Token 的 `config/` 文件（如 `*secret*`、`*token*`、`*password*` 或含 `client_secret` / `api_key` / 私钥头）默认标记忽略且不打入通用分片。但 Chiffon 无法替服主审查所有任意模组的自定义凭据格式，发布前仍请人工核查自定义配置清单。
 - **CI/CD 退出码**：`verify` 与 `sync-server` 成功返回 `0`，参数错误返回 `2`，运行或校验失败返回 `1`。

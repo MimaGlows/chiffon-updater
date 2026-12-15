@@ -273,7 +273,8 @@ public final class StaticPackHttpHandler {
             return CACHE_CONTROL_NO_STORE;
         }
         String lower = normalizedRelPath.toLowerCase(Locale.ROOT);
-        if (lower.startsWith("files/") || lower.startsWith("bundles/") || lower.startsWith("mods/") || lower.startsWith("runtimes/")) {
+        if (lower.startsWith("files/") || lower.startsWith("kubejs/_files/")
+                || lower.startsWith("bundles/") || lower.startsWith("mods/") || lower.startsWith("runtimes/")) {
             return CACHE_CONTROL_IMMUTABLE;
         }
         if (lower.indexOf('/') < 0 && VERSIONED_INDEX_PATTERN.matcher(lower).matches()) {

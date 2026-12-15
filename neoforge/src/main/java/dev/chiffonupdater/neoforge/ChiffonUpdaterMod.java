@@ -25,13 +25,14 @@ public final class ChiffonUpdaterMod {
     private static final Logger LOGGER = LoggerFactory.getLogger(ChiffonUpdaterMod.class);
 
     public ChiffonUpdaterMod(IEventBus modEventBus, ModContainer modContainer) {
+        // P1-4 / P2-06: Always run read-only active helper commit lock check first (even under launcher bypass)
+        // so the game never launches on top of an unfinished in-game update staging transaction.
+        EarlyCommitLockGuard.guardClientStartup(FMLPaths.GAMEDIR.get());
         if (LauncherBypassPolicy.isManagedByLauncher()) {
             LOGGER.info(LauncherBypassPolicy.bypassLogMessage());
             ClientBootstrap.init(modContainer);
             return;
         }
-        // P1-4: Detect active helper commit lock at earliest mod construction time before FMLClientSetup/TitleScreen
-        EarlyCommitLockGuard.guardClientStartup(FMLPaths.GAMEDIR.get());
         // Idempotent fallback: McefStartupPreflight normally runs much earlier inside ChiffonMixinConfigPlugin.onLoad()
         McefStartupPreflight.ensureExecuted(FMLPaths.GAMEDIR.get());
         ClientBootstrap.init(modContainer);

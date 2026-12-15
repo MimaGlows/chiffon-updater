@@ -251,8 +251,12 @@ function bindGlobalEvents() {
 async function bootstrap() {
   bindGlobalEvents();
   try {
-    await apiRequest('/api/admin/status', { method: 'GET', suppressAuthEvent: true });
-    await enterWorkbench(true);
+    const sess = await apiRequest('/api/admin/session', { method: 'GET', suppressAuthEvent: true });
+    if (sess && sess.authenticated === true) {
+      await enterWorkbench(true);
+    } else {
+      showLoginOverlay(true);
+    }
   } catch (_) {
     showLoginOverlay(true);
   }

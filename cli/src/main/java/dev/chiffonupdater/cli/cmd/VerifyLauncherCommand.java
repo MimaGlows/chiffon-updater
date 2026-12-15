@@ -33,6 +33,7 @@ import java.util.Set;
 public final class VerifyLauncherCommand {
     private static final Set<String> VALUE_OPTIONS = Set.of(
             "--file",
+            "--launcher",
             "--sig",
             "--key-id",
             "--public-key",
@@ -51,7 +52,10 @@ public final class VerifyLauncherCommand {
         }
         args.rejectUnknownOptions(VALUE_OPTIONS, Set.of());
 
-        Path filePath = args.getRequiredPath("--file").toAbsolutePath().normalize();
+        Path filePath = args.getOptionalPath("--file")
+                .or(() -> args.getOptionalPath("--launcher"))
+                .orElseThrow(() -> CliException.usage("Missing required option: --file (or --launcher)"))
+                .toAbsolutePath().normalize();
         Path sigPath = args.getOptionalPath("--sig")
                 .map(p -> p.toAbsolutePath().normalize())
                 .orElseGet(() -> filePath.resolveSibling(filePath.getFileName().toString() + ".sig"));

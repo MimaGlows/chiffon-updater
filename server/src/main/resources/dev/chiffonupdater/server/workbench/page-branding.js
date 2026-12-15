@@ -4,6 +4,7 @@ import {
   el,
   isValidHexColor,
   loaderDisplayName,
+  setStylesheetRuleVar,
   showToast,
   suggestJavaMajorForMcVersion,
   uploadBinary
@@ -119,9 +120,9 @@ export async function renderBrandingPage(container, ctx) {
 
     const stage = el('div', { className: 'preview-stage' });
     const safeAccent = isValidHexColor(state.themeAccent) ? state.themeAccent : '#2563eb';
-    stage.style.setProperty('--preview-accent', safeAccent);
+    setStylesheetRuleVar('.preview-stage', '--preview-accent', safeAccent);
     const clampedDurMs = Math.max(400, Math.min(600, Number(state.slideFadeMs) || 520));
-    stage.style.setProperty('--slide-dur', clampedDurMs + 'ms');
+    setStylesheetRuleVar('.preview-stage', '--slide-dur', clampedDurMs + 'ms');
 
     // Dual-slot Arknights slideshow background layer
     const slideViewport = el('div', { className: 'preview-slide-viewport' });

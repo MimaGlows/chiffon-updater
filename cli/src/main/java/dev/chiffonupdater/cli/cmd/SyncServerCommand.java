@@ -334,13 +334,16 @@ public final class SyncServerCommand {
                     Optional.empty(), // Servers do not install client FFmpeg
                     stateLoad,
                     repair
-            );
+            ).withBundles(manifest.serverBundles(), mirrors);
 
             if (dryRun) {
                 out.println("Dry-run server sync plan (no files modified):");
                 out.println("  server_dir       : " + serverDir);
                 out.println("  version          : " + manifest.version());
                 out.println("  changes          : " + plan.summary().formatEnUs());
+                if (!plan.availableBundles().isEmpty()) {
+                    out.println("  server_bundles   : " + plan.availableBundles().size());
+                }
                 for (PlannedOperation op : plan.operations()) {
                     out.println("  [" + op.type() + "] " + op.targetRelativePath());
                 }

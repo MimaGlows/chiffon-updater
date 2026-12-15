@@ -12,13 +12,23 @@ public final class PackArtifactPaths {
     }
 
     /**
-     * Maps a direct file to {@code files/<sha256前16>/<originalFilename>}.
+     * Maps a direct file to a content-addressed remote path:
+     * <ul>
+     *   <li>{@code .js} files under {@code kubejs/} -&gt; {@code kubejs/_files/<sha256前16>/<originalFilename>} so that both
+     *       v0.2.x and v0.3.x {@code PathSafetyPolicy} rules allow {@code .js} strictly inside {@code kubejs/}.</li>
+     *   <li>All other direct files -&gt; {@code files/<sha256前16>/<originalFilename>}.</li>
+     * </ul>
      */
     public static String contentAddressedPath(String sourceRelativePath, String sha256Hex) {
         Objects.requireNonNull(sourceRelativePath, "sourceRelativePath");
         Objects.requireNonNull(sha256Hex, "sha256Hex");
-        int lastSlash = sourceRelativePath.lastIndexOf('/');
-        String originalName = lastSlash >= 0 ? sourceRelativePath.substring(lastSlash + 1) : sourceRelativePath;
+        String norm = sourceRelativePath.replace('\\', '/');
+        String lower = norm.toLowerCase(Locale.ROOT);
+        int lastSlash = norm.lastIndexOf('/');
+        String originalName = lastSlash >= 0 ? norm.substring(lastSlash + 1) : norm;
+        if (lower.startsWith("kubejs/") && lower.endsWith(".js")) {
+            return "kubejs/_files/" + sha256Hex.substring(0, 16) + "/" + originalName;
+        }
         return "files/" + sha256Hex.substring(0, 16) + "/" + originalName;
     }
 

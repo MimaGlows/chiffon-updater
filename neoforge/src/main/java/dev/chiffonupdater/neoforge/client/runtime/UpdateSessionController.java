@@ -1570,7 +1570,7 @@ public final class UpdateSessionController {
                     config.releaseUrl(),
                     List.of(),
                     userPrefs,
-                    Set.of()
+                    dev.chiffonupdater.core.modrinth.ModrinthClientConfig.KNOWN_MODRINTH_MIRROR_HOSTS
             );
             SourceTrustGateLogic.CombinedGateDecision gateDecision =
                     SourceTrustGateLogic.resolveGate(prelimTrust, agreementNeedsAcceptance);
@@ -1605,7 +1605,7 @@ public final class UpdateSessionController {
                         config.releaseUrl(),
                         previewSpecs,
                         userPrefs,
-                        Set.of()
+                        dev.chiffonupdater.core.modrinth.ModrinthClientConfig.KNOWN_MODRINTH_MIRROR_HOSTS
                 );
 
                 this.agreementAcceptedOrNotRequired = !agreementNeedsAcceptance;

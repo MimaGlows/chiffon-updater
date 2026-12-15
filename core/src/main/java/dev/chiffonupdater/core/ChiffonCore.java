@@ -5,6 +5,7 @@ package dev.chiffonupdater.core;
  * Must remain free of any Minecraft or NeoForge dependencies.
  */
 public final class ChiffonCore {
+    public static final String VERSION = "0.3.0";
     public static final String MOD_ID = "chiffon_updater";
     public static final String DISPLAY_NAME = "Chiffon Updater";
     public static final String CLI_NAME = "chiffon-updater-cli";

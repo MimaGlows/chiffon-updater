@@ -213,15 +213,20 @@ public final class OptionalGroupsScreen extends Screen {
             int closeW = narrow ? 48 : 60;
             int rightEdge = panelX + panelW - pad;
 
-            addRenderableWidget(new FlatButton(
+            boolean managedByLauncher = controller.isManagedByLauncher();
+            FlatButton syncBtn = new FlatButton(
                     rightEdge - syncW,
                     btnY,
                     syncW,
                     20,
-                    Component.translatable("chiffon_updater.optional_groups.button.sync_now"),
+                    Component.translatable(managedByLauncher
+                            ? "chiffon_updater.optional_groups.button.sync_in_launcher"
+                            : "chiffon_updater.optional_groups.button.sync_now"),
                     btn -> applyAndSyncNow(),
-                    true
-            ));
+                    !managedByLauncher
+            );
+            syncBtn.active = !managedByLauncher;
+            addRenderableWidget(syncBtn);
             addRenderableWidget(new FlatButton(
                     rightEdge - syncW - gap - saveW,
                     btnY,
@@ -338,11 +343,14 @@ public final class OptionalGroupsScreen extends Screen {
             }
         }
 
-        Component subComp = Component.translatable(mode == Mode.STARTUP_GATE
-                ? "chiffon_updater.optional_groups.gate.subtitle"
-                : "chiffon_updater.screen.optional_groups.subtitle");
+        boolean managedByLauncher = controller.isManagedByLauncher();
+        Component subComp = Component.translatable(managedByLauncher
+                ? "chiffon_updater.launcher_managed.banner"
+                : (mode == Mode.STARTUP_GATE
+                        ? "chiffon_updater.optional_groups.gate.subtitle"
+                        : "chiffon_updater.screen.optional_groups.subtitle"));
         graphics.drawString(this.font, this.font.plainSubstrByWidth(subComp.getString(), panelW - pad * 2),
-                panelX + pad, panelY + pad + 12, COLOR_SECONDARY, true);
+                panelX + pad, panelY + pad + 12, managedByLauncher ? COLOR_WARN : COLOR_SECONDARY, true);
 
         int dividerY = panelY + pad + 23;
         graphics.fill(panelX + 1, dividerY, panelX + panelW - 1, dividerY + 1, 0x24FFFFFF);
@@ -493,7 +501,11 @@ public final class OptionalGroupsScreen extends Screen {
     private void saveOnlyAndNotify() {
         try {
             controller.saveOptionalGroupSelections(buildSelectionMap());
-            showBanner(Component.translatable("chiffon_updater.optional_groups.saved_next_launch").getString(), COLOR_OK);
+            String msgKey = controller.isManagedByLauncher()
+                    ? "chiffon_updater.optional_groups.saved_launcher_managed"
+                    : "chiffon_updater.optional_groups.saved_next_launch";
+            showBanner(Component.translatable(msgKey).getString(),
+                    controller.isManagedByLauncher() ? COLOR_WARN : COLOR_OK);
         } catch (IOException e) {
             controller.logDiagnosticInfo("Failed to save optional group selections: " + e.getMessage());
             showBanner(Component.translatable("chiffon_updater.error.save_preferences_failed").getString(), 0xFFFF6B6B);
@@ -501,6 +513,10 @@ public final class OptionalGroupsScreen extends Screen {
     }
 
     private void applyAndSyncNow() {
+        if (controller.isManagedByLauncher()) {
+            saveOnlyAndNotify();
+            return;
+        }
         try {
             controller.applyOptionalGroupSelectionsAndSync(buildSelectionMap());
             TitleScreen title = returnTitleScreen != null

@@ -144,7 +144,22 @@ public final class PathSafetyPolicy {
      * without requiring a specific top-level directory or executable allowance.
      */
     public String validateManifestRelativePath(String rawPath) {
-        return normalizeAndValidateSegments(rawPath, false);
+        return normalizeAndValidateSegments(rawPath, false, false);
+    }
+
+    /**
+     * Validates a manifest source {@code file} path when paired with an already-validated local target
+     * {@code alias}. All path-traversal, illegal-character, reserved-name, length, and denied executable
+     * checks still run on {@code rawFile}, while the {@code .js}-inside-{@code kubejs/} placement rule
+     * is evaluated against the final local target {@code validatedAlias} when {@code rawFile} is a
+     * content-addressed {@code files/...} staging path targeting {@code kubejs/}.
+     */
+    public String validateManifestSourcePathWithTargetAlias(String rawFile, String validatedAlias) {
+        boolean allowContentAddressedKubeJs = validatedAlias != null
+                && validatedAlias.toLowerCase(Locale.ROOT).startsWith("kubejs/")
+                && rawFile != null
+                && rawFile.replace('\\', '/').toLowerCase(Locale.ROOT).startsWith("files/");
+        return normalizeAndValidateSegments(rawFile, false, allowContentAddressedKubeJs);
     }
 
     /**
@@ -654,6 +669,14 @@ public final class PathSafetyPolicy {
     }
 
     private String normalizeAndValidateSegments(String rawPath, boolean allowFfmpegExecutable) {
+        return normalizeAndValidateSegments(rawPath, allowFfmpegExecutable, false);
+    }
+
+    private String normalizeAndValidateSegments(
+            String rawPath,
+            boolean allowFfmpegExecutable,
+            boolean allowContentAddressedKubeJs
+    ) {
         if (rawPath == null || rawPath.isBlank()) {
             throw new SecurityPolicyException(SecurityErrorCode.EMPTY_PATH, rawPath, "Path must not be empty");
         }
@@ -728,7 +751,7 @@ public final class PathSafetyPolicy {
 
         if (!allowFfmpegExecutable) {
             // Also check for non-whitelisted executable extensions on manifest-relative paths
-            enforceNoExecutableExtension(nfc);
+            enforceNoExecutableExtension(nfc, allowContentAddressedKubeJs);
         }
 
         return nfc;
@@ -798,6 +821,10 @@ public final class PathSafetyPolicy {
     }
 
     private void enforceNoExecutableExtension(String normalizedRelative) {
+        enforceNoExecutableExtension(normalizedRelative, false);
+    }
+
+    private void enforceNoExecutableExtension(String normalizedRelative, boolean allowContentAddressedKubeJs) {
         int lastSlash = normalizedRelative.lastIndexOf('/');
         String fileName = lastSlash >= 0 ? normalizedRelative.substring(lastSlash + 1) : normalizedRelative;
         String lowerName = fileName.toLowerCase(Locale.ROOT);
@@ -813,7 +840,9 @@ public final class PathSafetyPolicy {
                 );
             }
             // Also block .js outside kubejs/ (Windows Script Host risk)
-            if (".js".equals(ext) && !normalizedRelative.toLowerCase(Locale.ROOT).startsWith("kubejs/")) {
+            if (".js".equals(ext)
+                    && !allowContentAddressedKubeJs
+                    && !normalizedRelative.toLowerCase(Locale.ROOT).startsWith("kubejs/")) {
                 throw new SecurityPolicyException(
                         SecurityErrorCode.EXECUTABLE_NOT_ALLOWED,
                         normalizedRelative,

@@ -342,6 +342,29 @@ export function openDrawer({ title, subtitle = '', bodyNodes = [], footerNodes =
   return { close, body, panel };
 }
 
+export function setStylesheetRuleVar(selectorText, varName, value) {
+  if (!selectorText || !varName || typeof document === 'undefined' || !document.styleSheets) {
+    return false;
+  }
+  for (let i = 0; i < document.styleSheets.length; i++) {
+    let rules;
+    try {
+      rules = document.styleSheets[i].cssRules;
+    } catch (_) {
+      continue;
+    }
+    if (!rules) continue;
+    for (let j = 0; j < rules.length; j++) {
+      const rule = rules[j];
+      if (rule && rule.selectorText === selectorText && rule.style) {
+        rule.style.setProperty(varName, value);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function downloadTextFile(filename, content, mime = 'text/plain;charset=utf-8') {
   const blob = new Blob([content], { type: mime });
   const url = URL.createObjectURL(blob);

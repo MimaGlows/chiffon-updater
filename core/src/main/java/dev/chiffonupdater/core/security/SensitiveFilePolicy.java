@@ -57,6 +57,40 @@ public final class SensitiveFilePolicy {
             "config/chiffon-updater-server.json"
     );
 
+    private static final List<String> SUSPECTED_CREDENTIAL_FILENAME_MARKERS = List.of(
+            "secret",
+            "token",
+            "credential",
+            "apikey",
+            "api_key",
+            "api-key",
+            "password",
+            "passwd"
+    );
+
+    /** Benign Minecraft mod prefixes containing "secret" that are not credential files. */
+    private static final List<String> BENIGN_CREDENTIAL_NAME_PREFIXES = List.of(
+            "secretrooms",
+            "secret_rooms",
+            "secret-rooms"
+    );
+
+    private static final List<String> SUSPECTED_CREDENTIAL_CONTENT_MARKERS = List.of(
+            "client_secret",
+            "api_key",
+            "apikey",
+            "access_token",
+            "refresh_token",
+            "private_key",
+            "bearer ",
+            "-----begin private key-----",
+            "-----begin rsa private key-----",
+            "-----begin ec private key-----",
+            "-----begin openssh private key-----"
+    );
+
+    private static final int MAX_CONTENT_SCAN_BYTES = 64 * 1024;
+
     private SensitiveFilePolicy() {
     }
 
@@ -187,6 +221,67 @@ public final class SensitiveFilePolicy {
 
     public static boolean isHardBlockedSegments(List<String> segments) {
         return checkHardBlockedSegments(segments) != null;
+    }
+
+    /**
+     * Checks whether {@code relativePath} has a filename suggesting credentials or secrets (e.g.
+     * {@code *secret*}, {@code *token*}, {@code *credential*}, {@code *apikey*}, {@code *password*}).
+     * Returns a short reason string if suspected, or {@code null} otherwise.
+     *
+     * <p>Unlike {@link #checkHardBlockedSensitivePath(String)}, suspected credential paths are treated as
+     * soft/default-excluded warnings so admins can explicitly review or un-ignore benign mod configs.
+     */
+    public static String checkSuspectedCredentialPath(String relativePath) {
+        if (relativePath == null || relativePath.isBlank()) {
+            return null;
+        }
+        String norm = normalizeRelative(relativePath);
+        int lastSlash = norm.lastIndexOf('/');
+        String fileName = lastSlash >= 0 ? norm.substring(lastSlash + 1) : norm;
+        String lower = fileName.toLowerCase(Locale.ROOT);
+        for (String benign : BENIGN_CREDENTIAL_NAME_PREFIXES) {
+            if (lower.startsWith(benign)) {
+                return null;
+            }
+        }
+        for (String marker : SUSPECTED_CREDENTIAL_FILENAME_MARKERS) {
+            if (lower.contains(marker)) {
+                return "suspected credential filename matching '*" + marker + "*' ('" + fileName + "')";
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Performs a bounded (first 64 KiB, text-only) read-only inspection of {@code file} for common
+     * credential/token/private-key markers. Returns a short reason string if matched, or {@code null}.
+     */
+    public static String checkSuspectedCredentialContent(Path file) {
+        if (file == null || Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
+            return null;
+        }
+        byte[] buf;
+        try (java.io.InputStream in = Files.newInputStream(file)) {
+            buf = in.readNBytes(MAX_CONTENT_SCAN_BYTES);
+        } catch (IOException e) {
+            return null;
+        }
+        if (buf.length == 0) {
+            return null;
+        }
+        // Skip binary files (NUL byte check)
+        for (byte b : buf) {
+            if (b == 0) {
+                return null;
+            }
+        }
+        String lower = new String(buf, java.nio.charset.StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
+        for (String marker : SUSPECTED_CREDENTIAL_CONTENT_MARKERS) {
+            if (lower.contains(marker)) {
+                return "suspected credential content containing '" + marker.trim() + "'";
+            }
+        }
+        return null;
     }
 
     private static boolean isPackForbiddenDirectoryName(String name) {
