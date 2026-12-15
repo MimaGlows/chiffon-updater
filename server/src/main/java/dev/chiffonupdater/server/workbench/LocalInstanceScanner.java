@@ -76,7 +76,8 @@ public final class LocalInstanceScanner {
             boolean defaultSelected,
             WorkspaceModels.ModrinthRef modrinth,
             List<String> associatedConfigPaths,
-            ModLoaderType loaderType
+            ModLoaderType loaderType,
+            String sourceDescriptorPath
     ) {
         public ScannedMod(
                 String relativePath,
@@ -97,12 +98,38 @@ public final class LocalInstanceScanner {
             this(
                     relativePath, filename, modId, displayName, version, sha256, sha512, sizeBytes,
                     inferredSide, serverOnly, serverOnlyReasons, defaultSelected, modrinth,
-                    associatedConfigPaths, ModLoaderType.UNKNOWN
+                    associatedConfigPaths, ModLoaderType.UNKNOWN, null
+            );
+        }
+
+        public ScannedMod(
+                String relativePath,
+                String filename,
+                String modId,
+                String displayName,
+                String version,
+                String sha256,
+                String sha512,
+                long sizeBytes,
+                ModSide inferredSide,
+                boolean serverOnly,
+                List<String> serverOnlyReasons,
+                boolean defaultSelected,
+                WorkspaceModels.ModrinthRef modrinth,
+                List<String> associatedConfigPaths,
+                ModLoaderType loaderType
+        ) {
+            this(
+                    relativePath, filename, modId, displayName, version, sha256, sha512, sizeBytes,
+                    inferredSide, serverOnly, serverOnlyReasons, defaultSelected, modrinth,
+                    associatedConfigPaths, loaderType, null
             );
         }
 
         public ScannedMod {
             loaderType = loaderType != null ? loaderType : ModLoaderType.UNKNOWN;
+            sourceDescriptorPath = (sourceDescriptorPath == null || sourceDescriptorPath.isBlank())
+                    ? null : sourceDescriptorPath.trim();
         }
 
         public JsonValue.JsonObject toJson() {
@@ -113,6 +140,7 @@ public final class LocalInstanceScanner {
             m.put("display_name", new JsonValue.JsonString(displayName));
             m.put("version", new JsonValue.JsonString(version));
             m.put("loader_type", new JsonValue.JsonString(loaderType.jsonValue()));
+            m.put("source_descriptor_path", WorkspaceModels.strOrNull(sourceDescriptorPath));
             m.put("sha256", new JsonValue.JsonString(sha256));
             m.put("sha512", new JsonValue.JsonString(sha512));
             m.put("size_bytes", JsonValue.JsonNumber.of(sizeBytes));
@@ -371,7 +399,8 @@ public final class LocalInstanceScanner {
             ScannedModDraft draft = new ScannedModDraft(
                     f.relativePath(), f.filename(), modId.toLowerCase(Locale.ROOT), displayName, version,
                     f.sha256(), f.sha512(), f.sizeBytes(), inferredSide, serverOnly,
-                    List.copyOf(serverReasons), !serverOnly, mrRef, new ArrayList<>(), parsed.loaderType()
+                    List.copyOf(serverReasons), !serverOnly, mrRef, new ArrayList<>(), parsed.loaderType(),
+                    hasDescriptor ? parsed.sourceDescriptorPath() : null
             );
             modDrafts.add(draft);
             modByNormalizedId.putIfAbsent(normalizeModKey(draft.modId), draft);
@@ -439,7 +468,7 @@ public final class LocalInstanceScanner {
                         d.relativePath, d.filename, d.modId, d.displayName, d.version,
                         d.sha256, d.sha512, d.sizeBytes, d.inferredSide, d.serverOnly,
                         d.serverOnlyReasons, d.defaultSelected, d.modrinth,
-                        List.copyOf(d.associatedConfigPaths), d.loaderType
+                        List.copyOf(d.associatedConfigPaths), d.loaderType, d.sourceDescriptorPath
                 ))
                 .toList();
 
@@ -630,7 +659,8 @@ public final class LocalInstanceScanner {
                 ws.ignores(),
                 ws.branding(),
                 ws.launcher(),
-                ws.status()
+                ws.status(),
+                ws.bundles()
         ));
     }
 
@@ -714,12 +744,13 @@ public final class LocalInstanceScanner {
         final WorkspaceModels.ModrinthRef modrinth;
         final List<String> associatedConfigPaths;
         final ModLoaderType loaderType;
+        final String sourceDescriptorPath;
 
         ScannedModDraft(
                 String relativePath, String filename, String modId, String displayName, String version,
                 String sha256, String sha512, long sizeBytes, ModSide inferredSide, boolean serverOnly,
                 List<String> serverOnlyReasons, boolean defaultSelected, WorkspaceModels.ModrinthRef modrinth,
-                List<String> associatedConfigPaths, ModLoaderType loaderType
+                List<String> associatedConfigPaths, ModLoaderType loaderType, String sourceDescriptorPath
         ) {
             this.relativePath = relativePath;
             this.filename = filename;
@@ -736,6 +767,7 @@ public final class LocalInstanceScanner {
             this.modrinth = modrinth;
             this.associatedConfigPaths = associatedConfigPaths;
             this.loaderType = loaderType != null ? loaderType : ModLoaderType.UNKNOWN;
+            this.sourceDescriptorPath = sourceDescriptorPath;
         }
     }
 

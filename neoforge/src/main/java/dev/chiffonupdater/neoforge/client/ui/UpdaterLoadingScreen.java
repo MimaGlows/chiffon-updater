@@ -290,6 +290,16 @@ public final class UpdaterLoadingScreen extends Screen {
             mc.setScreen(new EnvironmentMismatchScreen(controller, parentTitleScreen, backgroundRenderer));
             return;
         }
+        if (state.gateStatus() == UpdateSessionController.GateStatus.SOURCE_TRUST_CONFIRMATION
+                && controller.pendingSourceTrustPrompt() != null) {
+            mc.setScreen(new SourceTrustConfirmScreen(
+                    this,
+                    controller,
+                    backgroundRenderer,
+                    controller.pendingSourceTrustPrompt()
+            ));
+            return;
+        }
         if (state.gateStatus() == UpdateSessionController.GateStatus.AGREEMENT_REQUIRED
                 && controller.hasAgreement()) {
             mc.setScreen(new ChiffonAgreementScreen(

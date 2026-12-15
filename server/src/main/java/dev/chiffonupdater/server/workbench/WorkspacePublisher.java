@@ -171,8 +171,28 @@ public final class WorkspacePublisher implements AutoCloseable {
             String errorMessage,
             String startedAt,
             String finishedAt,
-            List<StepStatus> steps
+            List<StepStatus> steps,
+            int bundleCount,
+            long bundleTotalBytes
     ) {
+        public PublishJobSnapshot(
+                String jobId,
+                JobState state,
+                String mode,
+                String version,
+                String releaseSha256,
+                String bootstrapUri,
+                String stagingBundlePath,
+                String errorCode,
+                String errorMessage,
+                String startedAt,
+                String finishedAt,
+                List<StepStatus> steps
+        ) {
+            this(jobId, state, mode, version, releaseSha256, bootstrapUri, stagingBundlePath,
+                    errorCode, errorMessage, startedAt, finishedAt, steps, 0, 0L);
+        }
+
         public JsonValue.JsonObject toJson() {
             Map<String, JsonValue> root = new LinkedHashMap<>();
             root.put("job_id", new JsonValue.JsonString(jobId));
@@ -186,6 +206,8 @@ public final class WorkspacePublisher implements AutoCloseable {
             root.put("error_message", WorkspaceModels.strOrNull(errorMessage));
             root.put("started_at", WorkspaceModels.strOrNull(startedAt));
             root.put("finished_at", WorkspaceModels.strOrNull(finishedAt));
+            root.put("bundle_count", JsonValue.JsonNumber.of(bundleCount));
+            root.put("bundle_total_bytes", JsonValue.JsonNumber.of(bundleTotalBytes));
             root.put("steps", new JsonValue.JsonArray(steps.stream().map(s -> (JsonValue) s.toJson()).toList()));
             return new JsonValue.JsonObject(root);
         }
@@ -209,20 +231,20 @@ public final class WorkspacePublisher implements AutoCloseable {
     private final WorkspaceStore store;
     private final PublishRuntime runtime;
     private final Clock clock;
-    private final BundlePackConfig bundlePackConfig;
+    private final BundlePackConfig bundlePackConfigOverride;
     private final ExecutorService executor;
     private final AtomicBoolean busy = new AtomicBoolean(false);
     private final Map<String, PublishJobSnapshot> jobs = new ConcurrentHashMap<>();
 
     public WorkspacePublisher(WorkspaceStore store, PublishRuntime runtime, Clock clock) {
-        this(store, runtime, clock, BundlePackConfig.defaults());
+        this(store, runtime, clock, null);
     }
 
     public WorkspacePublisher(WorkspaceStore store, PublishRuntime runtime, Clock clock, BundlePackConfig bundlePackConfig) {
         this.store = Objects.requireNonNull(store, "store");
         this.runtime = Objects.requireNonNull(runtime, "runtime");
         this.clock = Objects.requireNonNull(clock, "clock");
-        this.bundlePackConfig = bundlePackConfig != null ? bundlePackConfig : BundlePackConfig.defaults();
+        this.bundlePackConfigOverride = bundlePackConfig;
         this.executor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "chiffon-workbench-publisher");
             t.setDaemon(true);
@@ -765,26 +787,33 @@ public final class WorkspacePublisher implements AutoCloseable {
             }
 
             // 2f. Generic deterministic sharded bundles (strictly isolated between client and server)
+            BundlePackConfig effectiveBundleConfig = bundlePackConfigOverride != null
+                    ? bundlePackConfigOverride
+                    : ws.bundles().toBundlePackConfig();
             List<BundleSpec> clientBundles = BundlePacker.pack(
                     collectBundleInputs(clientEntries, jobStagingDir),
                     jobStagingDir,
                     packBaseUrl,
-                    bundlePackConfig,
+                    effectiveBundleConfig,
                     pathPolicy
             );
             List<BundleSpec> serverBundles = BundlePacker.pack(
                     collectBundleInputs(serverEntries, jobStagingDir),
                     jobStagingDir,
                     packBaseUrl,
-                    bundlePackConfig,
+                    effectiveBundleConfig,
                     pathPolicy
             );
+            long totalBundleBytes = 0L;
             for (BundleSpec b : clientBundles) {
                 maxObservedBytes = Math.max(maxObservedBytes, b.sizeBytes());
+                totalBundleBytes += b.sizeBytes();
             }
             for (BundleSpec b : serverBundles) {
                 maxObservedBytes = Math.max(maxObservedBytes, b.sizeBytes());
+                totalBundleBytes += b.sizeBytes();
             }
+            int totalBundleCount = clientBundles.size() + serverBundles.size();
 
             // Sort index entries deterministically and emit index-client, index-server, pack.toml
             Comparator<PackwizTomlWriter.IndexEntryData> order = Comparator.comparing(
@@ -823,7 +852,8 @@ public final class WorkspacePublisher implements AutoCloseable {
             AtomicFileOps.writeAtomically(jobStagingDir.resolve("pack.toml"), packTomlBytes);
 
             updateStep(jobId, stepMap, currentStep, "DONE",
-                    "Staged client(" + clientEntries.size() + ") + server(" + serverEntries.size() + ") entries",
+                    "Staged client(" + clientEntries.size() + ") + server(" + serverEntries.size() + ") entries"
+                            + (totalBundleCount > 0 ? (", bundles=" + totalBundleCount) : ""),
                     startedAt, targetVersion);
 
             // ==================== Step 3: GENERATE_RELEASE ====================
@@ -1075,7 +1105,7 @@ public final class WorkspacePublisher implements AutoCloseable {
                 PublishJobSnapshot done = new PublishJobSnapshot(
                         jobId, JobState.SUCCEEDED, runtime.mode().jsonValue(), targetVersion, releaseSha256,
                         bootstrapUri, null, null, null, startedAt, Instant.now(clock).toString(),
-                        List.copyOf(stepMap.values())
+                        List.copyOf(stepMap.values()), totalBundleCount, totalBundleBytes
                 );
                 jobs.put(jobId, done);
                 return done;
@@ -1091,7 +1121,7 @@ public final class WorkspacePublisher implements AutoCloseable {
                 PublishJobSnapshot ready = new PublishJobSnapshot(
                         jobId, JobState.READY_FOR_OFFLINE_SIGNING, runtime.mode().jsonValue(), targetVersion, releaseSha256,
                         null, prodBundleDir.toString(), null, null, startedAt, Instant.now(clock).toString(),
-                        List.copyOf(stepMap.values())
+                        List.copyOf(stepMap.values()), totalBundleCount, totalBundleBytes
                 );
                 jobs.put(jobId, ready);
                 return ready;
@@ -1577,7 +1607,7 @@ public final class WorkspacePublisher implements AutoCloseable {
                         cur.schemaVersion(), cur.updatedAt(), cur.setup(), nextPack,
                         cur.mods(), cur.configs(), cur.optionalGroups(), cur.extraItems(),
                         cur.denseDirectories(), cur.ignores(), cur.branding(),
-                        cur.launcher(), cur.status()
+                        cur.launcher(), cur.status(), cur.bundles()
                 );
             });
         } catch (IOException ignored) {

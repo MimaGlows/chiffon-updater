@@ -19,7 +19,7 @@ public final class EnvironmentChecker {
     /**
      * Kept stable ({@code MINECRAFT}, {@code NEOFORGE}, {@code JAVA}) for compile-time compatibility
      * with existing {@code :neoforge} exhaustive switch statements; {@link #NEOFORGE} acts as the
-     * loader check slot for all loader types in v0.3.0-alpha.1.
+     * loader check slot for all loader types in v0.3.0.
      */
     public enum ComponentType {
         MINECRAFT,

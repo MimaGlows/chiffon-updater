@@ -59,7 +59,7 @@ class WorkspacePublisherBundleTest {
         Path staticDir = tempDir.resolve("static");
         Path keyAStore = dataDir.resolve("key-a.enc.json");
         Path updaterJar = tempDir.resolve("chiffon-updater.jar");
-        createZip(updaterJar, "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.3.0-alpha.1\"\n");
+        createZip(updaterJar, "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.3.0\"\n");
 
         char[] pass = "BundlePublishPass123!".toCharArray();
         EncryptedKeyStore.KeyStoreMetadata keyAMeta = EncryptedKeyStore.generateAndSave(

@@ -4,6 +4,8 @@ import {
   closeModal,
   el,
   formatBytes,
+  isLegacyLowModrinthMcVersion,
+  loaderDisplayName,
   openConfirmModal,
   openDrawer,
   openModal,
@@ -79,7 +81,8 @@ export async function renderContentPage(container, ctx) {
             projectType: 'mod',
             category: 'MOD',
             optionalGroupId: null,
-            mcVersion: (ctx.packMeta && ctx.packMeta.mc_version) || '1.21.1',
+            mcVersion: (ctx.packMeta && (ctx.packMeta.minecraft_version || ctx.packMeta.mc_version)) || '1.21.1',
+            loaderType: (ctx.packMeta && ctx.packMeta.loader && ctx.packMeta.loader.type) || 'neoforge',
             onInstalled: () => renderContentPage(container, ctx)
           })
         }),
@@ -569,11 +572,23 @@ function openScanImportModal(onCommitted) {
       const mrHit = modsArr.filter((m) => !!m.modrinth).length;
       const hitRate = modsArr.length > 0 ? Math.round((mrHit / modsArr.length) * 100) : 0;
       const nonIgnoredCfgs = (previewReport.configs || []).filter((c) => !c.ignored);
+      const loaderCounts = new Map();
+      for (const m of modsArr) {
+        const lt = (m.loader_type || 'unknown').toLowerCase();
+        loaderCounts.set(lt, (loaderCounts.get(lt) || 0) + 1);
+      }
+      const loaderSummaryText = loaderCounts.size > 0
+        ? Array.from(loaderCounts.entries()).map(([k, v]) => loaderDisplayName(k) + ' ' + v).join(' / ')
+        : '无';
 
       body.appendChild(el('div', { className: 'kv-grid' },
         el('div', { className: 'kv-card' },
           el('div', { className: 'kv-label', text: '扫描到模组' }),
           el('div', { className: 'kv-value', text: modsArr.length + ' 个（已勾选 ' + selectedMods.size + ' 个）' })
+        ),
+        el('div', { className: 'kv-card' },
+          el('div', { className: 'kv-label', text: '识别加载器分布' }),
+          el('div', { className: 'kv-value', text: loaderSummaryText })
         ),
         el('div', { className: 'kv-card' },
           el('div', { className: 'kv-label', text: 'Modrinth 哈希命中率' }),
@@ -633,6 +648,8 @@ function openScanImportModal(onCommitted) {
               el('div', null,
                 el('div', { className: 'row-title' },
                   el('span', { text: m.display_name || m.filename }),
+                  el('span', { className: 'badge badge-blue', text: loaderDisplayName(m.loader_type) }),
+                  el('span', { className: 'badge badge-neutral mono', text: m.source_descriptor_path || '文件名降级' }),
                   m.server_only ? el('span', { className: 'badge badge-red', text: '仅服务端（已默认取消勾选）' }) : null,
                   m.modrinth ? el('span', { className: 'badge badge-green', text: 'Modrinth 命中' }) : el('span', { className: 'badge badge-neutral', text: '本地拷贝' })
                 ),
@@ -728,8 +745,12 @@ export function openBothSideConfirmModal(modDisplayName, onConfirm) {
 /**
  * Reusable Modrinth search + version picker + install modal (shared by Page 1 & Page 2).
  */
-export function openModrinthSearchModal({ projectType, category, optionalGroupId, optional, mcVersion, onInstalled }) {
+export function openModrinthSearchModal({ projectType, category, optionalGroupId, optional, mcVersion, loaderType, onInstalled }) {
   const isOptionalInstall = !!optional || !!optionalGroupId;
+  const effectiveLoader = String(loaderType || 'neoforge').trim().toLowerCase();
+  const effectiveModrinthLoader = (category === 'MOD' && effectiveLoader !== 'vanilla' && effectiveLoader !== 'unknown')
+    ? effectiveLoader
+    : null;
   let query = '';
   let hits = [];
   let loading = false;
@@ -740,6 +761,15 @@ export function openModrinthSearchModal({ projectType, category, optionalGroupId
   function renderBody() {
     const { body } = modalHandle;
     clearEl(body);
+
+    if (category === 'MOD' && (effectiveLoader === 'vanilla' || isLegacyLowModrinthMcVersion(mcVersion))) {
+      body.appendChild(el('div', {
+        className: 'callout warn-callout',
+        text: effectiveLoader === 'vanilla'
+          ? '当前工作区加载器为 Vanilla（原版），通常无需安装模组；如需添加自托管文件请优先使用「从本机游戏目录导入」或「上传本地模组 JAR」。'
+          : '提示：MC ' + mcVersion + ' 属于经典早期版本，Modrinth 上部分老模组可能未收录；未命中的模组可直接走「从本机游戏目录导入」或「上传本地模组 JAR」直管链路，并在发版时自动享受通用分片压缩包加速。'
+      }));
+    }
 
     const searchInput = el('input', {
       type: 'search',
@@ -764,7 +794,11 @@ export function openModrinthSearchModal({ projectType, category, optionalGroupId
     if (hits.length === 0) {
       body.appendChild(el('div', { className: 'empty-state' },
         el('strong', { text: '在 Modrinth 搜索' + typeLabel }),
-        el('span', { text: '支持直接一键安装适配 MC ' + (mcVersion || '1.21.1') + ' 的最新正式版，或展开版本列表指定版本。' })
+        el('span', {
+          text: '当前筛选条件：MC ' + (mcVersion || '1.21.1')
+            + (effectiveModrinthLoader ? (' · ' + loaderDisplayName(effectiveModrinthLoader)) : '')
+            + '，支持一键安装最新正式版或展开版本列表指定版本。'
+        })
       ));
       return;
     }
@@ -820,7 +854,8 @@ export function openModrinthSearchModal({ projectType, category, optionalGroupId
             pickVerBtn.disabled = true;
             const qs = new URLSearchParams();
             if (mcVersion) qs.set('mc_version', mcVersion);
-            if (category === 'MOD') qs.set('loader', 'neoforge');
+            if (effectiveModrinthLoader) qs.set('loader', effectiveModrinthLoader);
+            qs.set('project_type', projectType);
             const vRes = await apiRequest(
               '/api/workbench/modrinth/projects/' + encodeURIComponent(h.project_id) + '/versions?' + qs.toString(),
               { method: 'GET' }
@@ -910,7 +945,7 @@ export function openModrinthSearchModal({ projectType, category, optionalGroupId
         limit: '15'
       });
       if (mcVersion) qs.set('mc_version', mcVersion);
-      if (category === 'MOD') qs.set('loader', 'neoforge');
+      if (effectiveModrinthLoader) qs.set('loader', effectiveModrinthLoader);
       const res = await apiRequest('/api/workbench/modrinth/search?' + qs.toString(), { method: 'GET' });
       hits = res.hits || [];
     } catch (e) {

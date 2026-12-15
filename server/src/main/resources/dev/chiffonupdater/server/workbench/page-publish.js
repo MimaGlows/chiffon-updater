@@ -6,9 +6,11 @@ import {
   downloadTextFile,
   el,
   formatBytes,
+  loaderDisplayName,
   openConfirmModal,
   openModal,
   showToast,
+  suggestJavaMajorForMcVersion,
   uploadBinary
 } from './api.js';
 
@@ -32,12 +34,14 @@ function stopPolling() {
 
 export async function renderPublishPage(container, ctx) {
   stopPolling();
-  const [{ setup, status }, brandingRes] = await Promise.all([
+  const [{ setup, status }, brandingRes, configsRes] = await Promise.all([
     ctx.refreshSetupAndHeader(),
-    apiRequest('/api/workbench/branding', { method: 'GET' })
+    apiRequest('/api/workbench/branding', { method: 'GET' }),
+    apiRequest('/api/workbench/configs', { method: 'GET' })
   ]);
 
   const pack = brandingRes.pack || {};
+  const bundlesCfg = Object.assign({ enabled: true, target_shard_mb: 12 }, (configsRes && configsRes.bundles) || {});
   const isStandalone = setup.mode === 'standalone';
   const isPlaintextStandalone = isStandalone && (!setup.public_base_url || setup.public_base_url.startsWith('http://'));
 
@@ -91,16 +95,22 @@ export async function renderPublishPage(container, ctx) {
     }
     pipelineMount.appendChild(list);
 
+    const bundleSummaryText = (job.bundle_count && job.bundle_count > 0)
+      ? ('通用分片压缩包：已生成 ' + job.bundle_count + ' 个分片，合计 ' + formatBytes(job.bundle_total_bytes || 0))
+      : '通用分片压缩包：本次未生成分片（文件数未达阈值或已关闭）';
+
     if (job.state === 'SUCCEEDED') {
       pipelineMount.appendChild(el('div', { className: 'callout success-callout' },
         el('strong', { text: '🎉 发布成功！版本 ' + (job.version || '') + ' 已原子上线' }),
-        el('div', { className: 'mono', text: 'Release SHA-256: ' + (job.release_sha256 || '-') })
+        el('div', { className: 'mono', text: 'Release SHA-256: ' + (job.release_sha256 || '-') }),
+        el('div', { text: bundleSummaryText })
       ));
     } else if (job.state === 'READY_FOR_OFFLINE_SIGNING') {
       pipelineMount.appendChild(el('div', { className: 'callout info-callout' },
         el('strong', { text: '✅ 待离线签名发布包已生成（专业生产模式）' }),
         el('div', { text: '输出目录：' + (job.staging_bundle_path || '-') }),
-        el('div', { text: '请将其拉回离线电脑，用 chiffon-updater-tools.jar sign 签名后上传静态站并 push。' })
+        el('div', { text: bundleSummaryText }),
+        el('div', { text: '请将其拉回离线电脑，用 chiffon-updater-tools.jar sign 完成离线签名（如启用了 L0 首页，请一并使用 --launcher 签名 chiffon-launcher.json）后上传静态站并 push。' })
       ));
     } else if (job.state === 'FAILED') {
       const failedStep = (job.steps || []).find((s) => s.status === 'FAILED');
@@ -261,6 +271,19 @@ export async function renderPublishPage(container, ctx) {
       ),
       el('div', { className: 'row' },
         el('span', { className: 'badge badge-blue', text: '当前线上版本：' + (setup.current_published_version || '尚未发布') }),
+        el('span', {
+          className: 'badge badge-neutral mono',
+          text: 'MC ' + (pack.minecraft_version || pack.mc_version || '1.21.1')
+            + ' · ' + loaderDisplayName(pack.loader && pack.loader.type)
+            + ' · Java ' + (pack.java_major || suggestJavaMajorForMcVersion(pack.minecraft_version || pack.mc_version || '1.21.1'))
+        }),
+        el('button', {
+          type: 'button',
+          className: bundlesCfg.enabled ? 'badge badge-green' : 'badge badge-neutral',
+          text: bundlesCfg.enabled ? ('分片包：开 (' + bundlesCfg.target_shard_mb + ' MiB)') : '分片包：关',
+          title: '点击前往「配置与特殊文件」调整分片压缩包设置',
+          onClick: () => ctx.navigateTo('configs')
+        }),
         lockKeyBtn
       )
     ),
@@ -298,7 +321,7 @@ export async function renderPublishPage(container, ctx) {
 
   const updaterPathInput = el('input', {
     type: 'text',
-    placeholder: '或填写本机 chiffon-updater-1.21.1-0.2.2.jar 路径'
+    placeholder: '或填写本机 chiffon-updater-1.21.1-0.3.0.jar 路径'
   });
 
   const saveUpdaterPathBtn = el('button', {

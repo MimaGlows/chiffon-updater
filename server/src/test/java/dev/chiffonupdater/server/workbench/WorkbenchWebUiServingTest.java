@@ -93,6 +93,8 @@ class WorkbenchWebUiServingTest {
             "/api/workbench/branding",
             "/api/workbench/branding/logo",
             "/api/workbench/branding/asset",
+            "/api/workbench/launcher",
+            "/api/workbench/status/test",
             "/api/workbench/publish",
             "/api/workbench/export/mrpack",
             "/api/workbench/deploy-kit/preview"
@@ -234,8 +236,11 @@ class WorkbenchWebUiServingTest {
                     "/admin.html",
                     "/assets/workbench.css",
                     "/assets/app.js",
+                    "/assets/page-launcher.js",
                     "/api/workbench/setup",
                     "/api/workbench/mods",
+                    "/api/workbench/launcher",
+                    "/api/workbench/status/test",
                     "/api/admin/status"
             )) {
                 HttpResponse<String> r = http.send(

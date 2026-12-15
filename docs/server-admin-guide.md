@@ -1,4 +1,4 @@
-# Chiffon Updater `v0.2.2` · 服主接入与运维指南
+# Chiffon Updater `v0.3.0` · 服主接入与运维指南
 
 > 本指南分为两条主线，请按自己的开服方式直接跳转：
 > - **[路径 A：小白 / 亲友服主（单机电脑 + 内网穿透 5 分钟可视化上手）](#路径-a小白--亲友服主单机--内网穿透-5-分钟可视化上手)** —— 无需域名、无需 HTTPS 证书、无需安装外部 `packwiz`，全程浏览器点点鼠标即可发版。
@@ -9,10 +9,10 @@
 ## 环境与交付物区分
 
 - **运行前提**：Java `21+`（客户端与服务端均适用）
-- **发给玩家的文件（放进玩家整合包 `mods/`）**：`chiffon-updater-1.21.1-0.2.2.jar`
+- **发给玩家的文件（放进玩家整合包 `mods/`）**：`chiffon-updater-1.21.1-0.3.0.jar`
 - **服主自留的工具（严禁放进玩家整合包或公开 Git 仓库）**：
   - `chiffon-server.jar`：独立服务端与内置极简可视化工作台（支持 `standalone`、`--config`、`init`）
-  - `chiffon-updater-tools.jar`：离线签名、双目标构建、校验与服务端同步 CLI（8 个子命令：`keygen` / `build` / `sign` / `export-bootstrap` / `verify` / `sync-server` / `push` / `serve`）
+  - `chiffon-updater-tools.jar`：离线签名、双目标构建、校验、L0 验签、SLP 诊断与服务端同步 CLI（10 个子命令：`keygen` / `build` / `sign` / `export-bootstrap` / `verify` / `verify-launcher` / `status-probe` / `sync-server` / `push` / `serve`）
 
 ---
 
@@ -72,7 +72,7 @@ java -jar chiffon-server.jar standalone --data-dir ./my-chiffon --open-browser
 
 1. 进入「发布与引导包」页面，填写版本号（每次发版需递增，如 `1.0.0` → `1.0.1`）与中文更新公告，点击 **「一键签名并原子发布」**。
 2. 页面实时展示 6 步原子流水线（校验 → 生成内容寻址文件 → 生成 `release.json` → 签名 → 全量哈希自检 → 原子切换线上指针）；任意一步失败均自动回滚，绝不影响群友正在玩的旧版本。
-3. 在下方「玩家一键引导包」卡片中上传一次 `chiffon-updater-1.21.1-0.2.2.jar`，点击 **「一键导出玩家引导包 (.mrpack)」** 发给群友（导出文件名与 `modrinth.index.json` 的 `versionId` 会自动与最新已发布版本号保持一致）。
+3. 在下方「玩家一键引导包」卡片中上传一次 `chiffon-updater-1.21.1-0.3.0.jar`，点击 **「一键导出玩家引导包 (.mrpack)」** 发给群友（导出文件名与 `modrinth.index.json` 的 `versionId` 会自动与最新已发布版本号保持一致）。
 4. 群友把 `.mrpack` 拖入 HMCL / PCL2 / Prism 启动器即可完成首次安装；以后每次你发新版本，群友启动游戏就会自动增量更新！
 
 ---
@@ -198,6 +198,68 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
     --release /path/to/release-output/release.json \
     --admin-token-env CHIFFON_ADMIN_TOKEN
   ```
+
+---
+
+## 多时代整合包工作台（1.7.10 / 1.20.1 Forge、Fabric、NeoForge、Vanilla）
+
+自 `v0.3.0` 起，工作台与 `:core` 彻底解除 `1.21.1 + NeoForge` 硬绑定：
+
+1. **运行环境声明（`EnvironmentSpec`）**：
+   - 在首次配置向导或「外观、条款与动态背景」页可填写任意 `minecraft_version`（如 `1.7.10`、`1.20.1`、`1.21.1`、`26.1.2`、`26.3`）、`loader.type`（`neoforge` / `forge` / `fabric` / `vanilla`）、`loader.version` 以及可选的 `java_major`（留空时自动按 MC 版本推导建议：`<= 1.16` -> `Java 8`、`1.17–1.20.4` -> `Java 17`、`1.20.5–1.21.x` -> `Java 21`、`26.x+` -> `Java 25`）。
+   - 对旧版 `0.1.x` / `0.2.x` NeoForge 客户端 100% 向下兼容：NeoForge 包发布时会自动同时保留旧版 `neoforge_version` 兼容字段。
+2. **四时代本机目录只读扫描**：
+   - 「从本机游戏目录导入」使用纯 JDK `ZipFile` 统一解析 `META-INF/neoforge.mods.toml`（NeoForge）、`META-INF/mods.toml`（1.13–1.20.1 Forge）、`fabric.mod.json`（Fabric）以及 1.7.10–1.12.2 常见非严格 JSON 的 `mcmod.info`（兼容 UTF-8 BOM、原始换行、尾逗号、`[...]` 数组与 `modList` 对象），损坏模组自动安全降级为文件名元数据而不中断扫描。
+   - 扫描弹窗会清晰标出每个模组识别出的加载器与元数据来源，并自动识别 Fabric `environment == "server"`、Forge/NeoForge 侧端声明与 Modrinth `client_side == "unsupported"` 的纯服务端模组。
+3. **Modrinth 动态加载器联动与老包直管建议**：
+   - Modrinth 搜索与选版会自动按工作区当前的 `loader.type` 与 `mc_version` 过滤。
+   - 对于 `1.7.10` / `1.12.2` 等 Modrinth 覆盖率较低的经典整合包或 `vanilla` 实例，优先通过「从本机游戏目录导入」或「上传本地模组 JAR」走本地直管链路，再配合下方通用分片压缩包加速下载。
+
+---
+
+## 通用分片压缩包（Generic Sharded Bundles）使用建议
+
+在 SakuraFRP、局域网或高延迟公网环境下，整合包若包含大量散碎小文件（如未命中 Modrinth 的 1.7.10/1.20.1 老模组、`config/`、`kubejs/`、`defaultconfigs/`），逐个发起 HTTP 请求会产生显著建连开销。
+
+- **配置位置**：进入工作台「配置与特殊文件 → 通用分片压缩包」，可开关自动分片并调整单分片目标上限（`4 ~ 32 MiB`，默认 `12 MiB`）。
+- **确定性打包与智能拉取**：
+  - 发布流水线自动将同作用域小文件按字典序打包为内容寻址的 `bundles/bundle-<sha16>.zip`，并在发布结果卡片展示生成的分片数与总体积。
+  - 客户端同步规划器仅在某个分片内**缺失/变更文件数 >= 2** 时下载该分片；若仅缺 1 个小文件则直接单文件拉取，避免流量浪费。
+  - 极旧客户端自动忽略 `bundles` 字段无缝降级；单分片校验失败时亦自动回退单文件拉取。
+- **硬安全隔离边界**：不同 `optional_item_id` 的可选文件绝不混打入同一分片；`saves/` 存档与敏感文件永不进入分片；客户端与服务端分片严格隔离；解压侧强制整体 + 单文件双重 SHA-256 校验、防 Zip Slip / 符号链接 / Zip Bomb，并遵守 `preserve` 策略。
+
+---
+
+## L0 服务器首页（`chiffon-launcher.json`）与 L2 实时状态代理（`/api/v1/status`）
+
+工作台左侧新增「服务器首页与状态（L0 / L2）」页面，用于统一配置服务器对外品牌身份、多频道 Profile 与游戏服实时在线人数探测：
+
+1. **L0 静态展示文档（Key A 签名）**：
+   - 配置 `server_id`、展示名称、标语、简介、对外进服地址（`game_endpoint`）、主题强调色、社群外链（外部链接强制 `https://`）、首页活动轮播与多频道 `profiles[]`（如正式服 / 测试服 / 活动服）。
+   - **单机穿透模式**：发版时自动使用内存中已解锁的 Key A 签名 `chiffon-launcher.json(.sig)`，并在 `/.well-known/chiffon.json(.sig)`（保持 `schema_version = 1` 向下兼容）注入 `launcher` 指针。
+   - **专业生产模式**：服务端绝不触碰 Key A，发版时仅将未签名的 `chiffon-launcher.json` 写入暂存包，在离线电脑执行：
+     ```bash
+     # 离线签署 chiffon-launcher.json（原始字节 Ed25519 签名）
+     java -jar chiffon-updater-tools.jar sign \
+       --launcher /path/to/release-output/chiffon-launcher.json \
+       --private-key /path/outside/git/chiffon-keys/maintainer-2026-01.priv
+
+     # 离线验签与结构检查
+     java -jar chiffon-updater-tools.jar verify-launcher \
+       --launcher /path/to/release-output/chiffon-launcher.json \
+       --public-key /path/outside/git/chiffon-keys/maintainer-2026-01.pub
+     ```
+2. **L2 实时状态代理（`/api/v1/status`）与 Velocity 群组防重复计数**：
+   - 在工作台配置静态探测白名单 `targets[]`（`id` / `name` / `host` / `port` / `enabled` / `primary`）与内存缓存 TTL（`5 ~ 120s`，默认 `20s`）。
+   - **Velocity / BungeeCord 群组建议**：将总入口代理标记为 `primary = true`，后端子服保持 `primary = false`——顶层在线人数将仅汇总可达 `primary` 节点，防止“代理人数 + 子服人数”重复翻倍，同时仍保留各子服独立健康状态。
+   - **本机诊断工具**：工作台每行目标均可点击「一键连通性测试」即时诊断；也可在终端运行纯 Java SLP 诊断命令：
+     ```bash
+     java -jar chiffon-updater-tools.jar status-probe --host 127.0.0.1 --port 25565
+     ```
+   - **三条不可退让的安全红线**：
+     - L2 响应无签名且固定标注 `"advisory_only": true`，永不参与版本或更新裁决（在线裁决权 100% 锁死在 Key B 签名的 L1 `/pack/handshake`）；
+     - 公网 `/api/v1/status` 仅接受可选白名单过滤 `?target=<id>`，拒绝任意 `host`/`port` 参数（防 SSRF），且响应体绝不暴露任何后端内网主机与端口；
+     - 内置按目标隔离 TTL 缓存 + Single-Flight 并发合并防止打穿游戏服；当 L1 维护模式开启时自动覆盖响应为 `"MAINTENANCE"` 并停止对游戏服发起探测。
 
 ---
 

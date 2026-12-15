@@ -3,7 +3,9 @@ import {
   clearEl,
   el,
   isValidHexColor,
+  loaderDisplayName,
   showToast,
+  suggestJavaMajorForMcVersion,
   uploadBinary
 } from './api.js';
 
@@ -38,8 +40,12 @@ export async function renderBrandingPage(container, ctx) {
     packName: pack.name || '',
     version: pack.version || '1.0.0',
     channel: pack.channel || 'stable',
-    mcVersion: pack.mc_version || '1.21.1',
-    neoforgeVersion: pack.neoforge_version || '21.1.264',
+    mcVersion: pack.minecraft_version || pack.mc_version || '1.21.1',
+    loaderType: (pack.loader && pack.loader.type) || 'neoforge',
+    loaderVersion: (pack.loader && pack.loader.version !== undefined)
+      ? pack.loader.version
+      : (pack.neoforge_version || '21.1.264'),
+    javaMajor: pack.java_major ? String(pack.java_major) : '',
     maintainer: pack.maintainer || '',
     themeAccent: isValidHexColor(branding.theme_accent) ? branding.theme_accent : '#2563eb',
     logoRel: branding.logo_asset_rel_path || null,
@@ -211,7 +217,12 @@ export async function renderBrandingPage(container, ctx) {
 
       const leftInfo = el('div', null,
         brandRow,
-        el('div', { className: 'preview-meta-line', text: '正在更新至 ' + (state.version || '1.0.0') + '（MC ' + (state.mcVersion || '1.21.1') + '）' }),
+        el('div', {
+          className: 'preview-meta-line',
+          text: '正在更新至 ' + (state.version || '1.0.0') + '（MC ' + (state.mcVersion || '1.21.1')
+            + ' · ' + loaderDisplayName(state.loaderType)
+            + ' · Java ' + (state.javaMajor || suggestJavaMajorForMcVersion(state.mcVersion)) + '）'
+        }),
         el('div', { className: 'preview-meta-line', text: '+12 新增 / ~3 更新 / -1 移除 · 预计大小 48.2 MB' }),
         el('div', { className: 'preview-meta-line', text: sigLine })
       );
@@ -287,7 +298,7 @@ export async function renderBrandingPage(container, ctx) {
       );
 
       const footer = el('div', { className: 'preview-footer' },
-        el('span', { text: 'Chiffon Updater Ver 0.2.2' }),
+        el('span', { text: 'Chiffon Updater Ver 0.3.0' }),
         el('span', { text: '© 2026 MimaGlows' })
       );
 
@@ -389,10 +400,33 @@ export async function renderBrandingPage(container, ctx) {
     );
   };
 
+  const javaHintEl = el('div', {
+    className: 'field-hint',
+    text: '留空将按 MC 版本自动建议：Java ' + suggestJavaMajorForMcVersion(state.mcVersion)
+  });
+  const loaderVerInput = el('input', {
+    type: 'text',
+    value: state.loaderType === 'vanilla' ? '' : state.loaderVersion,
+    disabled: state.loaderType === 'vanilla',
+    placeholder: state.loaderType === 'vanilla' ? '原版无需填写加载器版本' : '如 21.1.264 / 47.3.0 / 0.16.10',
+    onInput: (e) => { state.loaderVersion = e.target.value.trim(); }
+  });
+  const javaMajorInput = el('input', {
+    type: 'number',
+    min: '8',
+    max: '99',
+    value: state.javaMajor,
+    placeholder: '自动：Java ' + suggestJavaMajorForMcVersion(state.mcVersion),
+    onInput: (e) => {
+      state.javaMajor = e.target.value.trim();
+      renderPreview();
+    }
+  });
+
   leftCol.appendChild(el('div', { className: 'card stack-md' },
     el('div', null,
-      el('h3', { className: 'card-title', text: '整合包基本信息与品牌标识' }),
-      el('p', { className: 'card-desc', text: '展示在玩家客户端更新加载页左上角与引导配置中（图片仅支持 PNG / JPG / WEBP，严禁 SVG）。' })
+      el('h3', { className: 'card-title', text: '整合包基本信息、运行环境与品牌标识' }),
+      el('p', { className: 'card-desc', text: '支持任意 Minecraft 版本（1.7.10 / 1.20.1 / 1.21.1 / 26.x 等）与全加载器声明；品牌图片仅支持 PNG / JPG / WEBP，严禁 SVG。' })
     ),
     el('div', { className: 'split-2' },
       el('div', { className: 'field' },
@@ -404,12 +438,51 @@ export async function renderBrandingPage(container, ctx) {
         el('input', { type: 'text', value: state.version, onInput: (e) => { state.version = e.target.value; renderPreview(); } })
       ),
       el('div', { className: 'field' },
-        el('label', { text: 'Minecraft 版本' }),
-        el('input', { type: 'text', value: state.mcVersion, onInput: (e) => { state.mcVersion = e.target.value; renderPreview(); } })
+        el('label', { text: 'Minecraft 版本（任意版本）' }),
+        el('input', {
+          type: 'text',
+          value: state.mcVersion,
+          placeholder: '如 1.7.10 / 1.20.1 / 1.21.1 / 26.1.2 / 26.3',
+          onInput: (e) => {
+            state.mcVersion = e.target.value.trim();
+            const suggested = suggestJavaMajorForMcVersion(state.mcVersion);
+            javaHintEl.textContent = '留空将按 MC 版本自动建议：Java ' + suggested;
+            javaMajorInput.placeholder = '自动：Java ' + suggested;
+            renderPreview();
+          }
+        })
       ),
       el('div', { className: 'field' },
-        el('label', { text: 'NeoForge 版本' }),
-        el('input', { type: 'text', value: state.neoforgeVersion, onInput: (e) => { state.neoforgeVersion = e.target.value; } })
+        el('label', { text: '加载器类型 (loader.type)' }),
+        el('select', {
+          onChange: (e) => {
+            state.loaderType = e.target.value;
+            const isVanilla = state.loaderType === 'vanilla';
+            loaderVerInput.disabled = isVanilla;
+            if (isVanilla) {
+              state.loaderVersion = '';
+              loaderVerInput.value = '';
+              loaderVerInput.placeholder = '原版无需填写加载器版本';
+            } else {
+              loaderVerInput.placeholder = '如 21.1.264 / 47.3.0 / 0.16.10';
+            }
+            renderPreview();
+          }
+        },
+          el('option', { value: 'neoforge', text: 'NeoForge', selected: state.loaderType === 'neoforge' }),
+          el('option', { value: 'forge', text: 'Forge (1.7.10 ~ 1.20.1+)', selected: state.loaderType === 'forge' }),
+          el('option', { value: 'fabric', text: 'Fabric', selected: state.loaderType === 'fabric' }),
+          el('option', { value: 'vanilla', text: 'Vanilla（原版）', selected: state.loaderType === 'vanilla' })
+        )
+      ),
+      el('div', { className: 'field' },
+        el('label', { text: '加载器版本 (loader.version)' }),
+        loaderVerInput
+      ),
+      el('div', { className: 'field' },
+        el('label', { text: '推荐 Java 主版本 (java_major)' }),
+        javaMajorInput,
+        javaHintEl
       ),
       el('div', { className: 'field' },
         el('label', { text: '服主 / 维护者署名' }),
@@ -681,19 +754,38 @@ export async function renderBrandingPage(container, ctx) {
         return;
       }
 
+      let parsedJavaMajor = null;
+      if (state.javaMajor) {
+        const n = Number.parseInt(state.javaMajor, 10);
+        if (!Number.isFinite(n) || n <= 0 || n > 999) {
+          showToast('推荐 Java 主版本必须为 1~999 的正整数（例如 8 / 17 / 21 / 25）', 'err');
+          return;
+        }
+        parsedJavaMajor = n;
+      }
+
       try {
         saveBtn.disabled = true;
+        const packPayload = {
+          name: state.packName,
+          version: state.version,
+          channel: state.channel,
+          minecraft_version: state.mcVersion,
+          mc_version: state.mcVersion,
+          loader: {
+            type: state.loaderType || 'neoforge',
+            version: state.loaderType === 'vanilla' ? '' : (state.loaderVersion || '')
+          },
+          java_major: parsedJavaMajor,
+          maintainer: state.maintainer
+        };
+        if (state.loaderType === 'neoforge') {
+          packPayload.neoforge_version = state.loaderVersion || '';
+        }
         const saved = await apiRequest('/api/workbench/branding', {
           method: 'PUT',
           json: {
-            pack: {
-              name: state.packName,
-              version: state.version,
-              channel: state.channel,
-              mc_version: state.mcVersion,
-              neoforge_version: state.neoforgeVersion,
-              maintainer: state.maintainer
-            },
+            pack: packPayload,
             branding: {
               theme_accent: state.themeAccent,
               background_mode: state.bgMode,

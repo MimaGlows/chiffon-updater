@@ -570,7 +570,7 @@ public final class WorkbenchApiHandler {
                     ws.schemaVersion(), ws.updatedAt(),
                     new WorkspaceModels.WorkspaceSetup(nextPublic, nextOffline, nextMirror, nextRewrite, cur.updaterModAssetRelPath()),
                     ws.pack(), nextMods, ws.configs(), ws.optionalGroups(), nextExtras,
-                    ws.denseDirectories(), ws.ignores(), ws.branding(), ws.launcher(), ws.status()
+                    ws.denseDirectories(), ws.ignores(), ws.branding(), ws.launcher(), ws.status(), ws.bundles()
             );
         });
 
@@ -876,6 +876,9 @@ public final class WorkbenchApiHandler {
         Map<String, String> q = parseQueryParams(exchange.getRequestURI().getRawQuery());
         String mcVersion = q.get("mc_version");
         String loader = q.get("loader");
+        if (loader == null && "mod".equalsIgnoreCase(q.getOrDefault("project_type", ""))) {
+            loader = ws.pack().loaderType().modrinthLoaderSlug();
+        }
         ModrinthApiClient client = resolveModrinthClient(ws);
         List<ModrinthModels.VersionInfo> versions = client.getProjectVersions(projectId, mcVersion, loader);
 
@@ -1562,6 +1565,7 @@ public final class WorkbenchApiHandler {
         Map<String, JsonValue> resp = new LinkedHashMap<>();
         resp.put("configs", new JsonValue.JsonArray(ws.configs().stream().map(c -> (JsonValue) c.toJson()).toList()));
         resp.put("dense_directories", new JsonValue.JsonArray(ws.denseDirectories().stream().map(d -> (JsonValue) d.toJson()).toList()));
+        resp.put("bundles", ws.bundles().toJson());
         sendJson(exchange, 200, new JsonValue.JsonObject(resp));
     }
 
@@ -1583,13 +1587,19 @@ public final class WorkbenchApiHandler {
                 }
             }
         }
-        WorkspaceModels.WorkspaceState updated = store.updateConfigsAndDenseDirs(strategies, denseFlags);
+        WorkspaceModels.WorkspaceBundleConfig bundleOverride = null;
+        if (root.get("bundles") instanceof JsonValue.JsonObject bObj) {
+            bundleOverride = WorkspaceModels.WorkspaceBundleConfig.fromJson(bObj);
+        }
+        WorkspaceModels.WorkspaceState updated = store.updateConfigsAndDenseDirs(strategies, denseFlags, bundleOverride);
         auditLogger.record(clientIp, "WORKBENCH_CONFIGS_UPDATE", "SUCCESS",
-                "strategies=" + strategies.size() + " dense=" + denseFlags.size());
+                "strategies=" + strategies.size() + " dense=" + denseFlags.size()
+                        + (bundleOverride != null ? " bundles=" + bundleOverride.enabled() + "/" + bundleOverride.targetShardMb() + "MiB" : ""));
         Map<String, JsonValue> resp = new LinkedHashMap<>();
         resp.put("status", new JsonValue.JsonString("updated"));
         resp.put("configs", new JsonValue.JsonArray(updated.configs().stream().map(c -> (JsonValue) c.toJson()).toList()));
         resp.put("dense_directories", new JsonValue.JsonArray(updated.denseDirectories().stream().map(d -> (JsonValue) d.toJson()).toList()));
+        resp.put("bundles", updated.bundles().toJson());
         sendJson(exchange, 200, new JsonValue.JsonObject(resp));
     }
 
@@ -1897,7 +1907,7 @@ public final class WorkbenchApiHandler {
             return new WorkspaceModels.WorkspaceState(
                     ws.schemaVersion(), ws.updatedAt(), ws.setup(), nextPack,
                     ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
-                    ws.denseDirectories(), ws.ignores(), nextB, ws.launcher(), ws.status()
+                    ws.denseDirectories(), ws.ignores(), nextB, ws.launcher(), ws.status(), ws.bundles()
             );
         });
         auditLogger.record(clientIp, "WORKBENCH_BRANDING_UPDATE", "SUCCESS",
@@ -1955,7 +1965,7 @@ public final class WorkbenchApiHandler {
                 return new WorkspaceModels.WorkspaceState(
                         ws.schemaVersion(), ws.updatedAt(), ws.setup(), ws.pack(),
                         ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
-                        ws.denseDirectories(), ws.ignores(), nextB, ws.launcher(), ws.status()
+                        ws.denseDirectories(), ws.ignores(), nextB, ws.launcher(), ws.status(), ws.bundles()
                 );
             });
             auditLogger.record(clientIp, "WORKBENCH_BRANDING_UPLOAD", "SUCCESS", "slot=" + finalSlot + " asset=" + assetRel);

@@ -1,5 +1,6 @@
 package dev.chiffonupdater.server.workbench;
 
+import dev.chiffonupdater.core.bundle.BundlePackConfig;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonValue;
@@ -1323,6 +1324,51 @@ public final class WorkspaceModels {
         }
     }
 
+    public record WorkspaceBundleConfig(
+            boolean enabled,
+            int targetShardMb
+    ) {
+        public static final int DEFAULT_TARGET_SHARD_MB = 12;
+        public static final int MIN_TARGET_SHARD_MB = 4;
+        public static final int MAX_TARGET_SHARD_MB = 32;
+        public static final WorkspaceBundleConfig DEFAULT = new WorkspaceBundleConfig(true, DEFAULT_TARGET_SHARD_MB);
+
+        public WorkspaceBundleConfig {
+            if (targetShardMb < MIN_TARGET_SHARD_MB || targetShardMb > MAX_TARGET_SHARD_MB) {
+                throw new IllegalArgumentException(
+                        "bundles.target_shard_mb must be between " + MIN_TARGET_SHARD_MB
+                                + " and " + MAX_TARGET_SHARD_MB + ", got " + targetShardMb);
+            }
+        }
+
+        public BundlePackConfig toBundlePackConfig() {
+            if (!enabled) {
+                return BundlePackConfig.disabled();
+            }
+            return BundlePackConfig.validatedUserConfig(
+                    true,
+                    BundlePackConfig.DEFAULT_MAX_SINGLE_FILE_BYTES,
+                    targetShardMb * BundlePackConfig.ONE_MIB
+            );
+        }
+
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> m = new LinkedHashMap<>();
+            m.put("enabled", JsonValue.JsonBoolean.of(enabled));
+            m.put("target_shard_mb", JsonValue.JsonNumber.of(targetShardMb));
+            return new JsonValue.JsonObject(m);
+        }
+
+        public static WorkspaceBundleConfig fromJson(JsonValue val) {
+            if (!(val instanceof JsonValue.JsonObject obj)) {
+                return DEFAULT;
+            }
+            boolean enabled = optBool(obj, "enabled", true);
+            int targetMb = (int) optLong(obj, "target_shard_mb", DEFAULT_TARGET_SHARD_MB);
+            return new WorkspaceBundleConfig(enabled, targetMb);
+        }
+    }
+
     public record WorkspaceState(
             int schemaVersion,
             String updatedAt,
@@ -1336,10 +1382,11 @@ public final class WorkspaceModels {
             WorkspaceIgnores ignores,
             WorkspaceBranding branding,
             WorkspaceLauncherConfig launcher,
-            WorkspaceStatusConfig status
+            WorkspaceStatusConfig status,
+            WorkspaceBundleConfig bundles
     ) {
         /**
-         * Backward-compatible 11-argument constructor defaulting {@code launcher} and {@code status}.
+         * Backward-compatible 11-argument constructor defaulting {@code launcher}, {@code status}, and {@code bundles}.
          */
         public WorkspaceState(
                 int schemaVersion,
@@ -1356,7 +1403,32 @@ public final class WorkspaceModels {
         ) {
             this(
                     schemaVersion, updatedAt, setup, pack, mods, configs, optionalGroups, extraItems,
-                    denseDirectories, ignores, branding, WorkspaceLauncherConfig.DEFAULT, WorkspaceStatusConfig.DEFAULT
+                    denseDirectories, ignores, branding, WorkspaceLauncherConfig.DEFAULT,
+                    WorkspaceStatusConfig.DEFAULT, WorkspaceBundleConfig.DEFAULT
+            );
+        }
+
+        /**
+         * Backward-compatible 13-argument constructor defaulting {@code bundles}.
+         */
+        public WorkspaceState(
+                int schemaVersion,
+                String updatedAt,
+                WorkspaceSetup setup,
+                PackMetadata pack,
+                List<WorkspaceMod> mods,
+                List<WorkspaceConfigEntry> configs,
+                List<WorkspaceOptionalGroup> optionalGroups,
+                List<WorkspaceExtraItem> extraItems,
+                List<DenseDirectoryEntry> denseDirectories,
+                WorkspaceIgnores ignores,
+                WorkspaceBranding branding,
+                WorkspaceLauncherConfig launcher,
+                WorkspaceStatusConfig status
+        ) {
+            this(
+                    schemaVersion, updatedAt, setup, pack, mods, configs, optionalGroups, extraItems,
+                    denseDirectories, ignores, branding, launcher, status, WorkspaceBundleConfig.DEFAULT
             );
         }
 
@@ -1374,7 +1446,8 @@ public final class WorkspaceModels {
                     WorkspaceIgnores.EMPTY,
                     WorkspaceBranding.DEFAULT,
                     WorkspaceLauncherConfig.DEFAULT,
-                    WorkspaceStatusConfig.DEFAULT
+                    WorkspaceStatusConfig.DEFAULT,
+                    WorkspaceBundleConfig.DEFAULT
             );
         }
 
@@ -1390,6 +1463,7 @@ public final class WorkspaceModels {
             branding = branding != null ? branding : WorkspaceBranding.DEFAULT;
             launcher = launcher != null ? launcher : WorkspaceLauncherConfig.DEFAULT;
             status = status != null ? status : WorkspaceStatusConfig.DEFAULT;
+            bundles = bundles != null ? bundles : WorkspaceBundleConfig.DEFAULT;
         }
 
         public WorkspaceState withLauncherAndStatus(
@@ -1400,7 +1474,16 @@ public final class WorkspaceModels {
                     schemaVersion, updatedAt, setup, pack, mods, configs, optionalGroups, extraItems,
                     denseDirectories, ignores, branding,
                     nextLauncher != null ? nextLauncher : launcher,
-                    nextStatus != null ? nextStatus : status
+                    nextStatus != null ? nextStatus : status,
+                    bundles
+            );
+        }
+
+        public WorkspaceState withBundles(WorkspaceBundleConfig nextBundles) {
+            return new WorkspaceState(
+                    schemaVersion, updatedAt, setup, pack, mods, configs, optionalGroups, extraItems,
+                    denseDirectories, ignores, branding, launcher, status,
+                    nextBundles != null ? nextBundles : bundles
             );
         }
 
@@ -1436,6 +1519,7 @@ public final class WorkspaceModels {
             root.put("branding", branding.toJson());
             root.put("launcher", launcher.toJson());
             root.put("status", status.toJson());
+            root.put("bundles", bundles.toJson());
             return new JsonValue.JsonObject(root);
         }
 
@@ -1497,7 +1581,8 @@ public final class WorkspaceModels {
                     WorkspaceIgnores.fromJson(root.get("ignores")),
                     WorkspaceBranding.fromJson(root.get("branding")),
                     WorkspaceLauncherConfig.fromJson(root.get("launcher")),
-                    WorkspaceStatusConfig.fromJson(root.get("status"))
+                    WorkspaceStatusConfig.fromJson(root.get("status")),
+                    WorkspaceBundleConfig.fromJson(root.get("bundles"))
             );
         }
     }

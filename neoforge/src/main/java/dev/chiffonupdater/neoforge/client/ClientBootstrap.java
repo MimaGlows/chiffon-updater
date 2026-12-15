@@ -70,6 +70,7 @@ public final class ClientBootstrap {
         if (event.getNewScreen() instanceof TitleScreen titleScreen && !controller.isGateCleared()) {
             UpdateSessionController.StartupDisposition disposition = controller.evaluateStartupDisposition();
             switch (disposition) {
+                case BYPASS_MANAGED_BY_LAUNCHER -> controller.bypassForLauncher();
                 case SHOW_SETUP_WIZARD -> event.setNewScreen(
                         new ChiffonSetupWizardScreen(titleScreen, titleScreen, controller, false)
                 );

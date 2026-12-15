@@ -158,7 +158,8 @@ public final class WorkspaceStore {
                     updated.ignores(),
                     updated.branding(),
                     updated.launcher(),
-                    updated.status()
+                    updated.status(),
+                    updated.bundles()
             );
             saveLocked(stamped);
             return stamped;
@@ -399,6 +400,14 @@ public final class WorkspaceStore {
             Map<String, WorkspaceModels.ConfigSyncStrategy> strategyUpdates,
             Map<String, Boolean> denseDirPackFlags
     ) throws IOException {
+        return updateConfigsAndDenseDirs(strategyUpdates, denseDirPackFlags, null);
+    }
+
+    public WorkspaceModels.WorkspaceState updateConfigsAndDenseDirs(
+            Map<String, WorkspaceModels.ConfigSyncStrategy> strategyUpdates,
+            Map<String, Boolean> denseDirPackFlags,
+            WorkspaceModels.WorkspaceBundleConfig bundleConfigOverride
+    ) throws IOException {
         synchronized (lock) {
             WorkspaceModels.WorkspaceState current = loadLocked();
             Map<String, WorkspaceModels.WorkspaceConfigEntry> byPath = new LinkedHashMap<>();
@@ -437,7 +446,8 @@ public final class WorkspaceStore {
                     current.ignores(),
                     current.branding(),
                     current.launcher(),
-                    current.status()
+                    current.status(),
+                    bundleConfigOverride != null ? bundleConfigOverride : current.bundles()
             );
             saveLocked(stamped);
             return stamped;
@@ -494,7 +504,8 @@ public final class WorkspaceStore {
                     nextIgnores,
                     current.branding(),
                     current.launcher(),
-                    current.status()
+                    current.status(),
+                    current.bundles()
             );
             saveLocked(stamped);
             return stamped;
@@ -538,7 +549,8 @@ public final class WorkspaceStore {
                     nextIgnores,
                     current.branding(),
                     current.launcher(),
-                    current.status()
+                    current.status(),
+                    current.bundles()
             );
             saveLocked(stamped);
             return stamped;
@@ -570,7 +582,8 @@ public final class WorkspaceStore {
                     new WorkspaceModels.WorkspaceIgnores(current.ignores().unignoredPaths(), custom),
                     current.branding(),
                     current.launcher(),
-                    current.status()
+                    current.status(),
+                    current.bundles()
             );
             saveLocked(stamped);
             return stamped;
@@ -600,7 +613,8 @@ public final class WorkspaceStore {
                     new WorkspaceModels.WorkspaceIgnores(current.ignores().unignoredPaths(), custom),
                     current.branding(),
                     current.launcher(),
-                    current.status()
+                    current.status(),
+                    current.bundles()
             );
             saveLocked(stamped);
             return stamped;
@@ -1283,7 +1297,8 @@ public final class WorkspaceStore {
                     current.ignores(),
                     current.branding(),
                     current.launcher(),
-                    current.status()
+                    current.status(),
+                    current.bundles()
             );
             saveLocked(stamped);
             return assetRel;
@@ -1336,7 +1351,8 @@ public final class WorkspaceStore {
                 current.ignores(),
                 current.branding(),
                 current.launcher(),
-                current.status()
+                current.status(),
+                current.bundles()
         );
         saveLocked(stamped);
         return stamped;

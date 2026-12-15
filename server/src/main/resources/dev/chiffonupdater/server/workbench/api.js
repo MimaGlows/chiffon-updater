@@ -177,6 +177,43 @@ export function isValidHexColor(str) {
   return typeof str === 'string' && /^#[0-9a-fA-F]{6}$/.test(str.trim());
 }
 
+export function suggestJavaMajorForMcVersion(mcVersion) {
+  if (typeof mcVersion !== 'string' || !mcVersion.trim()) return 21;
+  const core = mcVersion.trim().split('-')[0];
+  const parts = core.split('.');
+  const first = Number.parseInt(parts[0], 10);
+  if (!Number.isFinite(first)) return 21;
+  if (first >= 26) return 25;
+  if (first === 1 && parts.length >= 2) {
+    const minor = Number.parseInt(parts[1], 10);
+    const patch = parts.length >= 3 ? Number.parseInt(parts[2], 10) : 0;
+    if (!Number.isFinite(minor)) return 21;
+    if (minor <= 16) return 8;
+    if (minor < 20 || (minor === 20 && (Number.isFinite(patch) ? patch : 0) <= 4)) return 17;
+    return 21;
+  }
+  return 21;
+}
+
+export function loaderDisplayName(loaderType) {
+  const key = String(loaderType || 'neoforge').trim().toLowerCase();
+  if (key === 'neoforge') return 'NeoForge';
+  if (key === 'forge') return 'Forge';
+  if (key === 'fabric') return 'Fabric';
+  if (key === 'vanilla') return 'Vanilla（原版）';
+  return '未知';
+}
+
+export function isLegacyLowModrinthMcVersion(mcVersion) {
+  if (typeof mcVersion !== 'string' || !mcVersion.trim()) return false;
+  const parts = mcVersion.trim().split('-')[0].split('.');
+  if (parts.length >= 2 && Number.parseInt(parts[0], 10) === 1) {
+    const minor = Number.parseInt(parts[1], 10);
+    return Number.isFinite(minor) && minor <= 16;
+  }
+  return false;
+}
+
 export function showToast(message, type = 'ok') {
   const root = document.getElementById('toast-root');
   if (!root) return;

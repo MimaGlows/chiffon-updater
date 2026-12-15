@@ -1,4 +1,4 @@
-import { apiRequest, clearEl, copyText, el, openModal, showToast } from './api.js';
+import { apiRequest, clearEl, copyText, el, loaderDisplayName, openModal, showToast, suggestJavaMajorForMcVersion } from './api.js';
 
 /**
  * 4-Step First-Run Configuration Wizard (v3 Blueprint)
@@ -28,8 +28,40 @@ export function openSetupWizard(ctx) {
     password: '',
     passwordConfirm: '',
     saving: false,
-    latestSetup: initialSetup
+    latestSetup: initialSetup,
+    // Multi-era runtime environment quick-set (v0.3.0)
+    mcVersion: (ctx.packMeta && (ctx.packMeta.minecraft_version || ctx.packMeta.mc_version)) || '1.21.1',
+    loaderType: (ctx.packMeta && ctx.packMeta.loader && ctx.packMeta.loader.type) || 'neoforge',
+    loaderVersion: (ctx.packMeta && ctx.packMeta.loader && ctx.packMeta.loader.version)
+      || (ctx.packMeta && ctx.packMeta.neoforge_version) || '21.1.264',
+    javaMajor: (ctx.packMeta && ctx.packMeta.java_major) ? String(ctx.packMeta.java_major) : ''
   };
+
+  async function saveWizardEnvironment() {
+    if (!state.mcVersion) return;
+    try {
+      const parsedJava = state.javaMajor ? Number.parseInt(state.javaMajor, 10) : null;
+      const packPayload = {
+        minecraft_version: state.mcVersion,
+        mc_version: state.mcVersion,
+        loader: {
+          type: state.loaderType || 'neoforge',
+          version: state.loaderType === 'vanilla' ? '' : (state.loaderVersion || '')
+        },
+        java_major: Number.isFinite(parsedJava) && parsedJava > 0 ? parsedJava : null
+      };
+      const brRes = await apiRequest('/api/workbench/branding', {
+        method: 'PUT',
+        json: { pack: packPayload }
+      });
+      if (brRes && brRes.pack) {
+        ctx.packMeta = brRes.pack;
+        ctx.emit('brandingChanged', brRes);
+      }
+    } catch (_) {
+      // Non-fatal: user can refine environment later in Branding page
+    }
+  }
 
   let modalHandle = null;
 
@@ -115,6 +147,64 @@ export function openSetupWizard(ctx) {
     );
 
     body.appendChild(el('div', { className: 'split-2' }, standaloneCard, prodCard));
+
+    // Multi-era Minecraft / Loader / Java environment quick-set
+    const suggestedJava = suggestJavaMajorForMcVersion(state.mcVersion);
+    const loaderVerInput = el('input', {
+      type: 'text',
+      value: state.loaderType === 'vanilla' ? '' : state.loaderVersion,
+      disabled: state.loaderType === 'vanilla',
+      placeholder: state.loaderType === 'vanilla' ? '原版无需填写加载器版本' : '例如 21.1.264 / 47.3.0 / 0.16.10',
+      onInput: (e) => { state.loaderVersion = e.target.value.trim(); }
+    });
+    const envCard = el('div', { className: 'subcard stack-sm' },
+      el('div', { className: 'row-between' },
+        el('strong', { text: '整合包目标运行环境（支持全时代 MC / Forge / NeoForge / Fabric / Vanilla）' }),
+        el('span', { className: 'badge badge-blue', text: '建议 Java ' + suggestedJava })
+      ),
+      el('div', { className: 'split-2' },
+        el('div', { className: 'field' },
+          el('label', { text: 'Minecraft 版本' }),
+          el('input', {
+            type: 'text',
+            value: state.mcVersion,
+            placeholder: '如 1.7.10 / 1.20.1 / 1.21.1 / 26.1.2',
+            onInput: (e) => { state.mcVersion = e.target.value.trim(); }
+          })
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: '加载器类型' }),
+          el('select', {
+            onChange: (e) => {
+              state.loaderType = e.target.value;
+              if (state.loaderType === 'vanilla') state.loaderVersion = '';
+              render();
+            }
+          },
+            el('option', { value: 'neoforge', text: 'NeoForge', selected: state.loaderType === 'neoforge' }),
+            el('option', { value: 'forge', text: 'Forge (1.7.10 ~ 1.20.1+)', selected: state.loaderType === 'forge' }),
+            el('option', { value: 'fabric', text: 'Fabric', selected: state.loaderType === 'fabric' }),
+            el('option', { value: 'vanilla', text: 'Vanilla（原版）', selected: state.loaderType === 'vanilla' })
+          )
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: '加载器版本' }),
+          loaderVerInput
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: '推荐 Java 主版本（留空按 MC 自动推导）' }),
+          el('input', {
+            type: 'number',
+            min: '8',
+            max: '99',
+            value: state.javaMajor,
+            placeholder: '默认按 MC 自动推导：Java ' + suggestedJava,
+            onInput: (e) => { state.javaMajor = e.target.value.trim(); }
+          })
+        )
+      )
+    );
+    body.appendChild(envCard);
 
     if (state.selectedMode !== serverMode) {
       const switchHint = state.selectedMode === 'standalone'
@@ -417,6 +507,7 @@ export function openSetupWizard(ctx) {
               payload.public_base_url = state.publicBaseUrl;
             }
             const res = await apiRequest('/api/workbench/setup', { method: 'POST', json: payload });
+            await saveWizardEnvironment();
             state.latestSetup = res;
             ctx.setup = res;
             ctx.onSetupChanged();
@@ -546,6 +637,7 @@ export function openSetupWizard(ctx) {
           payload.publishing_password = state.password;
         }
         const res = await apiRequest('/api/workbench/setup', { method: 'POST', json: payload });
+        await saveWizardEnvironment();
         state.latestSetup = res;
         state.password = '';
         state.passwordConfirm = '';
@@ -606,6 +698,15 @@ export function openSetupWizard(ctx) {
       el('div', { className: 'kv-card' },
         el('div', { className: 'kv-label', text: '对外更新地址' }),
         el('div', { className: 'kv-value mono', text: s.public_base_url || '尚未填写' })
+      ),
+      el('div', { className: 'kv-card' },
+        el('div', { className: 'kv-label', text: '目标运行环境' }),
+        el('div', {
+          className: 'kv-value mono',
+          text: 'MC ' + state.mcVersion + ' · ' + loaderDisplayName(state.loaderType)
+            + (state.loaderType !== 'vanilla' && state.loaderVersion ? (' ' + state.loaderVersion) : '')
+            + ' · Java ' + (state.javaMajor || suggestJavaMajorForMcVersion(state.mcVersion))
+        })
       ),
       el('div', { className: 'kv-card' },
         el('div', { className: 'kv-label', text: '签名公钥指纹 (16位)' }),

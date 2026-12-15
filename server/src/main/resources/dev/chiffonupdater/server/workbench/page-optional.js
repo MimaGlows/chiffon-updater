@@ -440,7 +440,8 @@ function openAddItemModal({ category, meta, requiredMods, limits, ctx, onChanged
                 projectType: meta.modrinthType,
                 category,
                 optional: true,
-                mcVersion: (ctx.packMeta && ctx.packMeta.mc_version) || '1.21.1',
+                mcVersion: (ctx.packMeta && (ctx.packMeta.minecraft_version || ctx.packMeta.mc_version)) || '1.21.1',
+                loaderType: (ctx.packMeta && ctx.packMeta.loader && ctx.packMeta.loader.type) || 'neoforge',
                 onInstalled: onChanged
               });
             }

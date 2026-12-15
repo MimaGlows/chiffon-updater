@@ -79,6 +79,7 @@ public final class AdminHttpHandler {
         routes.put("/assets/page-optional.js", "page-optional.js|application/javascript; charset=utf-8");
         routes.put("/assets/page-configs.js", "page-configs.js|application/javascript; charset=utf-8");
         routes.put("/assets/page-branding.js", "page-branding.js|application/javascript; charset=utf-8");
+        routes.put("/assets/page-launcher.js", "page-launcher.js|application/javascript; charset=utf-8");
         routes.put("/assets/page-publish.js", "page-publish.js|application/javascript; charset=utf-8");
         routes.put("/assets/app.js", "app.js|application/javascript; charset=utf-8");
         return java.util.Collections.unmodifiableMap(routes);

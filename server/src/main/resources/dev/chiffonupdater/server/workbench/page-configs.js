@@ -21,6 +21,7 @@ export async function renderConfigsPage(container, ctx) {
 
   const configs = cfgRes.configs || [];
   const denseDirs = cfgRes.dense_directories || [];
+  const bundlesCfg = Object.assign({ enabled: true, target_shard_mb: 12 }, cfgRes.bundles || {});
   const systemRules = ignRes.system_rules || [];
   const customPatterns = ignRes.custom_patterns || [];
 
@@ -206,6 +207,95 @@ export async function renderConfigsPage(container, ctx) {
     denseCard.appendChild(dTable);
   }
   container.appendChild(denseCard);
+
+  // 2b. Generic Sharded Bundles card (v0.3.0)
+  let bundleEnabled = !!bundlesCfg.enabled;
+  let bundleTargetMb = Number(bundlesCfg.target_shard_mb) || 12;
+
+  const bundleEnableChk = el('input', {
+    type: 'checkbox',
+    checked: bundleEnabled,
+    onChange: (e) => {
+      bundleEnabled = e.target.checked;
+      bundleSizeInput.disabled = !bundleEnabled;
+    }
+  });
+  const bundleSizeInput = el('input', {
+    type: 'number',
+    min: '4',
+    max: '32',
+    value: String(bundleTargetMb),
+    disabled: !bundleEnabled,
+    onInput: (e) => {
+      const n = Number.parseInt(e.target.value, 10);
+      if (Number.isFinite(n)) bundleTargetMb = n;
+    }
+  });
+  const saveBundleBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-primary btn-sm',
+    text: '保存分片压缩包设置',
+    onClick: async () => {
+      if (!Number.isFinite(bundleTargetMb) || bundleTargetMb < 4 || bundleTargetMb > 32) {
+        showToast('目标分片大小必须在 4 ~ 32 MiB 之间', 'err');
+        return;
+      }
+      try {
+        saveBundleBtn.disabled = true;
+        await apiRequest('/api/workbench/configs', {
+          method: 'PUT',
+          json: {
+            bundles: {
+              enabled: bundleEnabled,
+              target_shard_mb: bundleTargetMb
+            }
+          }
+        });
+        showToast(
+          bundleEnabled
+            ? ('已启用通用分片压缩包（目标上限 ' + bundleTargetMb + ' MiB）')
+            : '已关闭通用分片压缩包（发版将仅按单文件同步）',
+          'ok'
+        );
+        await renderConfigsPage(container, ctx);
+      } catch (e) {
+        showToast(e.message, 'err');
+      } finally {
+        saveBundleBtn.disabled = false;
+      }
+    }
+  });
+
+  container.appendChild(el('div', { className: 'card stack-md' },
+    el('div', { className: 'card-header' },
+      el('div', null,
+        el('h3', { className: 'card-title', text: '通用分片压缩包（小文件聚合加速）' }),
+        el('p', {
+          className: 'card-desc',
+          text: '将同作用域的本地散碎小文件（如未命中 Modrinth 的 1.7.10/1.20.1 老模组与配置）确定性切分打包为内容寻址 bundles/bundle-*.zip，大幅降低 SakuraFRP / 弱网下的 HTTP 建连开销。'
+        })
+      ),
+      el('span', {
+        className: bundleEnabled ? 'badge badge-green' : 'badge badge-neutral',
+        text: bundleEnabled ? ('已启用 · 目标 ' + bundleTargetMb + ' MiB/片') : '已关闭'
+      })
+    ),
+    el('div', {
+      className: 'callout info-callout',
+      text: '安全隔离保障：不同可选条目绝不混打入同一分片；saves/ 存档与敏感文件永不进入分片；客户端与服务端分片严格分离；玩家端若仅缺 1 个小文件自动直下避免浪费流量，且分片损坏自动回退单文件拉取。'
+    }),
+    el('div', { className: 'split-2' },
+      el('label', { className: 'check-row' },
+        bundleEnableChk,
+        el('span', { text: '发版时自动生成通用分片压缩包（推荐开启）' })
+      ),
+      el('div', { className: 'field' },
+        el('label', { text: '单分片目标体积上限（4 ~ 32 MiB，默认 12 MiB）' }),
+        bundleSizeInput
+      )
+    ),
+    el('div', { className: 'row' }, saveBundleBtn)
+  ));
 
   // 3. System Auto-Ignore List & Custom Ignore Rules
   const ignoreCard = el('div', { className: 'card stack-md' },

@@ -33,6 +33,7 @@ import dev.chiffonupdater.core.handshake.HandshakeClient;
 import dev.chiffonupdater.core.handshake.HandshakeVerificationResult;
 import dev.chiffonupdater.core.handshake.LiveNotice;
 import dev.chiffonupdater.core.handshake.MaintenanceStatus;
+import dev.chiffonupdater.core.launcher.LauncherBypassPolicy;
 import dev.chiffonupdater.core.manifest.AgreementManifest;
 import dev.chiffonupdater.core.manifest.AnnouncementContent;
 import dev.chiffonupdater.core.manifest.ApplyMode;
@@ -50,11 +51,14 @@ import dev.chiffonupdater.core.options.OptionalGroupSelection;
 import dev.chiffonupdater.core.options.OptionalGroupStore;
 import dev.chiffonupdater.core.options.OptionalItemInstallStatusChecker;
 import dev.chiffonupdater.core.options.OptionalItemResolver;
+import dev.chiffonupdater.core.packwiz.IndexFileEntry;
 import dev.chiffonupdater.core.packwiz.IndexToml;
 import dev.chiffonupdater.core.packwiz.IndexTomlParser;
 import dev.chiffonupdater.core.packwiz.PackFileSpec;
 import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 import dev.chiffonupdater.core.packwiz.PackwizResolver;
+import dev.chiffonupdater.core.packwiz.PwTomlMeta;
+import dev.chiffonupdater.core.packwiz.PwTomlParser;
 import dev.chiffonupdater.core.progress.ProgressSnapshot;
 import dev.chiffonupdater.core.progress.ProgressTracker;
 import dev.chiffonupdater.core.progress.SyncPhase;
@@ -67,6 +71,7 @@ import dev.chiffonupdater.core.state.LocalState;
 import dev.chiffonupdater.core.state.OfflineFallbackPolicy;
 import dev.chiffonupdater.core.state.StateLoadResult;
 import dev.chiffonupdater.core.state.StateStore;
+import dev.chiffonupdater.core.trust.SourceTrustEvaluator;
 import dev.chiffonupdater.core.tx.BackupMove;
 import dev.chiffonupdater.core.tx.JournalStore;
 import dev.chiffonupdater.core.tx.RestartLoopGuard;
@@ -78,6 +83,7 @@ import dev.chiffonupdater.core.tx.TransactionStager;
 import dev.chiffonupdater.neoforge.ChiffonUpdaterMod;
 import dev.chiffonupdater.neoforge.client.platform.HelperDispatcher;
 import dev.chiffonupdater.neoforge.client.platform.ProcessRelauncher;
+import dev.chiffonupdater.neoforge.client.ui.SourceTrustGateLogic;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.Minecraft;
 import net.neoforged.fml.ModList;
@@ -93,6 +99,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -120,6 +127,7 @@ public final class UpdateSessionController {
         RUNNING,
         MAINTENANCE,
         ENVIRONMENT_MISMATCH,
+        SOURCE_TRUST_CONFIRMATION,
         AGREEMENT_REQUIRED,
         OPTIONAL_GROUPS_PROMPT,
         LEGACY_MIGRATION_PROMPT,
@@ -134,7 +142,8 @@ public final class UpdateSessionController {
     public enum StartupDisposition {
         RUN_UPDATER,
         SHOW_SETUP_WIZARD,
-        SKIP_UNCONFIGURED
+        SKIP_UNCONFIGURED,
+        BYPASS_MANAGED_BY_LAUNCHER
     }
 
     public record UiState(
@@ -273,10 +282,13 @@ public final class UpdateSessionController {
     private final AtomicBoolean workerRunning = new AtomicBoolean(false);
     private final AtomicBoolean gateCleared = new AtomicBoolean(false);
     private final AtomicReference<CompletableFuture<Optional<String>>> pendingPasscodeFuture = new AtomicReference<>();
+    private final AtomicReference<CompletableFuture<Boolean>> pendingSourceTrustFuture = new AtomicReference<>();
     private final AtomicReference<CompletableFuture<Boolean>> pendingAgreementFuture = new AtomicReference<>();
     private final AtomicReference<CompletableFuture<Optional<Map<String, Boolean>>>> pendingOptionalGroupsFuture = new AtomicReference<>();
     private final AtomicReference<CompletableFuture<Boolean>> pendingLegacyMigrationFuture = new AtomicReference<>();
     private final AtomicReference<String> pendingTitleToastKey = new AtomicReference<>();
+
+    private volatile SourceTrustGateLogic.SourceTrustPrompt pendingSourceTrustPrompt;
 
     private volatile DownloadAuthorizer customAuthorizer;
     private volatile String activeTrustedFingerprint = "";
@@ -411,10 +423,84 @@ public final class UpdateSessionController {
         if (f != null && !f.isDone()) {
             f.complete(Boolean.FALSE);
         }
-        Minecraft mc = Minecraft.getInstance();
-        if (mc != null) {
-            mc.execute(mc::stop);
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null) {
+                mc.execute(mc::stop);
+            }
+        } catch (Throwable ignored) {
         }
+    }
+
+    public SourceTrustGateLogic.SourceTrustPrompt pendingSourceTrustPrompt() {
+        return pendingSourceTrustPrompt;
+    }
+
+    /**
+     * Completes the mandatory first-use / Key-A-changed source trust gate ONLY when the player
+     * explicitly checked confirmation ({@code userExplicitlyConfirmed == true}).
+     */
+    public void confirmSourceTrustAndContinue(boolean userExplicitlyConfirmed) {
+        if (!userExplicitlyConfirmed) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.TRUST_CONFIRMATION_REQUIRED,
+                    pendingSourceTrustPrompt != null ? pendingSourceTrustPrompt.evaluation().sourceId() : "unknown",
+                    "Cannot confirm source trust without explicit player confirmation (userExplicitlyConfirmed=true)"
+            );
+        }
+        CompletableFuture<Boolean> f = pendingSourceTrustFuture.get();
+        if (f != null && !f.isDone()) {
+            f.complete(Boolean.TRUE);
+        }
+    }
+
+    /**
+     * Cancels the mandatory source trust gate cleanly with ZERO trust record writes, ZERO state
+     * writes, and ZERO file downloads.
+     */
+    public void declineSourceTrustAndExit() {
+        CompletableFuture<Boolean> f = pendingSourceTrustFuture.get();
+        if (f != null && !f.isDone()) {
+            f.complete(Boolean.FALSE);
+        }
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null) {
+                mc.execute(mc::stop);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isManagedByLauncher() {
+        return LauncherBypassPolicy.isManagedByLauncher();
+    }
+
+    /**
+     * Releases the startup gate silently when launched by Chiffon Launcher
+     * ({@code -Dchiffon.managedByLauncher=true}), emitting one clear diagnostic log line and
+     * performing zero network I/O or file mutations.
+     */
+    public void bypassForLauncher() {
+        logger.info(LauncherBypassPolicy.bypassLogMessage());
+        gateCleared.set(true);
+        updateUi(prev -> new UiState(
+                GateStatus.UP_TO_DATE,
+                prev.packName(),
+                prev.accentArgb(),
+                false,
+                prev.currentVersion(),
+                prev.targetVersion(),
+                prev.verifiedKeyFingerprint(),
+                prev.verifiedPublishedRaw(),
+                prev.announcement(),
+                prev.liveNoticeTitle(),
+                prev.liveNoticeBody(),
+                null,
+                false,
+                null,
+                null
+        ));
     }
 
     public Path instanceRoot() {
@@ -523,11 +609,25 @@ public final class UpdateSessionController {
      * skip cleanly (when previously dismissed without config), or run the standard updater.
      */
     public StartupDisposition evaluateStartupDisposition() {
+        if (LauncherBypassPolicy.isManagedByLauncher()) {
+            return StartupDisposition.BYPASS_MANAGED_BY_LAUNCHER;
+        }
         UserPreferences prefs = loadCurrentUserPreferences();
-        return decideStartupDisposition(hasConfigFile(), prefs);
+        return decideStartupDisposition(hasConfigFile(), prefs, false);
     }
 
     public static StartupDisposition decideStartupDisposition(boolean configExists, UserPreferences prefs) {
+        return decideStartupDisposition(configExists, prefs, LauncherBypassPolicy.isManagedByLauncher());
+    }
+
+    public static StartupDisposition decideStartupDisposition(
+            boolean configExists,
+            UserPreferences prefs,
+            boolean managedByLauncher
+    ) {
+        if (managedByLauncher) {
+            return StartupDisposition.BYPASS_MANAGED_BY_LAUNCHER;
+        }
         UserPreferences effective = prefs != null ? prefs : UserPreferences.defaults();
         if (configExists || effective.sourceOverride().enabled()) {
             return StartupDisposition.RUN_UPDATER;
@@ -740,7 +840,7 @@ public final class UpdateSessionController {
      * Lightweight guidance step hint key for multi-gate first-run flows (P2-2).
      */
     public String startupGateHintKey(GateStatus gate) {
-        if (gate == GateStatus.AGREEMENT_REQUIRED) {
+        if (gate == GateStatus.AGREEMENT_REQUIRED || gate == GateStatus.SOURCE_TRUST_CONFIRMATION) {
             return startupOptionalGroupsPending
                     ? "chiffon_updater.gate_hint.next_optional_groups"
                     : "chiffon_updater.gate_hint.ready_next_download";
@@ -796,6 +896,10 @@ public final class UpdateSessionController {
 
     public void applyOptionalItemSelectionsAndSync(Map<String, Boolean> selections) throws java.io.IOException {
         saveOptionalItemSelections(selections);
+        if (LauncherBypassPolicy.isManagedByLauncher()) {
+            bypassForLauncher();
+            return;
+        }
         if (!workerRunning.compareAndSet(false, true)) {
             return;
         }
@@ -810,6 +914,10 @@ public final class UpdateSessionController {
      */
     public void applyOptionalGroupSelectionsAndSync(Map<String, Boolean> selections) throws java.io.IOException {
         saveOptionalGroupSelections(selections);
+        if (LauncherBypassPolicy.isManagedByLauncher()) {
+            bypassForLauncher();
+            return;
+        }
         if (!workerRunning.compareAndSet(false, true)) {
             return;
         }
@@ -944,6 +1052,10 @@ public final class UpdateSessionController {
     }
 
     public void startIfNeeded() {
+        if (LauncherBypassPolicy.isManagedByLauncher()) {
+            bypassForLauncher();
+            return;
+        }
         if (gateCleared.get()) {
             return;
         }
@@ -955,6 +1067,10 @@ public final class UpdateSessionController {
     }
 
     public void retryFromError(boolean manualRetry) {
+        if (LauncherBypassPolicy.isManagedByLauncher()) {
+            bypassForLauncher();
+            return;
+        }
         if (!workerRunning.compareAndSet(false, true)) {
             return;
         }
@@ -966,6 +1082,10 @@ public final class UpdateSessionController {
      * Triggers full integrity repair bypassing the local {@code size+mtime} hash cache (FR-9.11, A41).
      */
     public void startRepair() {
+        if (LauncherBypassPolicy.isManagedByLauncher()) {
+            bypassForLauncher();
+            return;
+        }
         if (!workerRunning.compareAndSet(false, true)) {
             return;
         }
@@ -1415,8 +1535,11 @@ public final class UpdateSessionController {
                         && OptionalGroupResolver.hasUndecidedGroups(releaseOptionalGroups, userPrefs.optionalGroupSelections());
             }
 
-            // 3b. Strict Pre-Download Agreement Gate (Key A -> Key B -> Environment -> Agreement -> Passcode / Download)
+            // 3b. Strict Pre-Download Source Trust & Agreement Gate
+            // Order: Key A -> Key B -> Maintenance -> Environment -> Mandatory Source Trust (+ merged Agreement) -> Optional -> Download
             Optional<AgreementManifest> agreementOpt = verifiedRelease.manifest().agreement();
+            AgreementManifest activeAgreement = null;
+            boolean agreementNeedsAcceptance = false;
             if (agreementOpt.isPresent()) {
                 AgreementManifest ag = agreementOpt.get();
                 URI packBaseUri = PackUrlEncoder.parentDirectoryUri(verifiedRelease.manifest().pack().url());
@@ -1432,29 +1555,113 @@ public final class UpdateSessionController {
                             actualAgSha
                     );
                 }
+                activeAgreement = ag;
                 this.currentAgreement = ag;
                 this.currentAgreementMarkdown = new String(agBytes, StandardCharsets.UTF_8);
-
-                if (AgreementManifest.requiresUserAcceptance(agreementOpt, localState, effective.sourceId())) {
-                    this.agreementAcceptedOrNotRequired = false;
-                    logger.info("Agreement v" + ag.version() + " requires player confirmation before download (sha256="
-                            + ag.sha256().substring(0, 12) + ")");
-                    boolean accepted = awaitUserAgreementAcceptance(config, verifiedRelease, accentArgb, firstInstall, installedVersion);
-                    if (!accepted) {
-                        // Declining MUST exit cleanly with ZERO downloads and ZERO local file writes
-                        logger.info("Player declined agreement v" + ag.version() + "; exiting cleanly with zero downloads/writes");
-                        return;
-                    }
-                    localState = localState.withAcceptedAgreement(effective.sourceId(), ag.sha256());
-                    StateStore.save(instanceRoot, localState);
-                    this.agreementAcceptedOrNotRequired = true;
-                    logger.info("Player accepted agreement v" + ag.version() + " under source_id=" + effective.sourceId());
-                } else {
-                    this.agreementAcceptedOrNotRequired = true;
-                }
+                agreementNeedsAcceptance = AgreementManifest.requiresUserAcceptance(agreementOpt, localState, effective.sourceId());
             } else {
                 this.currentAgreement = null;
                 this.currentAgreementMarkdown = "";
+            }
+
+            // Evaluate local-only trust record from config/chiffon-updater-user.json (server config CANNOT skip this gate)
+            SourceTrustEvaluator.TrustEvaluationResult prelimTrust = SourceTrustEvaluator.evaluate(
+                    verifiedRelease,
+                    config.releaseUrl(),
+                    List.of(),
+                    userPrefs,
+                    Set.of()
+            );
+            SourceTrustGateLogic.CombinedGateDecision gateDecision =
+                    SourceTrustGateLogic.resolveGate(prelimTrust, agreementNeedsAcceptance);
+
+            VerifiedPackToml verifiedPack = null;
+            VerifiedIndexToml verifiedIndex = null;
+
+            if (gateDecision == SourceTrustGateLogic.CombinedGateDecision.SHOW_TRUST_CONFIRM) {
+                // Fetch & Key-A-verify pack.toml + index.toml (pure signed metadata, zero pack files downloaded/written)
+                // so the player sees transparent SourceCompositionSummary & self-hosted .jar preview before trusting.
+                byte[] rawPackBytesPre = manifestFetcher.fetchBytes(
+                        verifiedRelease.manifest().pack().url(),
+                        true,
+                        ManifestHttpFetcher.MAX_MANIFEST_BYTES
+                );
+                verifiedPack = verifier.verifyPackToml(verifiedRelease, rawPackBytesPre);
+
+                URI indexUrlPre = PackUrlEncoder.resolveRelative(
+                        PackUrlEncoder.parentDirectoryUri(verifiedRelease.manifest().pack().url()),
+                        verifiedPack.indexInfo().file()
+                );
+                byte[] rawIndexBytesPre = manifestFetcher.fetchBytes(indexUrlPre, false, ManifestHttpFetcher.MAX_MANIFEST_BYTES);
+                verifiedIndex = verifier.verifyIndexToml(verifiedPack, rawIndexBytesPre);
+
+                List<PackFileSpec> previewSpecs = resolveFilesForTrustComposition(
+                        verifiedRelease,
+                        verifiedIndex,
+                        manifestFetcher
+                );
+                SourceTrustEvaluator.TrustEvaluationResult fullTrustEval = SourceTrustEvaluator.evaluate(
+                        verifiedRelease,
+                        config.releaseUrl(),
+                        previewSpecs,
+                        userPrefs,
+                        Set.of()
+                );
+
+                this.agreementAcceptedOrNotRequired = !agreementNeedsAcceptance;
+                logger.info("Mandatory source trust gate triggered (status=" + fullTrustEval.status()
+                        + ", source=" + fullTrustEval.sourceId()
+                        + ", totalFiles=" + fullTrustEval.composition().totalFileCount()
+                        + ", modrinth=" + fullTrustEval.composition().modrinthOfficialFileCount()
+                        + ", selfHosted=" + fullTrustEval.composition().selfHostedOrThirdPartyFileCount()
+                        + ", selfHostedJars=" + fullTrustEval.composition().selfHostedJarCount()
+                        + ", mergedAgreement=" + agreementNeedsAcceptance + ")");
+
+                boolean trustConfirmed = awaitUserSourceTrustConfirmation(
+                        config,
+                        verifiedRelease,
+                        accentArgb,
+                        firstInstall,
+                        installedVersion,
+                        new SourceTrustGateLogic.SourceTrustPrompt(
+                                fullTrustEval,
+                                agreementNeedsAcceptance ? activeAgreement : null,
+                                agreementNeedsAcceptance ? this.currentAgreementMarkdown : ""
+                        )
+                );
+                if (!trustConfirmed) {
+                    logger.info("Player declined source trust confirmation for " + fullTrustEval.sourceId()
+                            + "; exiting cleanly with zero trust writes and zero downloads");
+                    return;
+                }
+
+                userPrefs = SourceTrustEvaluator.confirmAndSave(instanceRoot, fullTrustEval, true, Instant.now());
+                this.currentUserPrefs = userPrefs;
+                logger.info("Persisted explicit player source trust for " + fullTrustEval.sourceId()
+                        + " (keyFp=" + SourceTrustGateLogic.shortFingerprint(fullTrustEval.currentKeyAFingerprint()) + ")");
+
+                if (agreementNeedsAcceptance && activeAgreement != null) {
+                    localState = localState.withAcceptedAgreement(effective.sourceId(), activeAgreement.sha256());
+                    StateStore.save(instanceRoot, localState);
+                    logger.info("Player accepted merged agreement v" + activeAgreement.version()
+                            + " under source_id=" + effective.sourceId());
+                }
+                this.agreementAcceptedOrNotRequired = true;
+            } else if (gateDecision == SourceTrustGateLogic.CombinedGateDecision.SHOW_AGREEMENT_ONLY && activeAgreement != null) {
+                this.agreementAcceptedOrNotRequired = false;
+                logger.info("Agreement v" + activeAgreement.version() + " requires player confirmation before download (sha256="
+                        + activeAgreement.sha256().substring(0, 12) + ")");
+                boolean accepted = awaitUserAgreementAcceptance(config, verifiedRelease, accentArgb, firstInstall, installedVersion);
+                if (!accepted) {
+                    // Declining MUST exit cleanly with ZERO downloads and ZERO local file writes
+                    logger.info("Player declined agreement v" + activeAgreement.version() + "; exiting cleanly with zero downloads/writes");
+                    return;
+                }
+                localState = localState.withAcceptedAgreement(effective.sourceId(), activeAgreement.sha256());
+                StateStore.save(instanceRoot, localState);
+                this.agreementAcceptedOrNotRequired = true;
+                logger.info("Player accepted agreement v" + activeAgreement.version() + " under source_id=" + effective.sourceId());
+            } else {
                 this.agreementAcceptedOrNotRequired = true;
             }
 
@@ -1487,19 +1694,21 @@ public final class UpdateSessionController {
                     null
             ));
 
-            byte[] rawPackBytes = manifestFetcher.fetchBytes(
-                    verifiedRelease.manifest().pack().url(),
-                    true,
-                    ManifestHttpFetcher.MAX_MANIFEST_BYTES
-            );
-            VerifiedPackToml verifiedPack = verifier.verifyPackToml(verifiedRelease, rawPackBytes);
+            if (verifiedPack == null || verifiedIndex == null) {
+                byte[] rawPackBytes = manifestFetcher.fetchBytes(
+                        verifiedRelease.manifest().pack().url(),
+                        true,
+                        ManifestHttpFetcher.MAX_MANIFEST_BYTES
+                );
+                verifiedPack = verifier.verifyPackToml(verifiedRelease, rawPackBytes);
 
-            URI indexUrl = PackUrlEncoder.resolveRelative(
-                    PackUrlEncoder.parentDirectoryUri(verifiedRelease.manifest().pack().url()),
-                    verifiedPack.indexInfo().file()
-            );
-            byte[] rawIndexBytes = manifestFetcher.fetchBytes(indexUrl, false, ManifestHttpFetcher.MAX_MANIFEST_BYTES);
-            VerifiedIndexToml verifiedIndex = verifier.verifyIndexToml(verifiedPack, rawIndexBytes);
+                URI indexUrl = PackUrlEncoder.resolveRelative(
+                        PackUrlEncoder.parentDirectoryUri(verifiedRelease.manifest().pack().url()),
+                        verifiedPack.indexInfo().file()
+                );
+                byte[] rawIndexBytes = manifestFetcher.fetchBytes(indexUrl, false, ManifestHttpFetcher.MAX_MANIFEST_BYTES);
+                verifiedIndex = verifier.verifyIndexToml(verifiedPack, rawIndexBytes);
+            }
             VerifiedSignatureChain chain = new VerifiedSignatureChain(verifiedRelease, verifiedPack, verifiedIndex);
 
             // Cache optional items/groups metadata & known sizes for Startup Gate and Config/Main Menu screens (v0.2.1 UX-OPT-001)
@@ -1733,6 +1942,8 @@ public final class UpdateSessionController {
             publishThrowableError(t, redactKeys, allowOffline, offlineVersion);
         } finally {
             pendingPasscodeFuture.set(null);
+            pendingSourceTrustFuture.set(null);
+            pendingSourceTrustPrompt = null;
             pendingAgreementFuture.set(null);
             pendingOptionalGroupsFuture.set(null);
             pendingLegacyMigrationFuture.set(null);
@@ -1861,6 +2072,166 @@ public final class UpdateSessionController {
             pendingLegacyMigrationFuture.compareAndSet(future, null);
             this.pendingLegacyDetection = LegacyModDetector.DetectionResult.EMPTY;
         }
+    }
+
+    private boolean awaitUserSourceTrustConfirmation(
+            UpdaterConfig config,
+            VerifiedRelease verifiedRelease,
+            int accentArgb,
+            boolean firstInstall,
+            String installedVersion,
+            SourceTrustGateLogic.SourceTrustPrompt prompt
+    ) throws InterruptedException {
+        this.pendingSourceTrustPrompt = prompt;
+        CompletableFuture<Boolean> future = new CompletableFuture<>();
+        pendingSourceTrustFuture.set(future);
+        updateUi(prev -> new UiState(
+                GateStatus.SOURCE_TRUST_CONFIRMATION,
+                config.packName(),
+                accentArgb,
+                firstInstall,
+                installedVersion,
+                verifiedRelease.manifest().version(),
+                verifiedRelease.signingKey().shortFingerprint(),
+                verifiedRelease.manifest().publishedRaw(),
+                verifiedRelease.manifest().announcement().orElse(null),
+                null,
+                null,
+                null,
+                false,
+                null,
+                null,
+                null,
+                null,
+                config.isSignedHttpActive(),
+                false,
+                null
+        ));
+        try {
+            Boolean confirmed = future.get();
+            if (Boolean.TRUE.equals(confirmed)) {
+                updateUi(prev -> new UiState(
+                        GateStatus.RUNNING,
+                        prev.packName(),
+                        prev.accentArgb(),
+                        prev.firstInstall(),
+                        prev.currentVersion(),
+                        prev.targetVersion(),
+                        prev.verifiedKeyFingerprint(),
+                        prev.verifiedPublishedRaw(),
+                        prev.announcement(),
+                        prev.liveNoticeTitle(),
+                        prev.liveNoticeBody(),
+                        null,
+                        false,
+                        null,
+                        prev.statusNoteKey(),
+                        null,
+                        null,
+                        prev.signedHttpMode(),
+                        false,
+                        null
+                ));
+                return true;
+            }
+            return false;
+        } catch (java.util.concurrent.ExecutionException e) {
+            return false;
+        } finally {
+            pendingSourceTrustFuture.compareAndSet(future, null);
+            this.pendingSourceTrustPrompt = null;
+        }
+    }
+
+    /**
+     * Resolves verified index entries (plus best-effort hash-verified {@code .pw.toml} metadata)
+     * into {@link PackFileSpec} records for transparent {@link SourceTrustEvaluator} composition
+     * analysis without writing any files or downloading any modpack content binaries.
+     */
+    private List<PackFileSpec> resolveFilesForTrustComposition(
+            VerifiedRelease verifiedRelease,
+            VerifiedIndexToml verifiedIndex,
+            ManifestBytesFetcher manifestFetcher
+    ) {
+        List<PackFileSpec> out = new ArrayList<>();
+        try {
+            PathSafetyPolicy policy = new PathSafetyPolicy();
+            IndexToml indexToml = IndexTomlParser.parse(verifiedIndex.rawBytes(), policy);
+            URI packBaseUri = PackUrlEncoder.parentDirectoryUri(verifiedRelease.manifest().pack().url());
+            for (IndexFileEntry entry : indexToml.files()) {
+                if (!entry.metafile()) {
+                    URI primaryUrl = PackUrlEncoder.resolveRelative(packBaseUri, entry.file());
+                    out.add(new PackFileSpec(
+                            entry.effectiveLocalRelativePath(),
+                            primaryUrl,
+                            List.of(),
+                            entry.hashFormat(),
+                            entry.hash(),
+                            entry.preserve(),
+                            entry.extract(),
+                            entry.extractDir(),
+                            entry.sizeBytes(),
+                            entry.group(),
+                            entry.optionalItemId()
+                    ));
+                } else {
+                    URI metaUri = PackUrlEncoder.resolveRelative(packBaseUri, entry.file());
+                    PackFileSpec resolvedMeta = null;
+                    try {
+                        byte[] pwBytes = manifestFetcher.fetchBytes(metaUri, false, 256 * 1024);
+                        String actualHash = HashUtil.hashHex(entry.hashFormat(), pwBytes);
+                        if (HashUtil.constantTimeEqualsHex(entry.hash(), actualHash)) {
+                            PwTomlMeta meta = PwTomlParser.parse(pwBytes, entry.file());
+                            if (meta.side().appliesToClient() && meta.downloadUrl() != null && !meta.downloadUrl().isBlank()) {
+                                String parentDir = parentDirOf(entry.file());
+                                String targetRel = parentDir.isEmpty() ? meta.filename() : (parentDir + "/" + meta.filename());
+                                resolvedMeta = new PackFileSpec(
+                                        targetRel,
+                                        URI.create(meta.downloadUrl().trim()),
+                                        List.of(),
+                                        meta.hashFormat(),
+                                        meta.hash(),
+                                        entry.preserve(),
+                                        false,
+                                        null,
+                                        meta.downloadSize(),
+                                        entry.group(),
+                                        entry.optionalItemId()
+                                );
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                        // Best-effort metadata inspection (e.g. if server gates .pw.toml behind /pack/auth)
+                    }
+                    if (resolvedMeta != null) {
+                        out.add(resolvedMeta);
+                    } else {
+                        out.add(new PackFileSpec(
+                                entry.effectiveLocalRelativePath(),
+                                metaUri,
+                                List.of(),
+                                entry.hashFormat(),
+                                entry.hash(),
+                                entry.preserve(),
+                                false,
+                                null,
+                                entry.sizeBytes(),
+                                entry.group(),
+                                entry.optionalItemId()
+                        ));
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            logger.warn("Unable to inspect full index composition before trust confirmation: " + t.getMessage());
+        }
+        return out;
+    }
+
+    private static String parentDirOf(String relPath) {
+        if (relPath == null) return "";
+        int slash = relPath.lastIndexOf('/');
+        return slash > 0 ? relPath.substring(0, slash) : "";
     }
 
     private boolean awaitUserAgreementAcceptance(

@@ -209,11 +209,14 @@ public final class ChiffonConfigScreen extends Screen {
         ));
         sx += colW + gap;
 
-        addRenderableWidget(new FlatButton(
+        boolean managedByLauncher = controller.isManagedByLauncher();
+        FlatButton wizardBtn = new FlatButton(
                 sx, rowY, colW, btnH,
                 Component.translatable("chiffon_updater.button.open_setup_wizard"),
                 btn -> Minecraft.getInstance().setScreen(new ChiffonSetupWizardScreen(this, null, controller, true))
-        ));
+        );
+        wizardBtn.active = !managedByLauncher;
+        addRenderableWidget(wizardBtn);
         sx += colW + gap;
 
         if (hasAgreement) {
@@ -233,11 +236,13 @@ public final class ChiffonConfigScreen extends Screen {
         }
 
         int lastColW = (panelX + panelW - pad) - sx;
-        addRenderableWidget(new FlatButton(
+        FlatButton advBtn = new FlatButton(
                 sx, rowY, lastColW, btnH,
                 Component.translatable("chiffon_updater.button.advanced_source"),
                 btn -> Minecraft.getInstance().setScreen(new AdvancedSourceScreen(this, controller))
-        ));
+        );
+        advBtn.active = !managedByLauncher;
+        addRenderableWidget(advBtn);
 
         // Bottom actions: Cancel & Save
         int btnY = panelY + panelH - pad - btnH;
@@ -291,15 +296,20 @@ public final class ChiffonConfigScreen extends Screen {
                 .withStyle(Style.EMPTY.withBold(true));
         graphics.drawString(this.font, titleComp, panelX + pad, panelY + pad, COLOR_WHITE, true);
 
-        Component subComp = controller.isUsingSourceOverride()
-                ? Component.translatable("chiffon_updater.config.override_active_badge")
-                : Component.translatable("chiffon_updater.screen.config.subtitle");
+        Component subComp = controller.isManagedByLauncher()
+                ? Component.translatable("chiffon_updater.launcher_managed.banner")
+                : (controller.isUsingSourceOverride()
+                    ? Component.translatable("chiffon_updater.config.override_active_badge")
+                    : Component.translatable("chiffon_updater.screen.config.subtitle"));
+        int subColor = controller.isManagedByLauncher()
+                ? 0xFF7DD3FC
+                : (controller.isUsingSourceOverride() ? COLOR_WARN : COLOR_SECONDARY);
         graphics.drawString(
                 this.font,
                 this.font.plainSubstrByWidth(subComp.getString(), panelW - pad * 2),
                 panelX + pad,
                 panelY + pad + (compact ? 11 : 12),
-                controller.isUsingSourceOverride() ? COLOR_WARN : COLOR_SECONDARY,
+                subColor,
                 true
         );
 

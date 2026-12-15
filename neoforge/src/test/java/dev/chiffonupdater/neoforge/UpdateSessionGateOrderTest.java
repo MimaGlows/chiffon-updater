@@ -177,10 +177,28 @@ class UpdateSessionGateOrderTest {
             assertEquals(0, agreementHits2.get(), "Agreement must NOT be fetched when nonce fails");
             assertFalse(Files.exists(StateStore.stateFilePath(instNonce)), ".chiffon-state.json must NOT be written");
 
-            // Sub-case 3: Fresh Key B handshake with echoed nonce -> passes Key B -> passes Environment -> fetches agreement!
+            // Sub-case 3: Fresh Key B handshake with echoed nonce on an already-trusted source -> passes Key B -> passes Environment -> fetches agreement!
             mode.set("VALID");
             Path instValid = tempDir.resolve("inst-valid");
             writeBundledConfig(instValid, keyA, keyB);
+            // Pre-seed local trust record for this source+Key A so Sub-case 3 isolates the standalone Agreement gate
+            // (first-time untrusted + merged-agreement gate is covered in SourceTrustGateAndBypassTest).
+            String preSourceId = dev.chiffonupdater.core.trust.SourceTrustEvaluator.normalizeSourceId(
+                    URI.create("https://cdn.example.com/pack/release.json"),
+                    Optional.empty()
+            );
+            dev.chiffonupdater.core.config.UserPreferencesStore.save(
+                    instValid,
+                    dev.chiffonupdater.core.config.UserPreferences.defaults().withTrustedSource(
+                            preSourceId,
+                            dev.chiffonupdater.core.config.TrustedSourceRecord.of(
+                                    Ed25519Keys.fingerprint(keyA.getPublic()),
+                                    "https://cdn.example.com",
+                                    dev.chiffonupdater.core.config.TrustedSourceRecord.TransportMode.HTTPS,
+                                    Instant.now()
+                            )
+                    )
+            );
             AtomicInteger agreementHits3 = new AtomicInteger();
             AtomicInteger envChecks3 = new AtomicInteger();
 

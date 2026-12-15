@@ -1,4 +1,4 @@
-# Chiffon Server Identity & Update Protocol Specification (v1 / `0.3.0-alpha.2`)
+# Chiffon Server Identity & Update Protocol Specification (v1 / `0.3.0`)
 
 This directory freezes the cross-client wire contracts shared between **Chiffon Updater** (in-game NeoForge mod), **Chiffon HandshakeServer / Workbench**, **Chiffon CLI**, and the future standalone **Chiffon Launcher** (Java / Rust / TypeScript).
 

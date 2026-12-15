@@ -75,12 +75,17 @@ public final class ChiffonUpdaterMenuScreen extends Screen {
         addRenderableWidget(changelogBtn);
         curY += btnH + btnGap;
 
-        // 2. Integrity Repair
+        // 2. Integrity Repair (disabled when managed by Chiffon Launcher to avoid conflicting updates)
+        boolean managedByLauncher = controller.isManagedByLauncher();
         FlatButton repairBtn = new FlatButton(
                 btnX, curY, btnW, btnH,
                 Component.translatable("chiffon_updater.button.repair"),
                 btn -> dispatch(ChiffonMenuRouter.MenuAction.REPAIR)
         );
+        if (managedByLauncher) {
+            repairBtn.active = false;
+            repairBtn.setTooltip(Tooltip.create(Component.translatable("chiffon_updater.launcher_managed.action_disabled_tooltip")));
+        }
         addRenderableWidget(repairBtn);
         curY += btnH + btnGap;
 
@@ -215,12 +220,15 @@ public final class ChiffonUpdaterMenuScreen extends Screen {
         String header = this.title.getString() + " · Ver " + controller.modVersion();
         graphics.drawCenteredString(this.font, header, panelX + panelW / 2, panelY + 12, COLOR_WHITE);
 
-        // Read-only source & installed pack version status
+        // Read-only source & installed pack version status (or Chiffon Launcher managed notice)
         boolean configured = controller.hasConfigFile()
                 || controller.loadCurrentUserPreferences().sourceOverride().enabled();
         String statusLine;
         int statusColor;
-        if (configured) {
+        if (controller.isManagedByLauncher()) {
+            statusLine = Component.translatable("chiffon_updater.launcher_managed.menu_status").getString();
+            statusColor = 0xFF7DD3FC;
+        } else if (configured) {
             String verPart = (installedVersion != null && !installedVersion.isBlank())
                     ? installedVersion
                     : Component.translatable("chiffon_updater.menu.status.version_not_installed").getString();

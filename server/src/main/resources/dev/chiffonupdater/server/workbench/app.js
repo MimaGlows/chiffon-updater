@@ -4,6 +4,7 @@ import { renderContentPage } from './page-content.js';
 import { renderOptionalPage } from './page-optional.js';
 import { renderConfigsPage } from './page-configs.js';
 import { renderBrandingPage } from './page-branding.js';
+import { renderLauncherPage } from './page-launcher.js';
 import { renderPublishPage } from './page-publish.js';
 
 const PAGE_TITLES = {
@@ -11,6 +12,7 @@ const PAGE_TITLES = {
   optional: '可选下载内容',
   configs: '配置与特殊文件',
   branding: '外观、条款与动态背景',
+  launcher: '服务器首页与状态（L0 / L2）',
   publish: '发布与引导包'
 };
 
@@ -103,7 +105,7 @@ function updateTopbarAndSidebar() {
   const metaEl = document.getElementById('sidebar-pack-meta');
   if (metaEl) {
     const packName = ctx.packMeta && ctx.packMeta.name ? ctx.packMeta.name : 'Chiffon Updater';
-    const ver = (ctx.packMeta && ctx.packMeta.version) || s.current_published_version || 'v0.2.2';
+    const ver = (ctx.packMeta && ctx.packMeta.version) || s.current_published_version || 'v0.3.0';
     metaEl.textContent = packName + ' · ' + ver;
   }
 }
@@ -141,6 +143,8 @@ async function loadActivePage() {
       await renderConfigsPage(container, ctx);
     } else if (page === 'branding') {
       await renderBrandingPage(container, ctx);
+    } else if (page === 'launcher') {
+      await renderLauncherPage(container, ctx);
     } else if (page === 'publish') {
       await renderPublishPage(container, ctx);
     }

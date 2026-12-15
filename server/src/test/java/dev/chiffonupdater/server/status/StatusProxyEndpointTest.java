@@ -98,7 +98,7 @@ class StatusProxyEndpointTest {
             Path keyAStore = dataDir.resolve("key-a.enc.json");
             Path updaterJar = tempDir.resolve("chiffon-updater.jar");
             Files.write(updaterJar, zipBytes(Map.of(
-                    "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.3.0-alpha.2\"\n"
+                    "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.3.0\"\n"
             )));
 
             char[] password = "StatusProxyPass123!".toCharArray();

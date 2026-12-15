@@ -103,7 +103,7 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
 
         Path updaterJar = tempDir.resolve("chiffon-updater.jar");
         writeJar(updaterJar, Map.of("fabric.mod.json",
-                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.0-alpha.1\"}".getBytes(StandardCharsets.UTF_8)));
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.0\"}".getBytes(StandardCharsets.UTF_8)));
 
         KeyPair kpA = Ed25519Keys.generateKeyPair();
         TrustedKey keyA = TrustedKey.fromBase64("k1", Ed25519Keys.encodePublicKeyBase64(kpA.getPublic()));
