@@ -26,6 +26,7 @@ import dev.chiffonupdater.server.ServerConfig;
 import java.io.IOException;
 import java.io.PrintStream;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -75,10 +76,12 @@ public final class PushCommand {
             "--export-static",
             "--key-b",
             "--key-b-pub",
-            "--key-a-pub"
+            "--key-a-pub",
+            "--reason"
     );
     private static final Set<String> BOOLEAN_FLAGS = Set.of(
-            "--clear-notice"
+            "--clear-notice",
+            "--allow-downgrade"
     );
 
     private PushCommand() {
@@ -111,9 +114,21 @@ public final class PushCommand {
 
         switch (mode) {
             case "publish" -> pushRelease(args, baseUri, adminToken, out);
-            case "notice" -> pushNotice(args, baseUri, adminToken, out);
-            case "auth-config" -> pushAuthConfig(args, baseUri, adminToken, out);
+            case "notice" -> {
+                rejectRollbackFlagsOutsidePublish(args, mode);
+                pushNotice(args, baseUri, adminToken, out);
+            }
+            case "auth-config" -> {
+                rejectRollbackFlagsOutsidePublish(args, mode);
+                pushAuthConfig(args, baseUri, adminToken, out);
+            }
             default -> throw CliException.usage("Unknown --mode '" + mode + "'. Allowed: publish, notice, auth-config");
+        }
+    }
+
+    private static void rejectRollbackFlagsOutsidePublish(CliArgs args, String mode) {
+        if (args.hasFlag("--allow-downgrade") || args.getOptional("--reason").isPresent()) {
+            throw CliException.usage("--allow-downgrade and --reason are only supported in --mode publish (got --mode " + mode + ")");
         }
     }
 
@@ -137,10 +152,26 @@ public final class PushCommand {
                     + " bytes) exceeds maximum supported publish limit ("
                     + ServerConfig.MAX_MAX_PUBLISH_BODY_BYTES + " bytes)");
         }
+        boolean allowDowngrade = args.hasFlag("--allow-downgrade");
+        Optional<String> reasonOpt = args.getOptional("--reason");
+        if (allowDowngrade && (reasonOpt.isEmpty() || reasonOpt.get().isBlank())) {
+            throw CliException.usage("--allow-downgrade requires a non-blank --reason <text> for audit logging");
+        }
+        if (!allowDowngrade && reasonOpt.isPresent()) {
+            throw CliException.usage("--reason can only be used together with --allow-downgrade");
+        }
+        String rollbackReason = reasonOpt.map(String::trim).orElse(null);
+        if (rollbackReason != null && rollbackReason.length() > HandshakeServer.MAX_ROLLBACK_REASON_LENGTH) {
+            throw CliException.usage("--reason exceeds maximum length of "
+                    + HandshakeServer.MAX_ROLLBACK_REASON_LENGTH + " characters");
+        }
+
         String sigBase64 = Files.readString(sigPath, StandardCharsets.UTF_8).trim();
         URI targetUri = resolveApiEndpoint(baseUri, HandshakeServer.ROUTE_PUBLISH);
 
-        HttpResponse<String> response = sendSignedAdminPost(targetUri, rawReleaseBytes, sigBase64, null, null, adminToken);
+        HttpResponse<String> response = sendSignedAdminPost(
+                targetUri, rawReleaseBytes, sigBase64, null, null, adminToken, allowDowngrade, rollbackReason
+        );
         if (response.statusCode() == 413) {
             String serverLimitText = extractServerMaxBytesHint(response.body());
             throw CliException.failure("HandshakeServer rejected publish (HTTP 413 Payload Too Large): "
@@ -154,10 +185,21 @@ public final class PushCommand {
                     + SensitiveDataRedactor.redactText(response.body(), Set.of()));
         }
 
-        out.println("Pushed release to handshake server:");
-        out.println("  endpoint       : " + SensitiveDataRedactor.redactUrl(targetUri, Set.of()));
-        out.println("  release_sha256 : " + HashUtil.sha256Hex(rawReleaseBytes));
-        out.println("  status         : HTTP " + response.statusCode());
+        boolean rolledBack = isRolledBackResponse(response.body());
+        if (rolledBack) {
+            out.println("Rolled back release pointer on handshake server (audited):");
+            out.println("  endpoint       : " + SensitiveDataRedactor.redactUrl(targetUri, Set.of()));
+            out.println("  release_sha256 : " + HashUtil.sha256Hex(rawReleaseBytes));
+            out.println("  reason         : " + rollbackReason);
+            out.println("  status         : HTTP " + response.statusCode());
+            out.println("  [WARN] Clients already on a higher version remain protected by local anti-downgrade baseline.");
+            out.println("         For seamless fleet-wide rollback without clearing client state, re-publish the older content under a higher version (+1).");
+        } else {
+            out.println("Pushed release to handshake server:");
+            out.println("  endpoint       : " + SensitiveDataRedactor.redactUrl(targetUri, Set.of()));
+            out.println("  release_sha256 : " + HashUtil.sha256Hex(rawReleaseBytes));
+            out.println("  status         : HTTP " + response.statusCode());
+        }
     }
 
     private static void pushNotice(CliArgs args, URI baseUri, String adminToken, PrintStream out) throws IOException {
@@ -317,6 +359,19 @@ public final class PushCommand {
             Long timestampEpochSec,
             String adminToken
     ) throws IOException {
+        return sendSignedAdminPost(endpoint, rawBody, keyASigBase64, keyId, timestampEpochSec, adminToken, false, null);
+    }
+
+    private static HttpResponse<String> sendSignedAdminPost(
+            URI endpoint,
+            byte[] rawBody,
+            String keyASigBase64,
+            String keyId,
+            Long timestampEpochSec,
+            String adminToken,
+            boolean allowDowngrade,
+            String rollbackReason
+    ) throws IOException {
         HttpClient client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .followRedirects(HttpClient.Redirect.NEVER)
@@ -334,11 +389,31 @@ public final class PushCommand {
         if (timestampEpochSec != null) {
             reqBuilder.header(HandshakeServer.HEADER_TIMESTAMP, Long.toString(timestampEpochSec));
         }
+        if (allowDowngrade) {
+            reqBuilder.header(HandshakeServer.HEADER_ALLOW_DOWNGRADE, "true");
+            if (rollbackReason != null && !rollbackReason.isBlank()) {
+                reqBuilder.header(HandshakeServer.HEADER_ROLLBACK_REASON,
+                        URLEncoder.encode(rollbackReason, StandardCharsets.UTF_8));
+                reqBuilder.header(HandshakeServer.HEADER_ROLLBACK_REASON_ENCODING, "url");
+            }
+        }
         try {
             return client.send(reqBuilder.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw CliException.failure("HTTP push interrupted", e);
+        }
+    }
+
+    private static boolean isRolledBackResponse(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            return false;
+        }
+        try {
+            JsonValue.JsonObject obj = StrictJsonParser.parseObject(responseBody.getBytes(StandardCharsets.UTF_8));
+            return obj.get("rolled_back") instanceof JsonValue.JsonBoolean b && b.value();
+        } catch (RuntimeException ignored) {
+            return false;
         }
     }
 
@@ -464,11 +539,12 @@ public final class PushCommand {
     public static String usage() {
         return """
                 Usage:
-                  chiffon-updater-tools push --url <server-url> --release <release.json> [--sig <release.json.sig>] (--admin-token <tok> | --admin-token-env <VAR>)
+                  chiffon-updater-tools push --url <server-url> --release <release.json> [--sig <release.json.sig>] [--allow-downgrade --reason <text>] (--admin-token <tok> | --admin-token-env <VAR>)
                   chiffon-updater-tools push --url <server-url> --mode notice (--clear-notice | --notice-id <id> --notice-body-zh <md> ...) --key <keyA.priv> --key-id <id> (--admin-token ...)
                   chiffon-updater-tools push --url <server-url> --mode auth-config --auth-required true|false [--auth-passcode <p> | --auth-passcode-env <VAR>] [--auth-hint-zh <t>] --key <keyA.priv> --key-id <id> (--admin-token ...)
                   chiffon-updater-tools push --export-static <handshake.json> --release <release.json> --key-b <keyB.priv> [--notice-file <json>] [--auth-required true|false ...]
 
-                Pushes signed releases/notices/auth-config to HandshakeServer or exports static handshake.json (FR-3.17, FR-3.19b).""";
+                Pushes signed releases/notices/auth-config to HandshakeServer or exports static handshake.json (FR-3.17, FR-3.19b).
+                Audited rollback: pass --allow-downgrade --reason <text> to revert the server pointer (Key A signature still enforced; client anti-downgrade baseline remains active).""";
     }
 }

@@ -300,7 +300,11 @@ export function openSetupWizard(ctx) {
       body.appendChild(el('div', { className: 'split-2' },
         el('div', { className: 'field' },
           el('label', { text: 'Modrinth 国内镜像加速（可选）' }),
-          mirrorInput
+          mirrorInput,
+          el('div', {
+            className: 'field-hint',
+            text: '安全边界：玩家首次信任确认屏仅将已知公共镜像（mod.mcimirror.top）归类为 Modrinth 来源；填写其他自定义镜像并开启下载重写时，将按「服主自托管/第三方源」统计展示。'
+          })
         ),
         el('div', { className: 'stack-sm' },
           el('label', { className: 'check-row' }, rewriteChk, el('span', { text: '发版时将 Modrinth 下载链接也指向该镜像' })),

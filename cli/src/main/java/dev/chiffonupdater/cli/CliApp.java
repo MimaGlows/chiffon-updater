@@ -3,6 +3,7 @@ package dev.chiffonupdater.cli;
 import dev.chiffonupdater.cli.cmd.BuildCommand;
 import dev.chiffonupdater.cli.cmd.ExportBootstrapCommand;
 import dev.chiffonupdater.cli.cmd.KeygenCommand;
+import dev.chiffonupdater.cli.cmd.PruneCommand;
 import dev.chiffonupdater.cli.cmd.PushCommand;
 import dev.chiffonupdater.cli.cmd.ServeCommand;
 import dev.chiffonupdater.cli.cmd.SignCommand;
@@ -54,6 +55,7 @@ public final class CliApp {
                 case "verify-launcher" -> VerifyLauncherCommand.execute(subArgs, out);
                 case "status-probe" -> StatusProbeCommand.execute(subArgs, out);
                 case "sync-server" -> SyncServerCommand.execute(subArgs, out);
+                case "prune" -> PruneCommand.execute(subArgs, out);
                 case "push" -> PushCommand.execute(subArgs, out);
                 case "serve" -> ServeCommand.execute(subArgs, out);
                 default -> {
@@ -86,6 +88,7 @@ public final class CliApp {
                   verify-launcher  Verify offline Key A signature and schema of L0 chiffon-launcher.json
                   status-probe     Probe a Minecraft server via pure-Java TCP SLP for operator diagnostics
                   sync-server      Verify signed release and synchronize a dedicated server directory via server_index
+                  prune            Safely preview or delete unreferenced artifacts and empty directories from pack/
                   push             Push signed release/notice/auth-config to HandshakeServer or export static handshake.json
                   serve            Run the embeddable Java 21 HandshakeServer (Key B + pluggable CDN auth)
 

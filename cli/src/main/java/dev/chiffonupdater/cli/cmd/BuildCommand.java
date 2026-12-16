@@ -4,6 +4,7 @@ import dev.chiffonupdater.cli.CliArgs;
 import dev.chiffonupdater.cli.CliException;
 import dev.chiffonupdater.cli.build.ReleaseBuilder;
 import dev.chiffonupdater.cli.util.KeyFiles;
+import dev.chiffonupdater.cli.util.PrefetchUrlCollector;
 import dev.chiffonupdater.core.bundle.BundlePackConfig;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.download.DownloadConfig;
@@ -67,7 +68,9 @@ public final class BuildCommand {
             "--default-max-file-bytes",
             "--assumed-instance-root",
             "--bundle-threshold-bytes",
-            "--bundle-max-shard-bytes"
+            "--bundle-max-shard-bytes",
+            "--emit-prefetch-urls",
+            "--prefetch-min-bytes"
     );
     private static final Set<String> BOOLEAN_FLAGS = Set.of("--rehash", "--clean", "--dry-run", "--skip-dep-check", "--no-bundles");
 
@@ -146,6 +149,11 @@ public final class BuildCommand {
         boolean clean = args.hasFlag("--clean");
         boolean skipDepCheck = args.hasFlag("--skip-dep-check");
         boolean disableBundles = args.hasFlag("--no-bundles");
+        Optional<Path> emitPrefetchPath = args.getOptionalPath("--emit-prefetch-urls");
+        long prefetchMinBytes = parseNonNegativeLongOption(args, "--prefetch-min-bytes", PrefetchUrlCollector.DEFAULT_MIN_BYTES);
+        if (dryRun && emitPrefetchPath.isPresent()) {
+            throw CliException.usage("--emit-prefetch-urls cannot be combined with --dry-run because release artifacts are not written to disk");
+        }
         long bundleThreshold = args.getOptionalPositiveLong("--bundle-threshold-bytes")
                 .orElse(BundlePackConfig.DEFAULT_MAX_SINGLE_FILE_BYTES);
         long bundleMaxShard = args.getOptionalPositiveLong("--bundle-max-shard-bytes")
@@ -232,6 +240,15 @@ public final class BuildCommand {
         }
         out.println("  release_sha256_16: " + result.releaseSha256().substring(0, 16));
 
+        if (!dryRun && emitPrefetchPath.isPresent() && outDir != null) {
+            PrefetchUrlCollector.PrefetchResult prefetch = PrefetchUrlCollector.collectFromLocalReleaseDir(outDir, prefetchMinBytes);
+            PrefetchUrlCollector.writePlainUrlList(emitPrefetchPath.get(), prefetch);
+            out.println("  prefetch_urls    : " + emitPrefetchPath.get().toAbsolutePath().normalize()
+                    + " (" + prefetch.urls().size() + " URL(s): manifests=" + prefetch.manifestCount()
+                    + ", pinned=" + prefetch.pinnedArtifactCount()
+                    + ", content=" + prefetch.contentFileCount() + ")");
+        }
+
         if (dryRun) {
             out.println();
             out.println("Classification details:");
@@ -309,6 +326,22 @@ public final class BuildCommand {
         return spec.isEmpty() ? null : spec;
     }
 
+    private static long parseNonNegativeLongOption(CliArgs args, String optionName, long defaultValue) {
+        Optional<String> raw = args.getOptional(optionName);
+        if (raw.isEmpty()) {
+            return defaultValue;
+        }
+        try {
+            long val = Long.parseLong(raw.get().trim());
+            if (val < 0L) {
+                throw CliException.usage("Invalid " + optionName + ": must be >= 0");
+            }
+            return val;
+        } catch (NumberFormatException e) {
+            throw CliException.usage("Invalid integer for " + optionName + ": " + raw.get());
+        }
+    }
+
     private static OptionalInt parseBoundedJavaOption(CliArgs args, String optionName) {
         Optional<String> raw = args.getOptional(optionName);
         if (raw.isEmpty()) {
@@ -357,6 +390,8 @@ public final class BuildCommand {
                   --no-bundles                   Disable sharded small-file ZIP bundle generation
                   --bundle-threshold-bytes <n>   Max single file size eligible for bundle sharding (default: 2 MiB)
                   --bundle-max-shard-bytes <n>   Target shard size in bytes (4 MiB..32 MiB, default: 12 MiB)
+                  --emit-prefetch-urls <file>    Write prioritized self-hosted CDN prefetch URL list (one URL per line)
+                  --prefetch-min-bytes <bytes>   Minimum content file size for prefetch list (default: 1048576; 0 = include all)
 
                 Pre-flight checks abort the build on:
                   - Sensitive files: chiffon-updater-server.json, chiffon-server/, or any *.priv

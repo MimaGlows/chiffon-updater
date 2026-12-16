@@ -578,6 +578,7 @@ function openScanImportModal(onCommitted) {
       const mrHit = modsArr.filter((m) => !!m.modrinth).length;
       const hitRate = modsArr.length > 0 ? Math.round((mrHit / modsArr.length) * 100) : 0;
       const nonIgnoredCfgs = (previewReport.configs || []).filter((c) => !c.ignored);
+      const ignoredCfgs = (previewReport.configs || []).filter((c) => !!c.ignored);
       const loaderCounts = new Map();
       for (const m of modsArr) {
         const lt = (m.loader_type || 'unknown').toLowerCase();
@@ -602,7 +603,11 @@ function openScanImportModal(onCommitted) {
         ),
         el('div', { className: 'kv-card' },
           el('div', { className: 'kv-label', text: '配置文件 / 资源包 / 光影' }),
-          el('div', { className: 'kv-value', text: nonIgnoredCfgs.length + ' / ' + (previewReport.resourcepacks || []).length + ' / ' + (previewReport.shaderpacks || []).length })
+          el('div', {
+            className: 'kv-value',
+            text: selectedConfigs.size + '（自动忽略 ' + ignoredCfgs.length + '） / '
+              + (previewReport.resourcepacks || []).length + ' / ' + (previewReport.shaderpacks || []).length
+          })
         )
       ));
 
@@ -627,6 +632,49 @@ function openScanImportModal(onCommitted) {
           ));
         }
         body.appendChild(denseWrap);
+      }
+
+      // Ignored configs visibility (P2-10): explicitly show auto-ignored configs & reasons so nothing is silently dropped
+      if (ignoredCfgs.length > 0) {
+        const ignoredList = el('div', { className: 'list-table' });
+        for (const c of ignoredCfgs) {
+          const isHard = !!c.hard_security_block;
+          const chk = el('input', {
+            type: 'checkbox',
+            checked: !isHard && selectedConfigs.has(c.relative_path),
+            disabled: isHard,
+            onChange: (e) => {
+              if (isHard) return;
+              if (e.target.checked) selectedConfigs.add(c.relative_path);
+              else selectedConfigs.delete(c.relative_path);
+              renderBody();
+            }
+          });
+          ignoredList.appendChild(el('div', { className: 'list-row muted-row' },
+            el('label', { className: 'check-row row-main' },
+              chk,
+              el('div', null,
+                el('div', { className: 'row-title' },
+                  el('span', { className: 'mono', text: c.relative_path }),
+                  isHard
+                    ? el('span', { className: 'badge badge-red', text: '安全红线（永久锁定）' })
+                    : el('span', { className: 'badge badge-amber', text: '默认忽略（核查后可勾选纳入）' })
+                ),
+                el('div', {
+                  className: 'row-meta',
+                  text: (c.ignore_reason_zh || '命中系统默认忽略规则') + ' · ' + formatBytes(c.size_bytes || 0)
+                })
+              )
+            )
+          ));
+        }
+        const details = el('details', { className: 'subcard stack-sm' },
+          el('summary', {
+            text: '被自动忽略的配置文件（' + ignoredCfgs.length + ' 个，默认不导入）— 点击展开核对原因或按需勾选'
+          }),
+          ignoredList
+        );
+        body.appendChild(details);
       }
 
       // Mods selection list (server-only dimmed and unchecked by default)

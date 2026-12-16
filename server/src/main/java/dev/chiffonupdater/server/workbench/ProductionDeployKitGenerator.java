@@ -115,22 +115,39 @@ public final class ProductionDeployKitGenerator {
         sb.append(" ----------\n");
         sb.append(req.staticDomain()).append(" {\n");
         sb.append("\tencode zstd gzip\n\n");
+        sb.append("\t# Optional rolling access log (ensure /var/log/caddy exists and is writable by Caddy):\n");
+        sb.append("\t# log {\n");
+        sb.append("\t# \toutput file /var/log/caddy/").append(req.staticDomain()).append(".log {\n");
+        sb.append("\t# \t\troll_size 20mb\n");
+        sb.append("\t# \t\troll_keep 5\n");
+        sb.append("\t# \t\troll_keep_for 168h\n");
+        sb.append("\t# \t}\n");
+        sb.append("\t# }\n\n");
         sb.append("\t# Strip /pack prefix so /pack/release.json maps to ").append(req.packDir()).append("/release.json\n");
         sb.append("\thandle_path /pack/* {\n");
         sb.append("\t\troot * ").append(req.packDir()).append("\n\n");
-        sb.append("\t\t# Tier 1 (mutable manifests): NEVER cache\n");
-        sb.append("\t\theader /release.json     Cache-Control \"no-cache, no-store, must-revalidate\"\n");
-        sb.append("\t\theader /release.json.sig Cache-Control \"no-cache, no-store, must-revalidate\"\n");
-        sb.append("\t\theader /pack.toml        Cache-Control \"no-cache, no-store, must-revalidate\"\n\n");
+        sb.append("\t\t# Tier 1 (mutable manifests & L0 launcher identity): NEVER cache\n");
+        sb.append("\t\theader /release.json             Cache-Control \"no-cache, no-store, must-revalidate\"\n");
+        sb.append("\t\theader /release.json.sig         Cache-Control \"no-cache, no-store, must-revalidate\"\n");
+        sb.append("\t\theader /pack.toml                Cache-Control \"no-cache, no-store, must-revalidate\"\n");
+        sb.append("\t\theader /chiffon-launcher.json     Cache-Control \"no-cache, no-store, must-revalidate\"\n");
+        sb.append("\t\theader /chiffon-launcher.json.sig Cache-Control \"no-cache, no-store, must-revalidate\"\n\n");
         sb.append("\t\t# Tier 2 (content-addressed & versioned artifacts): immutable long-term cache\n");
-        sb.append("\t\theader /files/*    Cache-Control \"public, max-age=2592000, immutable\"\n");
-        sb.append("\t\theader /mods/*     Cache-Control \"public, max-age=2592000, immutable\"\n");
-        sb.append("\t\theader /runtimes/* Cache-Control \"public, max-age=2592000, immutable\"\n");
-        sb.append("\t\theader /index-*    Cache-Control \"public, max-age=2592000, immutable\"\n\n");
+        sb.append("\t\theader /files/*         Cache-Control \"public, max-age=2592000, immutable\"\n");
+        sb.append("\t\theader /kubejs/_files/* Cache-Control \"public, max-age=2592000, immutable\"\n");
+        sb.append("\t\theader /bundles/*       Cache-Control \"public, max-age=2592000, immutable\"\n");
+        sb.append("\t\theader /mods/*          Cache-Control \"public, max-age=2592000, immutable\"\n");
+        sb.append("\t\theader /runtimes/*      Cache-Control \"public, max-age=2592000, immutable\"\n");
+        sb.append("\t\theader /index-*         Cache-Control \"public, max-age=2592000, immutable\"\n\n");
         sb.append("\t\tfile_server\n");
         sb.append("\t}\n\n");
-        sb.append("\t# Decentralized chiffon:// bootstrap manifest\n");
+        sb.append("\t# Decentralized chiffon:// bootstrap & L0 launcher manifests\n");
         sb.append("\thandle /.well-known/chiffon.json* {\n");
+        sb.append("\t\troot * ").append(req.packDir()).append("\n");
+        sb.append("\t\theader Cache-Control \"no-cache, no-store, must-revalidate\"\n");
+        sb.append("\t\tfile_server\n");
+        sb.append("\t}\n\n");
+        sb.append("\thandle /.well-known/chiffon-launcher.json* {\n");
         sb.append("\t\troot * ").append(req.packDir()).append("\n");
         sb.append("\t\theader Cache-Control \"no-cache, no-store, must-revalidate\"\n");
         sb.append("\t\tfile_server\n");
@@ -171,13 +188,25 @@ public final class ProductionDeployKitGenerator {
                       - --config
                       - %s/chiffon-updater-server.json
                     stop_grace_period: 30s
+                    logging:
+                      driver: json-file
+                      options:
+                        max-size: "20m"
+                        max-file: "5"
+                    healthcheck:
+                      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:%d/healthz"]
+                      interval: 30s
+                      timeout: 5s
+                      retries: 3
+                      start_period: 15s
                 """.formatted(
                 req.uid(), req.gid(),
                 req.dataDir(),
                 req.dataDir(), req.dataDir(),
                 req.packDir(), req.packDir(),
                 req.dataDir(),
-                req.dataDir()
+                req.dataDir(),
+                req.handshakePort()
         );
     }
 
@@ -198,7 +227,12 @@ public final class ProductionDeployKitGenerator {
         sb.append("\n");
         sb.append("- **Handshake domain (`").append(req.handshakeDomain()).append("`)**: MUST bypass CDN and connect directly to Caddy -> `127.0.0.1:").append(req.handshakePort()).append("`.\n");
         sb.append("- **Admin port (`127.0.0.1:").append(req.adminPort()).append("`)**: Keep bound to loopback; access via SSH tunnel (`ssh -L ").append(req.adminPort()).append(":127.0.0.1:").append(req.adminPort()).append(" user@vps`).\n");
-        sb.append("- **Offline Key A Red Line**: NEVER upload `keyA.priv` or `key-a.enc.json` to the production VPS. Always sign `release.json` offline on your local machine using `chiffon-updater-tools sign` and push via `chiffon-updater-tools push`.\n");
+        sb.append("- **Offline Key A Red Line**: NEVER upload `keyA.priv` or `key-a.enc.json` to the production VPS. Always sign `release.json` offline on your local machine using `chiffon-updater-tools sign` and push via `chiffon-updater-tools push`.\n\n");
+        sb.append("## 3. Operations: Monitoring, Backup & Maintenance\n\n");
+        sb.append("- **Health Check & Monitoring**: Docker `healthcheck` probes `http://127.0.0.1:").append(req.handshakePort()).append("/healthz` every 30s. Configure an external uptime probe against `https://").append(req.handshakeDomain()).append("/healthz` and monitor TLS certificate expiry (>= 15 days ahead).\n");
+        sb.append("- **Container & Caddy Log Rotation**: `docker-compose.yml` caps Docker `json-file` logs at `20m x 5`. Uncomment the rolling `log { ... }` block in `Caddyfile` after creating `/var/log/caddy` to prevent access logs from filling disk.\n");
+        sb.append("- **Critical Backup List** (back up regularly & rehearse restore): `").append(req.dataDir()).append("` (contains Key B `key-b.priv`, `chiffon-updater-server.json`, `admin-token.json`, and state files), `Caddyfile`, and `docker-compose.yml`. Losing Key B invalidates handshake trust for existing players.\n");
+        sb.append("- **Release Gate & Artifact Cleanup**: Before pushing a new release, run `chiffon-updater-tools verify --release-url https://").append(req.useCdn() && req.cdnDomain() != null ? req.cdnDomain() : req.staticDomain()).append("/pack/release.json --origin-url https://").append(req.staticDomain()).append("/pack --head-only --config <chiffon-updater.json>`. Periodically reclaim unreferenced old files with `chiffon-updater-tools prune --pack-dir ").append(req.packDir()).append(" --keep-handshake-state ").append(req.dataDir()).append("/handshake-state.json` (dry-run by default; pass `--apply` to delete).\n");
         return sb.toString();
     }
 

@@ -111,6 +111,17 @@ public final class HandshakeServer implements AutoCloseable {
     public static final String HEADER_PUBLISH_SIGNATURE = "X-Chiffon-Publish-Signature";
     public static final String HEADER_KEY_ID = "X-Chiffon-Key-Id";
     public static final String HEADER_TIMESTAMP = "X-Chiffon-Timestamp";
+    public static final String HEADER_ALLOW_DOWNGRADE = "X-Chiffon-Allow-Downgrade";
+    public static final String HEADER_ROLLBACK_REASON = "X-Chiffon-Rollback-Reason";
+    public static final String HEADER_ROLLBACK_REASON_ENCODING = "X-Chiffon-Rollback-Reason-Encoding";
+    public static final int MAX_ROLLBACK_REASON_LENGTH = 256;
+
+    public record PublishOutcome(
+            HandshakeEnvelope envelope,
+            boolean rolledBack,
+            String previousVersion
+    ) {
+    }
 
     public static final long HANDSHAKE_TTL_SECONDS = 300L;
     public static final long HANDSHAKE_CACHE_REFRESH_SECONDS = 60L;
@@ -803,6 +814,22 @@ public final class HandshakeServer implements AutoCloseable {
      * enforcing strict monotonic version increment and re-signing the handshake envelope with Key B.
      */
     public HandshakeEnvelope publishRelease(byte[] rawReleaseBytes, String keyASigBase64) throws IOException {
+        return publishRelease(rawReleaseBytes, keyASigBase64, false, null, "local").envelope();
+    }
+
+    /**
+     * Programmatically publishes a Key A signed {@code release.json} (raw untouched bytes) with
+     * optional audited rollback support ({@code allowDowngrade == true} requires a non-blank
+     * {@code rollbackReason}, clears {@code previous_release}, and appends to {@code admin-audit.log}).
+     * Client-side anti-downgrade baselines remain untouched.
+     */
+    public PublishOutcome publishRelease(
+            byte[] rawReleaseBytes,
+            String keyASigBase64,
+            boolean allowDowngrade,
+            String rollbackReason,
+            String actorIp
+    ) throws IOException {
         Objects.requireNonNull(rawReleaseBytes, "rawReleaseBytes");
         if (keyASigBase64 == null || keyASigBase64.isBlank()) {
             throw new ServerApiException(403, "missing_signature", "Missing Key A signature");
@@ -850,23 +877,45 @@ public final class HandshakeServer implements AutoCloseable {
         }
 
         String releaseSha256 = HashUtil.sha256Hex(rawReleaseBytes);
+        String sanitizedReason = rollbackReason == null ? null : rollbackReason.trim();
+        if (sanitizedReason != null && sanitizedReason.length() > MAX_ROLLBACK_REASON_LENGTH) {
+            throw new ServerApiException(400, "invalid_rollback_reason",
+                    "Rollback reason exceeds maximum length of " + MAX_ROLLBACK_REASON_LENGTH + " characters");
+        }
 
         synchronized (stateLock) {
             initializeStateLocked();
+            boolean rolledBack = false;
+            String priorVersion = currentState.hasPublishedRelease() ? currentState.version() : null;
             if (currentState.hasPublishedRelease()) {
                 PackVersion existingVersion = PackVersion.parse(currentState.version());
                 // FR-3.17: strict monotonic version increment (replay & downgrade protection)
                 if (parsedNewVersion.compareTo(existingVersion) <= 0) {
-                    throw new ServerApiException(
-                            409,
-                            "version_not_incremented",
-                            "Published version '" + version + "' must be strictly greater than current version '"
-                                    + currentState.version() + "'"
-                    );
+                    if (!allowDowngrade) {
+                        throw new ServerApiException(
+                                409,
+                                "version_not_incremented",
+                                "Published version '" + version + "' must be strictly greater than current version '"
+                                        + currentState.version()
+                                        + "' (for audited rollback, pass --allow-downgrade --reason <text>; "
+                                        + "for seamless fleet rollback without clearing client state, re-publish under a higher version)"
+                        );
+                    }
+                    if (sanitizedReason == null || sanitizedReason.isBlank()) {
+                        adminAuditLogger.record(actorIp, "publish_rollback", "rejected",
+                                "from=" + currentState.version() + " to=" + version + " error=missing_rollback_reason");
+                        throw new ServerApiException(
+                                400,
+                                "missing_rollback_reason",
+                                "Controlled rollback requires a non-blank " + HEADER_ROLLBACK_REASON + " header"
+                        );
+                    }
+                    rolledBack = true;
                 }
             }
 
-            Optional<HandshakePayload.PreviousReleaseRef> prevRef = currentState.hasPublishedRelease()
+            // On rollback, clear previous_release so broken higher version is not advertised during grace window
+            Optional<HandshakePayload.PreviousReleaseRef> prevRef = (!rolledBack && currentState.hasPublishedRelease())
                     ? Optional.of(new HandshakePayload.PreviousReleaseRef(
                             currentState.version(),
                             currentState.releaseSha256(),
@@ -887,7 +936,18 @@ public final class HandshakeServer implements AutoCloseable {
                     currentState.maintenance(),
                     prevRef
             );
-            return commitStateAndResignLocked(next);
+            HandshakeEnvelope envelope = commitStateAndResignLocked(next);
+            if (rolledBack) {
+                adminAuditLogger.record(
+                        actorIp,
+                        "publish_rollback",
+                        "ok",
+                        "from=" + priorVersion + " to=" + version
+                                + " sha256=" + releaseSha256.substring(0, 16)
+                                + " reason=" + sanitizedReason
+                );
+            }
+            return new PublishOutcome(envelope, rolledBack, priorVersion);
         }
     }
 
@@ -2084,12 +2144,54 @@ public final class HandshakeServer implements AutoCloseable {
                         "Key A signature verification failed for bound publish timestamp");
             }
         }
-        HandshakeEnvelope envelope = publishRelease(rawBody, sigHeader.trim());
+        boolean allowDowngrade = false;
+        String allowDowngradeHeader = exchange.getRequestHeaders().getFirst(HEADER_ALLOW_DOWNGRADE);
+        if (allowDowngradeHeader != null && !allowDowngradeHeader.isBlank()) {
+            String trimmed = allowDowngradeHeader.trim();
+            if ("true".equalsIgnoreCase(trimmed)) {
+                allowDowngrade = true;
+            } else if (!"false".equalsIgnoreCase(trimmed)) {
+                throw new ServerApiException(400, "invalid_allow_downgrade",
+                        HEADER_ALLOW_DOWNGRADE + " must be 'true' or 'false'");
+            }
+        }
+        String rollbackReason = decodeHeaderReason(
+                exchange.getRequestHeaders().getFirst(HEADER_ROLLBACK_REASON),
+                exchange.getRequestHeaders().getFirst(HEADER_ROLLBACK_REASON_ENCODING)
+        );
+        String actorIp = ipResolver.resolve(exchange);
+
+        PublishOutcome outcome = publishRelease(rawBody, sigHeader.trim(), allowDowngrade, rollbackReason, actorIp);
         Map<String, JsonValue> resp = new LinkedHashMap<>();
-        resp.put("status", new JsonValue.JsonString("published"));
+        resp.put("status", new JsonValue.JsonString(outcome.rolledBack() ? "rolled_back" : "published"));
+        resp.put("rolled_back", new JsonValue.JsonBoolean(outcome.rolledBack()));
+        if (outcome.rolledBack()) {
+            if (outcome.previousVersion() != null) {
+                resp.put("previous_version", new JsonValue.JsonString(outcome.previousVersion()));
+            }
+            resp.put("client_anti_downgrade_warning", new JsonValue.JsonString(
+                    "Clients already on a higher version remain protected by local anti-downgrade baseline. "
+                            + "For seamless fleet-wide rollback without clearing client state, re-publish the older content under a strictly higher version."
+            ));
+        }
         resp.put("key_b_fingerprint_16", new JsonValue.JsonString(keyBShortFingerprint()));
-        resp.put("handshake", envelope.toJson());
+        resp.put("handshake", outcome.envelope().toJson());
         sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private static String decodeHeaderReason(String rawReason, String encoding) {
+        if (rawReason == null || rawReason.isBlank()) {
+            return null;
+        }
+        if (encoding != null && "url".equalsIgnoreCase(encoding.trim())) {
+            try {
+                return URLDecoder.decode(rawReason.trim(), StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                throw new ServerApiException(400, "invalid_rollback_reason",
+                        "Malformed URL-encoded " + HEADER_ROLLBACK_REASON + " header");
+            }
+        }
+        return rawReason.trim();
     }
 
     private void handlePostNotice(HttpExchange exchange) throws IOException {

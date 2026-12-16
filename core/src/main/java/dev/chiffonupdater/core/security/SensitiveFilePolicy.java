@@ -12,6 +12,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Shared sensitive-file leak prevention policy across {@code :core}, {@code :server}, and {@code :cli}.
@@ -57,15 +59,26 @@ public final class SensitiveFilePolicy {
             "config/chiffon-updater-server.json"
     );
 
-    private static final List<String> SUSPECTED_CREDENTIAL_FILENAME_MARKERS = List.of(
+    private static final Set<String> SUSPECTED_CREDENTIAL_FILENAME_SEGMENTS = Set.of(
             "secret",
+            "secrets",
             "token",
+            "tokens",
             "credential",
+            "credentials",
             "apikey",
-            "api_key",
-            "api-key",
             "password",
             "passwd"
+    );
+
+    private static final Set<String> SUSPECTED_CREDENTIAL_FILENAME_PAIRS = Set.of(
+            "api_key",
+            "client_secret",
+            "access_token",
+            "refresh_token",
+            "auth_token",
+            "bot_token",
+            "private_key"
     );
 
     /** Benign Minecraft mod prefixes containing "secret" that are not credential files. */
@@ -75,18 +88,29 @@ public final class SensitiveFilePolicy {
             "secret-rooms"
     );
 
-    private static final List<String> SUSPECTED_CREDENTIAL_CONTENT_MARKERS = List.of(
-            "client_secret",
-            "api_key",
-            "apikey",
-            "access_token",
-            "refresh_token",
-            "private_key",
-            "bearer ",
+    private static final List<String> PRIVATE_KEY_PEM_MARKERS = List.of(
             "-----begin private key-----",
             "-----begin rsa private key-----",
             "-----begin ec private key-----",
             "-----begin openssh private key-----"
+    );
+
+    private static final Pattern BEARER_TOKEN_PATTERN = Pattern.compile(
+            "(?i)(?:authorization\\s*[:=]\\s*[\"']?bearer\\s+[a-z0-9._~+/=-]{6,}|\\bbearer\\s+(?=[a-z0-9._~+/=-]*[0-9._+/=-])[a-z0-9._~+/=-]{12,})"
+    );
+
+    private static final Pattern CREDENTIAL_KV_PATTERN = Pattern.compile(
+            "(?im)(?:^|[\\s{\",'])[\"']?(client_secret|api_key|apikey|access_token|refresh_token|private_key)[\"']?\\s*[:=]\\s*([^\\r\\n,}#;]+)"
+    );
+
+    private static final Set<String> EMPTY_OR_PLACEHOLDER_VALUES = Set.of(
+            "",
+            "null",
+            "none",
+            "nil",
+            "false",
+            "true",
+            "undefined"
     );
 
     private static final int MAX_CONTENT_SCAN_BYTES = 64 * 1024;
@@ -224,8 +248,10 @@ public final class SensitiveFilePolicy {
     }
 
     /**
-     * Checks whether {@code relativePath} has a filename suggesting credentials or secrets (e.g.
-     * {@code *secret*}, {@code *token*}, {@code *credential*}, {@code *apikey*}, {@code *password*}).
+     * Checks whether {@code relativePath} has a filename with word-boundary segments suggesting
+     * credentials or secrets (e.g. {@code azure-client-secret.json}, {@code bot_token.toml},
+     * {@code myApiKey.json}, {@code credentials.json}, {@code db-password.cfg}) while avoiding
+     * substring false positives such as {@code tokenizer.toml} or {@code secretshop.toml}.
      * Returns a short reason string if suspected, or {@code null} otherwise.
      *
      * <p>Unlike {@link #checkHardBlockedSensitivePath(String)}, suspected credential paths are treated as
@@ -244,9 +270,18 @@ public final class SensitiveFilePolicy {
                 return null;
             }
         }
-        for (String marker : SUSPECTED_CREDENTIAL_FILENAME_MARKERS) {
-            if (lower.contains(marker)) {
-                return "suspected credential filename matching '*" + marker + "*' ('" + fileName + "')";
+        int lastDot = fileName.lastIndexOf('.');
+        String stem = lastDot > 0 ? fileName.substring(0, lastDot) : fileName;
+        List<String> segments = splitFilenameSegments(stem);
+        for (String seg : segments) {
+            if (SUSPECTED_CREDENTIAL_FILENAME_SEGMENTS.contains(seg)) {
+                return "suspected credential filename segment '" + seg + "' ('" + fileName + "')";
+            }
+        }
+        for (int i = 0; i + 1 < segments.size(); i++) {
+            String pair = segments.get(i) + "_" + segments.get(i + 1);
+            if (SUSPECTED_CREDENTIAL_FILENAME_PAIRS.contains(pair)) {
+                return "suspected credential filename marker '" + pair + "' ('" + fileName + "')";
             }
         }
         return null;
@@ -254,7 +289,9 @@ public final class SensitiveFilePolicy {
 
     /**
      * Performs a bounded (first 64 KiB, text-only) read-only inspection of {@code file} for common
-     * credential/token/private-key markers. Returns a short reason string if matched, or {@code null}.
+     * PEM private keys, non-empty bearer tokens, or credential key-value assignments with non-empty values.
+     * Empty/default template lines such as {@code api_key = ""} or {@code "client_secret": null} do not trigger.
+     * Returns a short reason string if matched, or {@code null}.
      */
     public static String checkSuspectedCredentialContent(Path file) {
         if (file == null || Files.isSymbolicLink(file) || !Files.isRegularFile(file)) {
@@ -275,13 +312,65 @@ public final class SensitiveFilePolicy {
                 return null;
             }
         }
-        String lower = new String(buf, java.nio.charset.StandardCharsets.UTF_8).toLowerCase(Locale.ROOT);
-        for (String marker : SUSPECTED_CREDENTIAL_CONTENT_MARKERS) {
-            if (lower.contains(marker)) {
-                return "suspected credential content containing '" + marker.trim() + "'";
+        String text = new String(buf, java.nio.charset.StandardCharsets.UTF_8);
+        String lower = text.toLowerCase(Locale.ROOT);
+        for (String pem : PRIVATE_KEY_PEM_MARKERS) {
+            if (lower.contains(pem)) {
+                return "suspected private key block containing '" + pem + "'";
+            }
+        }
+        if (BEARER_TOKEN_PATTERN.matcher(text).find()) {
+            return "suspected credential content containing non-empty 'Bearer' token";
+        }
+        Matcher kvMatcher = CREDENTIAL_KV_PATTERN.matcher(text);
+        while (kvMatcher.find()) {
+            String key = kvMatcher.group(1).toLowerCase(Locale.ROOT);
+            String rawVal = kvMatcher.group(2).trim();
+            String unquoted = stripOuterQuotes(rawVal).trim();
+            if (!EMPTY_OR_PLACEHOLDER_VALUES.contains(unquoted.toLowerCase(Locale.ROOT))) {
+                return "suspected credential assignment '" + key + "'";
             }
         }
         return null;
+    }
+
+    private static List<String> splitFilenameSegments(String stem) {
+        List<String> out = new ArrayList<>();
+        if (stem == null || stem.isEmpty()) {
+            return out;
+        }
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < stem.length(); i++) {
+            char c = stem.charAt(i);
+            if (!Character.isLetterOrDigit(c)) {
+                if (cur.length() > 0) {
+                    out.add(cur.toString().toLowerCase(Locale.ROOT));
+                    cur.setLength(0);
+                }
+                continue;
+            }
+            // Split camelCase boundary (e.g. myApiKey -> my, api, key)
+            if (cur.length() > 0 && Character.isUpperCase(c) && Character.isLowerCase(stem.charAt(i - 1))) {
+                out.add(cur.toString().toLowerCase(Locale.ROOT));
+                cur.setLength(0);
+            }
+            cur.append(c);
+        }
+        if (cur.length() > 0) {
+            out.add(cur.toString().toLowerCase(Locale.ROOT));
+        }
+        return out;
+    }
+
+    private static String stripOuterQuotes(String raw) {
+        if (raw.length() >= 2) {
+            char first = raw.charAt(0);
+            char last = raw.charAt(raw.length() - 1);
+            if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+                return raw.substring(1, raw.length() - 1);
+            }
+        }
+        return raw;
     }
 
     private static boolean isPackForbiddenDirectoryName(String name) {

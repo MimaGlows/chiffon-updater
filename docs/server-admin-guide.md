@@ -1,4 +1,4 @@
-# Chiffon Updater `v0.3.0` · 服主接入与运维指南
+# Chiffon Updater `v0.3.1` · 服主接入与运维指南
 
 > 本指南分为两条主线，请按自己的开服方式直接跳转：
 > - **[路径 A：小白 / 亲友服主（单机电脑 + 内网穿透 5 分钟可视化上手）](#路径-a小白--亲友服主单机--内网穿透-5-分钟可视化上手)** —— 无需域名、无需 HTTPS 证书、无需安装外部 `packwiz`，全程浏览器点点鼠标即可发版。
@@ -9,10 +9,10 @@
 ## 环境与交付物区分
 
 - **运行前提**：Java `21+`（客户端与服务端均适用）
-- **发给玩家的文件（放进玩家整合包 `mods/`）**：`chiffon-updater-1.21.1-0.3.0.jar`
+- **发给玩家的文件（放进玩家整合包 `mods/`）**：`chiffon-updater-1.21.1-0.3.1.jar`
 - **服主自留的工具（严禁放进玩家整合包或公开 Git 仓库）**：
   - `chiffon-server.jar`：独立服务端与内置极简可视化工作台（支持 `standalone`、`--config`、`init`）
-  - `chiffon-updater-tools.jar`：离线签名、双目标构建、校验、L0 验签、SLP 诊断与服务端同步 CLI（10 个子命令：`keygen` / `build` / `sign` / `export-bootstrap` / `verify` / `verify-launcher` / `status-probe` / `sync-server` / `push` / `serve`）
+  - `chiffon-updater-tools.jar`：离线签名、双目标构建、发布门禁校验、旧产物清理、L0 验签、SLP 诊断与服务端同步 CLI（11 个子命令：`keygen` / `build` / `sign` / `export-bootstrap` / `verify` / `verify-launcher` / `status-probe` / `sync-server` / `prune` / `push` / `serve`）
 
 ---
 
@@ -44,7 +44,7 @@ java -jar chiffon-server.jar standalone --data-dir ./my-chiffon --open-browser
 1. 在浏览器打开 `http://127.0.0.1:8766/`，粘贴控制台打印的管理口令登录。
 2. 在自动弹出的 **4 步首次配置向导** 中：
    - **第 1 步**：确认「单机电脑 + 内网穿透」。
-   - **第 2 步**：先用你的内网穿透工具（如 SakuraFRP）创建一条 **TCP 隧道** 指向本机 `127.0.0.1:8765`（注意不是 MC 游戏端口），将穿透分配的地址（如 `http://cn-sz.natfrp.cloud:12345`）或局域网地址（如 `http://192.168.1.10:8765`）填入「群友访问的更新下载地址」。国内用户建议在下方填入 Modrinth 镜像加速（如 `mod.mcimirror.top`）。
+   - **第 2 步**：先用你的内网穿透工具（如 SakuraFRP）创建一条 **TCP 隧道** 指向本机 `127.0.0.1:8765`（注意不是 MC 游戏端口），将穿透分配的地址（如 `http://cn-sz.natfrp.cloud:12345`）或局域网地址（如 `http://192.168.1.10:8765`）填入「群友访问的更新下载地址」。国内用户建议在下方填入已知公共 Modrinth 镜像加速（如 `mod.mcimirror.top`；注意客户端首次信任屏仅将已知公共镜像归类为 Modrinth 来源，其他自定义镜像域名会按服主自托管/第三方源统计展示）。
    - **第 3 步**：设置「发版保护密码」（至少 8 位且两次输入一致）。该密码仅用于加密保护本机签名凭证，绝不明文落盘。
    - **第 4 步**：向导会自动生成一条 `chiffon-http://...` 引导链接（支持一键复制）。
 
@@ -72,7 +72,7 @@ java -jar chiffon-server.jar standalone --data-dir ./my-chiffon --open-browser
 
 1. 进入「发布与引导包」页面，填写版本号（每次发版需递增，如 `1.0.0` → `1.0.1`）与中文更新公告，点击 **「一键签名并原子发布」**。
 2. 页面实时展示 6 步原子流水线（校验 → 生成内容寻址文件 → 生成 `release.json` → 签名 → 全量哈希自检 → 原子切换线上指针）；任意一步失败均自动回滚，绝不影响群友正在玩的旧版本。
-3. 在下方「玩家一键引导包」卡片中上传一次 `chiffon-updater-1.21.1-0.3.0.jar`，点击 **「一键导出玩家引导包 (.mrpack)」** 发给群友（导出文件名与 `modrinth.index.json` 的 `versionId` 会自动与最新已发布版本号保持一致）。
+3. 在下方「玩家一键引导包」卡片中上传一次 `chiffon-updater-1.21.1-0.3.1.jar`，点击 **「一键导出玩家引导包 (.mrpack)」** 发给群友（导出文件名与 `modrinth.index.json` 的 `versionId` 会自动与最新已发布版本号保持一致）。
 4. 群友把 `.mrpack` 拖入 HMCL / PCL2 / Prism 启动器即可完成首次安装；以后每次你发新版本，群友启动游戏就会自动增量更新！
 
 ---
@@ -97,9 +97,9 @@ java -jar chiffon-server.jar init \
 ```
 
 生成产物包含：
-- `Caddyfile`：为静态源站自动配置两级缓存头（`release.json`/`.sig`/`pack.toml` 严禁缓存；`files/*`/`mods/*`/`index-*` 不可变长缓存），并为握手域名直连反代至 `127.0.0.1:8765`（**握手域名严禁套 CDN**）。
-- `docker-compose.yml`：使用 `eclipse-temurin:21-jre` + `network_mode: host` 保留真实反代来源 IP，配合非 root UID/GID。
-- `DEPLOY-README.md`：目录权限与 SSH 隧道访问指引。
+- `Caddyfile`：为静态源站自动配置两级缓存头（`release.json`/`.sig`/`pack.toml`/`chiffon-launcher.json`/`.sig` 及 `/.well-known/*` 严禁缓存；`files/*`/`kubejs/_files/*`/`bundles/*`/`mods/*`/`runtimes/*`/`index-*` 不可变长缓存）与可选访问日志滚动片段，并为握手域名直连反代至 `127.0.0.1:8765`（**握手域名严禁套 CDN**）。
+- `docker-compose.yml`：使用 `eclipse-temurin:21-jre` + `network_mode: host` 保留真实反代来源 IP，配合非 root UID/GID、`json-file` 日志体积上限（`20m × 5`）与 `/healthz` 自动健康检查。
+- `DEPLOY-README.md`：目录权限、SSH 隧道访问、备份恢复清单、`/healthz` 心跳监控、发布门禁与旧产物清理指引。
 
 ### 2. 离线 Key A 签名链（五步走）
 
@@ -139,7 +139,7 @@ java -jar chiffon-updater-tools.jar build \
   --body-zh "## 更新内容\n- 首次发布整合包"
 ```
 
-常用构建增强选项：`--rehash`、`--announcement <file.json>`、`--body-zh-file <md>`、`--optional-groups <file.json>`、`--agreement <file.json>`、`--ffmpeg <file.json>`、`--mcef-runtime <file.json>`；可在包根目录放置 `.chiffon-build.json` 定义 `exclude_paths` / `client_only_paths` / `server_only_paths` / `server_mods_dir` 与 `mcef_runtime`。
+常用构建增强选项：`--rehash`、`--announcement <file.json>`、`--body-zh-file <md>`、`--optional-groups <file.json>`、`--agreement <file.json>`、`--ffmpeg <file.json>`、`--mcef-runtime <file.json>`、`--emit-prefetch-urls <file>`（按体积降序导出自托管 CDN 预热 URL 清单，`--prefetch-min-bytes` 默认 `1048576`，传 `0` 包含全部自托管文件）；可在包根目录放置 `.chiffon-build.json` 定义 `exclude_paths` / `client_only_paths` / `server_only_paths` / `server_mods_dir` 与 `mcef_runtime`。
 
 #### 第 4 步：离线签署 `release.json` 与去中心化引导链接
 ```bash
@@ -156,9 +156,17 @@ java -jar chiffon-updater-tools.jar export-bootstrap \
   --out-dir /path/to/bootstrap-output
 ```
 
-#### 第 5 步：上传静态站、端到端回读校验与服务端同步
+#### 第 5 步：上传静态站、发布门禁校验、CDN 预热与服务端同步
 ```bash
-# 1. 回读校验签名链、双端索引与全部文件哈希
+# 1a. 快速发布门禁（推荐在 push 前直连源站执行，避免批量 HEAD 触发 CDN 514，严格区分真 404 漏传与 5xx 瞬态，并导出公网 CDN 预热清单）
+java -jar chiffon-updater-tools.jar verify \
+  --release-url https://cdn.example.com/pack/release.json \
+  --origin-url https://dl.example.com/pack \
+  --head-only \
+  --emit-prefetch-urls ./prefetch-urls.txt \
+  --config /path/to/player-pack/config/chiffon-updater.json
+
+# 1b. 全量回读校验签名链、双端索引与全部文件哈希（重大发版或排查损坏时使用）
 java -jar chiffon-updater-tools.jar verify \
   --release-url https://cdn.example.com/pack/release.json \
   --config /path/to/player-pack/config/chiffon-updater.json
@@ -168,6 +176,11 @@ java -jar chiffon-updater-tools.jar sync-server \
   --dir /srv/minecraft/main-server \
   --release-url https://cdn.example.com/pack/release.json \
   --config /path/to/player-pack/config/chiffon-updater.json
+
+# 3. 定期安全清理旧版本孤立产物与空目录（默认 dry-run 仅预览；确认后追加 --apply 执行删除）
+java -jar chiffon-updater-tools.jar prune \
+  --pack-dir /srv/chiffon/pack \
+  --keep-handshake-state /srv/chiffon/server/handshake-state.json
 ```
 
 ### 3. 启动生产模式 `HandshakeServer` 与工作台运维
@@ -190,12 +203,20 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
   - **运维维护命令**：
     - 重置管理员口令（保留 Key B）：`java -jar chiffon-server.jar --config <path> --reset-admin-token`
     - 轮换 Key B（保留旧公钥于 `key-b.pub.previous`）：`java -jar chiffon-server.jar --config <path> --rotate-key-b`
-- **通过 CLI 推送已签名版本**：
+- **通过 CLI 推送已签名版本与受控回滚**：
   ```bash
   export CHIFFON_ADMIN_TOKEN="<your-admin-token>"
   java -jar chiffon-updater-tools.jar push \
     --url https://hs.example.com \
     --release /path/to/release-output/release.json \
+    --admin-token-env CHIFFON_ADMIN_TOKEN
+
+  # 紧急受控回滚（仍强制校验 Key A 签名、清空宽限期 previous_release 并写入 admin-audit.log）：
+  # 注意：已升级到更高版本的玩家仍受本地防降级基线保护；如需全服无感回退，推荐将旧内容以“版本号 +1”重新打包发布。
+  java -jar chiffon-updater-tools.jar push \
+    --url https://hs.example.com \
+    --release /path/to/older-release/release.json \
+    --allow-downgrade --reason "5.3.12 模组崩溃紧急回退" \
     --admin-token-env CHIFFON_ADMIN_TOKEN
   ```
 
@@ -269,5 +290,5 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
 
 - **密钥轮换**：生成新 Key A 后，先在一个过渡版本中将新旧两把公钥同时写入玩家 `trusted_keys`；待多数玩家升级后，再用新 Key A 签名后续版本并移除旧公钥。
 - **易被游戏回写的配置文件**（如 FancyMenu、options.txt、fml.toml）：在工作台保持「首次下发保留修改 (`PRESERVE`)」或留在系统自动忽略清单中，避免触发玩家端更新循环熔断。
-- **敏感凭据与第三方配置隔离**：Chiffon 硬拦截框架自身的私钥、密钥库与服务端运行配置（`*.priv`、`*.enc.json`、`*.pem`、`chiffon-updater-server.json`、`config/chiffon-updater-user.json` 等）；自 `v0.3.0` 起，扫描与打包还会对文件名或正文疑似含凭据/Token 的 `config/` 文件（如 `*secret*`、`*token*`、`*password*` 或含 `client_secret` / `api_key` / 私钥头）默认标记忽略且不打入通用分片。但 Chiffon 无法替服主审查所有任意模组的自定义凭据格式，发布前仍请人工核查自定义配置清单。
+- **敏感凭据与第三方配置隔离**：Chiffon 硬拦截框架自身的私钥、密钥库与服务端运行配置（`*.priv`、`*.enc.json`、`*.pem`、`chiffon-updater-server.json`、`config/chiffon-updater-user.json` 等）；扫描与打包还会对词边界疑似凭据文件名（如 `azure-client-secret.json`、`bot_token.toml`，不误伤 `tokenizer.toml`/`secretshop.toml`）及含非空凭据值/私钥头的 `config/` 文件默认标记忽略且不打入通用分片，并在工作台导入预览弹窗中折叠列出全部被忽略项及原因（非红线项可核查后手动勾选纳入）。但 Chiffon 无法替服主审查所有任意模组的自定义凭据格式，发布前仍请人工核查自定义配置清单。
 - **CI/CD 退出码**：`verify` 与 `sync-server` 成功返回 `0`，参数错误返回 `2`，运行或校验失败返回 `1`。

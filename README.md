@@ -1,13 +1,20 @@
-# Chiffon Updater (`v0.3.0`)
+# Chiffon Updater (`v0.3.1`)
 
 > [!NOTE]
-> **`v0.3.0` 正式版核心突破：「一核两端」纯 Java 21 共享基座与全时代工作台**
+> **`v0.3.1` 运维体验补强 + `v0.3.0`「一核两端」纯 Java 21 共享基座**
 >
-> 1. **多时代整合包基座与可视化工作台**：纯 JDK `ZipFile` 统一解析四时代 Mod 元数据（`neoforge.mods.toml` / Forge `mods.toml` / `fabric.mod.json` / 容错 1.7.10–1.12.2 `mcmod.info`），支持任意 Minecraft 版本（如 `1.7.10`、`1.20.1`、`1.21.1`、`26.1.2`）、全加载器声明（`neoforge` / `forge` / `fabric` / `vanilla`）与推荐 `java_major`，Modrinth 搜索与选版按加载器动态传参，低覆盖经典老包平滑走本地直管链路。
-> 2. **通用分片压缩包（Generic Sharded Bundles）**：确定性内容寻址 `bundles/bundle-<sha16>.zip`（可配 `4–32 MiB`，默认 `12 MiB`），显著降低 SakuraFRP / 弱网下数百个小文件的 HTTP 建连开销；严格隔离可选条目、`saves/` 存档与敏感路径，客户端智能阈值判定、整体+单文件双重 SHA-256 校验、防 Zip Slip/符号链接/Zip Bomb，并支持损坏自动回退单文件拉取。
-> 3. **L0 / L1 / L2 服务器身份协议与纯 Java SLP 探测器**：`chiffon.json` v1 向后兼容扩展可选 `launcher` 指针，新增 Key A 签名的 L0 静态展示与多频道文档 `chiffon-launcher.json(.sig)`，以及无签名、显式标注 `advisory_only: true` 的 L2 `/api/v1/status` 实时状态代理（静态白名单防 SSRF、TTL 缓存 + Single-Flight 并发合并、Velocity `primary` 防在线人数重复累加、维护模式自动覆盖）。工作台新增「服务器首页与状态（L0 / L2）」编辑页、本机一键 SLP 连通诊断与实时卡片预览。
-> 4. **客户端首次使用强制信任确认屏 & Launcher 静默旁路**：在 Ed25519 验签之后、下载首个文件之前，客户端强制经 `SourceTrustEvaluator` 核验本地 `config/chiffon-updater-user.json` 信任记录，透明展示 Key A 短指纹、传输模式与来源构成（含自托管 `.jar` 模组清单），若同时存在未同意的服主条款则单屏上下分区呈现防连弹；支持 `-Dchiffon.managedByLauncher=true` 静默旁路，为未来独立 `Chiffon Launcher` 双端零冲突共存铺路。
-> 5. **`:core` 零依赖跨仓发布与协议冻结**：`core/build.gradle` 配置标准 `maven-publish` 发布 `dev.chiffonupdater:chiffon-core:0.3.0`（含 `-sources.jar`、POM 零外部运行时依赖），并在 [docs/protocol/](docs/protocol/README.md) 冻结 JSON Schema 与 RFC 8032 Ed25519 黄金测试向量。
+> - **`v0.3.1` 生产运维补强**：
+>   - `chiffon-server init` 模板同步补齐 `v0.3.0` 的 `/bundles/*`、`/kubejs/_files/*`、`/chiffon-launcher.json(.sig)`、`/.well-known/chiffon-launcher.json*` 缓存路由、Caddy 滚动日志指引、Docker `json-file` 日志上限、`/healthz` 自动健康检查与运维备份清单；
+>   - `verify` 新增发布门禁模式（`--origin-url` 直连源站防 CDN 514、`--head-only` 并发 HEAD 巡检严格区分真 404 漏传与 5xx 瞬态、`--warn-on-transient`）及 `build`/`verify` 通用 `--emit-prefetch-urls` 预热清单导出；
+>   - 新增 `prune` 子命令安全清理旧版孤立产物与空目录（默认 dry-run，`--keep-handshake-state` 守护宽限期，`--apply` 执行清理）；
+>   - `push` 新增审计留痕的受控回滚（`--allow-downgrade --reason`），严格保留 Key A 验签与客户端防降级红线；
+>   - 收口 `v0.3.0` 补测残余：凭据扫描收窄为词边界 + 非空值并在工作台导入预览折叠展示被忽略配置与原因，明确仅内置已知公共镜像（`mod.mcimirror.top`）归类为 Modrinth 来源。
+> - **`v0.3.0` 核心基座**：
+>   1. **多时代整合包基座与可视化工作台**：纯 JDK `ZipFile` 统一解析四时代 Mod 元数据（`neoforge.mods.toml` / Forge `mods.toml` / `fabric.mod.json` / 容错 1.7.10–1.12.2 `mcmod.info`），支持任意 Minecraft 版本（如 `1.7.10`、`1.20.1`、`1.21.1`、`26.1.2`）、全加载器声明（`neoforge` / `forge` / `fabric` / `vanilla`）与推荐 `java_major`。
+>   2. **通用分片压缩包（Generic Sharded Bundles）**：确定性内容寻址 `bundles/bundle-<sha16>.zip`（可配 `4–32 MiB`，默认 `12 MiB`），显著降低弱网小文件建连开销并支持损坏自动回退单文件拉取。
+>   3. **L0 / L1 / L2 服务器身份协议与纯 Java SLP 探测器**：`chiffon.json` v1 扩展可选 `launcher` 指针，Key A 签名 L0 `chiffon-launcher.json(.sig)` 与无签名 `advisory_only` L2 `/api/v1/status` 实时状态代理。
+>   4. **客户端首次使用强制信任确认屏 & Launcher 静默旁路**：下载首文件前强制展示 Key A 短指纹与来源构成，支持 `-Dchiffon.managedByLauncher=true` 静默旁路。
+>   5. **`:core` 零依赖跨仓发布与协议冻结**：`dev.chiffonupdater:chiffon-core:0.3.1`（POM 零外部运行时依赖），协议 Schema 与 RFC 8032 黄金向量冻结于 [docs/protocol/](docs/protocol/README.md)。
 >
 > **当前客户端 Mod 范围与后续演进（详见 [路线图](docs/roadmap.md)）**：
 > - **工作台 / 服务端 / CLI / `:core`**：已全面支持全时代 Minecraft 版本与 `NeoForge` / `Forge` / `Fabric` / `Vanilla` 整合包管理与分发；
@@ -52,14 +59,14 @@ java -jar cli/build/libs/chiffon-updater-tools.jar --help
 
 ## 构建与交付产物说明（请勿混用）
 
-推荐使用 `./gradlew clean test dist`（Windows 下 `.\gradlew.bat --no-daemon --console=plain test dist`）生成干净的发布目录 `build/dist/chiffon-updater-0.3.0/`，并附带 `SHA256SUMS.txt` 校验和清单：
+推荐使用 `./gradlew clean test dist`（Windows 下 `.\gradlew.bat --no-daemon --console=plain test dist`）生成干净的发布目录 `build/dist/chiffon-updater-0.3.1/`，并附带 `SHA256SUMS.txt` 校验和清单：
 
 ```text
-build/dist/chiffon-updater-0.3.0/
+build/dist/chiffon-updater-0.3.1/
 ├── README.md
 ├── SHA256SUMS.txt
 ├── player/                                    ← 发给玩家 / 放进整合包
-│   ├── chiffon-updater-1.21.1-0.3.0.jar       ← 放入游戏实例 mods/（内嵌 core + chiffon-helper.jar，零 CLI/服务端/工作台代码）
+│   ├── chiffon-updater-1.21.1-0.3.1.jar       ← 放入游戏实例 mods/（内嵌 core + chiffon-helper.jar，零 CLI/服务端/工作台代码）
 │   ├── player-guide.md                        ← 玩家使用与排障指南
 │   └── chiffon-updater.example.json           ← config/chiffon-updater.json 配置模板
 └── admin/                                     ← 服主自留（严禁放进玩家整合包）
@@ -73,11 +80,11 @@ build/dist/chiffon-updater-0.3.0/
 
 | 交付对象 | 文件路径 | 说明 |
 |---|---|---|
-| **发给玩家** | `neoforge/build/libs/chiffon-updater-1.21.1-0.3.0.jar` | 客户端 NeoForge Mod JAR，放入游戏实例的 `mods/` 目录。已自动内嵌 `core` 与 `META-INF/chiffon/chiffon-helper.jar`，**不含**任何 CLI、服务端或工作台代码。 |
+| **发给玩家** | `neoforge/build/libs/chiffon-updater-1.21.1-0.3.1.jar` | 客户端 NeoForge Mod JAR，放入游戏实例的 `mods/` 目录。已自动内嵌 `core` 与 `META-INF/chiffon/chiffon-helper.jar`，**不含**任何 CLI、服务端或工作台代码。 |
 | **服主自留（服务端与可视化工作台）** | `server/build/libs/chiffon-server.jar` | 独立可执行服务端与可视化工作台 JAR（仅含 `:server` + `:core`、**零 `:cli`/MC 依赖**），提供 `standalone`（单机一键启动）、`--config`（生产运行）与 `init`（生成生产 `Caddyfile` + `docker-compose.yml`）。 |
-| **服主自留（离线 CLI 工具）** | `cli/build/libs/chiffon-updater-tools.jar` | 独立可执行的服主 CLI 与握手服务合一 JAR（`java -jar` 直接运行，零 MC/NeoForge 依赖），提供 `keygen / build / sign / export-bootstrap / verify / verify-launcher / status-probe / sync-server / push / serve` **十个子命令**。 |
-| **跨仓共享纯 Java 核心库** | Maven 坐标 `dev.chiffonupdater:chiffon-core:0.3.0` | 通过 `:core:publishToMavenLocal` 或远端 Maven 发布，零外部运行时依赖，供未来独立 `Chiffon Launcher` 仓库零漂移消费。 |
-| 内部子模块（**无需单独分发**） | `helper/build/libs/chiffon-helper.jar`<br>`core/build/libs/core-0.3.0.jar`<br>`server/build/libs/server-0.3.0.jar`<br>`cli/build/libs/cli-0.3.0.jar` | 构建中间库或已打包进上述主产物中的组件，**不可**替代 `chiffon-server.jar` 或 `chiffon-updater-tools.jar`。 |
+| **服主自留（离线 CLI 工具）** | `cli/build/libs/chiffon-updater-tools.jar` | 独立可执行的服主 CLI 与握手服务合一 JAR（`java -jar` 直接运行，零 MC/NeoForge 依赖），提供 `keygen / build / sign / export-bootstrap / verify / verify-launcher / status-probe / sync-server / prune / push / serve` **十一个子命令**。 |
+| **跨仓共享纯 Java 核心库** | Maven 坐标 `dev.chiffonupdater:chiffon-core:0.3.1` | 通过 `:core:publishToMavenLocal` 或远端 Maven 发布，零外部运行时依赖，供未来独立 `Chiffon Launcher` 仓库零漂移消费。 |
+| 内部子模块（**无需单独分发**） | `helper/build/libs/chiffon-helper.jar`<br>`core/build/libs/core-0.3.1.jar`<br>`server/build/libs/server-0.3.1.jar`<br>`cli/build/libs/cli-0.3.1.jar` | 构建中间库或已打包进上述主产物中的组件，**不可**替代 `chiffon-server.jar` 或 `chiffon-updater-tools.jar`。 |
 
 ---
 
