@@ -269,17 +269,54 @@ public final class ExportBootstrapCommand {
     private static URI parseUrl(String raw, String option, boolean allowLoopbackHttp) {
         try {
             if (allowLoopbackHttp && raw.regionMatches(true, 0, "http://", 0, 7)) {
-                URI equiv = HostPolicy.validateHttpsUrl("https://" + raw.substring(7));
+                String normalized = normalizeIpv6LoopbackHttp(raw);
+                URI equiv = HostPolicy.validateHttpsUrl("https://" + normalized.substring(7));
                 String host = equiv.getHost();
                 if (!"127.0.0.1".equalsIgnoreCase(host) && !"localhost".equalsIgnoreCase(host)) {
                     throw CliException.failure(option + " must use https:// for non-loopback hosts");
                 }
-                return URI.create(raw);
+                return URI.create(normalized);
             }
             return HostPolicy.validateHttpsUrl(raw);
         } catch (SecurityPolicyException e) {
             throw CliException.failure("Invalid " + option + ": " + e.getMessage(), e);
         }
+    }
+
+    /**
+     * Core HostPolicy deliberately accepts only {@code 127.0.0.1} and {@code localhost} as loopback
+     * hosts, while the CLI contract also accepts the IPv6 loopback literal {@code [::1]}. Normalize
+     * that literal to {@code localhost} before handing it to the shared validator so the explicit
+     * {@code --allow-loopback-http} path remains usable without weakening non-loopback HTTP checks.
+     */
+    private static String normalizeIpv6LoopbackHttp(String raw) {
+        URI uri;
+        try {
+            uri = URI.create(raw);
+        } catch (IllegalArgumentException e) {
+            return raw;
+        }
+        if (uri.getRawUserInfo() != null) {
+            return raw;
+        }
+        String host = uri.getHost();
+        if (!"[::1]".equals(host) && !"::1".equals(host)) {
+            return raw;
+        }
+        StringBuilder normalized = new StringBuilder("http://localhost");
+        if (uri.getPort() != -1) {
+            normalized.append(':').append(uri.getPort());
+        }
+        if (uri.getRawPath() != null) {
+            normalized.append(uri.getRawPath());
+        }
+        if (uri.getRawQuery() != null) {
+            normalized.append('?').append(uri.getRawQuery());
+        }
+        if (uri.getRawFragment() != null) {
+            normalized.append('#').append(uri.getRawFragment());
+        }
+        return normalized.toString();
     }
 
     private static VerifyConfig resolveVerifyConfig(
@@ -347,6 +384,7 @@ public final class ExportBootstrapCommand {
                   --verify-url <https://...>     Optional handshake server URL
                   --verify-public-key <b64|file> Optional Key B public key (must differ from Key A)
                   --verify-required              Mark handshake verification as required
+                  --allow-loopback-http          Allow http://127.0.0.1, localhost, or [::1] for local testing
                   --host <domain>                Bootstrap host used in printed chiffon:// URI (defaults to release_url host)
                   --path </path/chiffon.json>    Optional explicit JSON path in chiffon:// URI (defaults to /.well-known/chiffon.json)
                   --out-dir <dir>                Output directory for chiffon.json & chiffon.json.sig

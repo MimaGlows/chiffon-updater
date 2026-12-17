@@ -199,8 +199,8 @@ public final class ModrinthOfficialUpdaterResolver {
         try {
             versions = getPrimaryOfficialClient().getProjectVersions(pinnedProjectId, normMc, loaderType);
         } catch (ModrinthApiException primaryEx) {
-            ModrinthApiClient fallbackClient = resolveMirrorClient(effectiveMirrorHost);
-            if (fallbackClient == null) {
+            MirrorClient fallback = resolveMirrorClient(effectiveMirrorHost);
+            if (fallback == null) {
                 throw new OfficialUpdaterResolutionException(
                         ErrorCode.NETWORK_ERROR,
                         "Failed to query official Modrinth API for Chiffon Updater: " + primaryEx.getMessage(),
@@ -208,8 +208,8 @@ public final class ModrinthOfficialUpdaterResolver {
                 );
             }
             try {
-                versions = fallbackClient.getProjectVersions(pinnedProjectId, normMc, loaderType);
-                metadataSource = "mirror_api:" + (effectiveMirrorHost.isEmpty() ? "custom" : effectiveMirrorHost);
+                versions = fallback.client().getProjectVersions(pinnedProjectId, normMc, loaderType);
+                metadataSource = "mirror_api:" + fallback.host();
             } catch (ModrinthApiException mirrorEx) {
                 throw new OfficialUpdaterResolutionException(
                         ErrorCode.NETWORK_ERROR,
@@ -527,19 +527,33 @@ public final class ModrinthOfficialUpdaterResolver {
         return client;
     }
 
-    private ModrinthApiClient resolveMirrorClient(String effectiveMirrorHost) {
+    private MirrorClient resolveMirrorClient(String effectiveMirrorHost) {
         if (customMirrorClient != null) {
-            return customMirrorClient;
+            String host = (effectiveMirrorHost != null && !effectiveMirrorHost.isBlank())
+                    ? effectiveMirrorHost
+                    : (whitelistedMirrorHosts.isEmpty()
+                            ? "custom"
+                            : whitelistedMirrorHosts.iterator().next());
+            return new MirrorClient(customMirrorClient, host);
         }
         if (effectiveMirrorHost != null && !effectiveMirrorHost.isBlank()) {
-            return new ModrinthApiClient(ModrinthClientConfig.withMirror(effectiveMirrorHost, false));
+            return new MirrorClient(
+                    new ModrinthApiClient(ModrinthClientConfig.withMirror(effectiveMirrorHost, false)),
+                    effectiveMirrorHost
+            );
         }
         // Default fallback to built-in known public mirror (mod.mcimirror.top) if official API fails
         if (!whitelistedMirrorHosts.isEmpty()) {
             String firstMirror = whitelistedMirrorHosts.iterator().next();
-            return new ModrinthApiClient(ModrinthClientConfig.withMirror(firstMirror, false));
+            return new MirrorClient(
+                    new ModrinthApiClient(ModrinthClientConfig.withMirror(firstMirror, false)),
+                    firstMirror
+            );
         }
         return null;
+    }
+
+    private record MirrorClient(ModrinthApiClient client, String host) {
     }
 
     private ResolvedOfficialUpdater readCache(CacheKey key) {

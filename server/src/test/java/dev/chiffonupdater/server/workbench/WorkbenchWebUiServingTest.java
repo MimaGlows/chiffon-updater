@@ -193,6 +193,10 @@ class WorkbenchWebUiServingTest {
                     assertFalse(EXTERNAL_URL_PATTERN.matcher(content).find(), "CSS must not reference external URLs");
                 } else {
                     assertFalse(content.contains("innerHTML"), "JS must NEVER use innerHTML (XSS red line): " + route);
+                    if (route.endsWith("page-publish.js")) {
+                        assertFalse(EXTERNAL_URL_PATTERN.matcher(content).find(),
+                                "page-publish.js must not contain hardcoded http(s) URL literals: " + route);
+                    }
                     assertFalse(content.contains("setAttribute('style'") || content.contains("setAttribute(\"style\""),
                             "JS must NEVER use setAttribute('style', ...): " + route);
                     assertFalse(content.contains("card.style.setProperty") || content.contains("stage.style.setProperty"),

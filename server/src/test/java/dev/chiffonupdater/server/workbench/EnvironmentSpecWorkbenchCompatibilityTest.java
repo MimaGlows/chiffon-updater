@@ -27,6 +27,7 @@ import java.util.zip.ZipOutputStream;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -90,7 +91,7 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
                 ws.setup(),
                 new WorkspaceModels.PackMetadata(
                         "Fabric Pack", "fabric-pack", "1.2.0", "stable",
-                        "1.21.4", ModLoaderType.FABRIC, "0.16.10", 21,
+                        "1.21.1", ModLoaderType.FABRIC, "0.16.10", 21,
                         "Admin", Map.of(), Map.of()
                 ),
                 ws.mods(),
@@ -122,12 +123,12 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
 
         JsonValue.JsonObject mrpackIndex = extractMrpackIndex(exported.zipBytes());
         JsonValue.JsonObject deps = (JsonValue.JsonObject) mrpackIndex.get("dependencies");
-        assertEquals("1.21.4", ((JsonValue.JsonString) deps.get("minecraft")).value());
+        assertEquals("1.21.1", ((JsonValue.JsonString) deps.get("minecraft")).value());
         assertEquals("0.16.10", ((JsonValue.JsonString) deps.get("fabric-loader")).value());
         assertNull(deps.get("neoforge"));
         assertNull(deps.get("forge"));
 
-        // 4. Forge .mrpack export uses "forge"
+        // 4. Forge .mrpack export is rejected in BOTH modes by the unified six-target support matrix
         WorkspaceModels.WorkspaceState forgeWs = store.update(ws -> new WorkspaceModels.WorkspaceState(
                 ws.schemaVersion(), ws.updatedAt(), ws.setup(), forge1710,
                 ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
@@ -142,16 +143,25 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
         );
         assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.UNSUPPORTED_ENVIRONMENT, forgeOffEx.errorCode());
 
-        MrpackBootstrapExporter.ExportedMrpack exportedForge = exporter.export(new MrpackBootstrapExporter.ExportContext(
+        // Explicit LOCAL_OVERRIDE must no longer bypass the in-game Mod support matrix
+        MrpackModels.OfficialUpdaterResolutionException forgeLocalEx = org.junit.jupiter.api.Assertions.assertThrows(
+                MrpackModels.OfficialUpdaterResolutionException.class,
+                () -> exporter.export(new MrpackBootstrapExporter.ExportContext(
+                        forgeWs, URI.create("https://pack.example.com"), keyA, null, updaterJar,
+                        null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
+                ))
+        );
+        assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.UNSUPPORTED_ENVIRONMENT, forgeLocalEx.errorCode());
+
+        MrpackBootstrapExporter.ExportPreview forgePreview = exporter.preview(new MrpackBootstrapExporter.ExportContext(
                 forgeWs, URI.create("https://pack.example.com"), keyA, null, updaterJar,
                 null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
         ));
-        JsonValue.JsonObject forgeDeps = (JsonValue.JsonObject) extractMrpackIndex(exportedForge.zipBytes()).get("dependencies");
-        assertEquals("1.7.10", ((JsonValue.JsonString) forgeDeps.get("minecraft")).value());
-        assertEquals("10.13.4.1614", ((JsonValue.JsonString) forgeDeps.get("forge")).value());
-        assertNull(forgeDeps.get("neoforge"));
+        assertFalse(forgePreview.environmentSupported());
+        assertFalse(forgePreview.exportReady());
+        assertEquals("unsupported_environment", forgePreview.errorCode());
 
-        // 5. Vanilla .mrpack export emits only "minecraft"
+        // 5. Vanilla .mrpack export is rejected in BOTH modes by the unified six-target support matrix
         WorkspaceModels.WorkspaceState vanillaWs = store.update(ws -> new WorkspaceModels.WorkspaceState(
                 ws.schemaVersion(), ws.updatedAt(), ws.setup(),
                 new WorkspaceModels.PackMetadata(
@@ -170,13 +180,22 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
         );
         assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.UNSUPPORTED_ENVIRONMENT, vanillaOffEx.errorCode());
 
-        MrpackBootstrapExporter.ExportedMrpack exportedVanilla = exporter.export(new MrpackBootstrapExporter.ExportContext(
+        MrpackModels.OfficialUpdaterResolutionException vanillaLocalEx = org.junit.jupiter.api.Assertions.assertThrows(
+                MrpackModels.OfficialUpdaterResolutionException.class,
+                () -> exporter.export(new MrpackBootstrapExporter.ExportContext(
+                        vanillaWs, URI.create("https://pack.example.com"), keyA, null, updaterJar,
+                        null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
+                ))
+        );
+        assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.UNSUPPORTED_ENVIRONMENT, vanillaLocalEx.errorCode());
+
+        MrpackBootstrapExporter.ExportPreview vanillaPreview = exporter.preview(new MrpackBootstrapExporter.ExportContext(
                 vanillaWs, URI.create("https://pack.example.com"), keyA, null, updaterJar,
                 null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
         ));
-        JsonValue.JsonObject vanillaDeps = (JsonValue.JsonObject) extractMrpackIndex(exportedVanilla.zipBytes()).get("dependencies");
-        assertEquals("26.1.2", ((JsonValue.JsonString) vanillaDeps.get("minecraft")).value());
-        assertEquals(1, vanillaDeps.members().size());
+        assertFalse(vanillaPreview.environmentSupported());
+        assertFalse(vanillaPreview.exportReady());
+        assertEquals("unsupported_environment", vanillaPreview.errorCode());
     }
 
     @Test
@@ -236,6 +255,44 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
         assertFalse(legacyForge.serverOnly());
         assertTrue(legacyForge.defaultSelected());
         assertEquals("1.7.10-3.0", legacyForge.version());
+    }
+
+    @Test
+    void updaterUploadRejectsFakePkAndPreviewRejectsLoaderMismatch() throws Exception {
+        WorkspaceStore store = new WorkspaceStore(tempDir.resolve("upload-ws"), Clock.systemUTC());
+        Path fakePk = tempDir.resolve("fake.jar");
+        Files.write(fakePk, new byte[]{'P', 'K', 3, 4, 0, 0, 0, 0});
+        assertThrows(IOException.class,
+                () -> store.storeUpdaterModJarFromFile(fakePk, "fake.jar"),
+                "A 4-byte PK header with no valid ZIP structure must be rejected at upload time");
+
+        Path fabricJar = tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar");
+        writeJar(fabricJar, Map.of("fabric.mod.json",
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\"}".getBytes(StandardCharsets.UTF_8)));
+        String storedRel = store.storeUpdaterModJarFromFile(fabricJar, fabricJar.getFileName().toString());
+        assertTrue(storedRel.startsWith("updater-mod/"), storedRel);
+
+        WorkspaceModels.WorkspaceState neoWs = store.update(ws -> new WorkspaceModels.WorkspaceState(
+                ws.schemaVersion(), ws.updatedAt(), ws.setup(),
+                new WorkspaceModels.PackMetadata(
+                        "Neo Pack", "neo-pack", "1.0.0", "stable",
+                        "1.21.1", ModLoaderType.NEOFORGE, "21.1.264", 21,
+                        "Admin", Map.of(), Map.of()
+                ),
+                ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
+                ws.denseDirectories(), ws.ignores(), ws.branding()
+        ));
+        KeyPair kpA = Ed25519Keys.generateKeyPair();
+        TrustedKey keyA = TrustedKey.fromBase64("k1", Ed25519Keys.encodePublicKeyBase64(kpA.getPublic()));
+        MrpackBootstrapExporter exporter = new MrpackBootstrapExporter(store);
+        MrpackBootstrapExporter.ExportPreview preview = exporter.preview(new MrpackBootstrapExporter.ExportContext(
+                neoWs, URI.create("https://pack.example.com"), keyA, null, null, null,
+                MrpackModels.ExportMode.LOCAL_OVERRIDE, null
+        ));
+        assertEquals("local_jar_incompatible", preview.errorCode());
+        assertFalse(preview.exportReady());
+        assertTrue(preview.errorMessage().contains("不兼容") || preview.errorMessage().contains("does not match"),
+                preview.errorMessage());
     }
 
     private static JsonValue.JsonObject extractMrpackIndex(byte[] zipBytes) throws IOException {

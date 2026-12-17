@@ -21,6 +21,7 @@ import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.mod.ModLoaderType;
+import dev.chiffonupdater.core.mrpack.ChiffonOfficialReleaseSpec;
 import dev.chiffonupdater.core.mrpack.ModrinthOfficialUpdaterResolver;
 import dev.chiffonupdater.core.mrpack.MrpackBootstrapAssembler;
 import dev.chiffonupdater.core.mrpack.MrpackModels.ExportMode;
@@ -209,6 +210,12 @@ public final class ExportMrpackCommand {
                 throw CliException.failure("[" + e.errorCode().name() + "] " + e.getMessage(), e);
             }
         } else {
+            if (!ChiffonOfficialReleaseSpec.isInGameModSupported(envSpec)) {
+                throw CliException.failure("[UNSUPPORTED_ENVIRONMENT] In-game Chiffon Updater Mod does not support MC "
+                        + envSpec.minecraft().orElse("unknown") + " (" + loaderType.displayName() + "). "
+                        + "Supported in-game Mod matrix: " + ChiffonOfficialReleaseSpec.supportedTargetsSummary() + ". "
+                        + "Legacy or Vanilla environments require the upcoming standalone Chiffon Launcher.");
+            }
             localJarPath = localJarOpt.get().toAbsolutePath().normalize();
         }
 

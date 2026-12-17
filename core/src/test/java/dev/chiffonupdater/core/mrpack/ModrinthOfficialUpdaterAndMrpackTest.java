@@ -204,6 +204,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
             assertEquals("verNew02", resolved.versionId());
             assertEquals(VALID_SHA512, resolved.sha512());
             assertEquals(VALID_SHA1, resolved.sha1());
+            assertEquals("mirror_api:mod.mcimirror.top", resolved.metadataSource());
             // Mirror response URL MUST be canonicalized so downloads[0] is strictly cdn.modrinth.com
             assertEquals(
                     List.of(
@@ -374,6 +375,138 @@ class ModrinthOfficialUpdaterAndMrpackTest {
         assertTrue(((JsonValue.JsonArray) localIdx.get("files")).isEmpty());
     }
 
+    @Test
+    void updaterJarValidationRejectsFakeZipWrongMetadataAndLoaderMismatch(@TempDir Path tempDir) throws Exception {
+        Path fakePk = tempDir.resolve("fake-pk.jar");
+        Files.write(fakePk, new byte[]{'P', 'K', 3, 4, 0, 0, 0, 0});
+        assertThrows(IOException.class,
+                () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(fakePk),
+                "A 4-byte PK header with no valid ZIP structure must be rejected");
+
+        Path noMetadata = createJar(tempDir.resolve("no-metadata.jar"), Map.of(
+                "META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n".getBytes(StandardCharsets.UTF_8)
+        ));
+        assertThrows(IllegalArgumentException.class,
+                () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(noMetadata),
+                "A JAR without fabric.mod.json or neoforge.mods.toml must be rejected");
+
+        Path wrongFabric = createJar(tempDir.resolve("wrong-fabric.jar"), Map.of(
+                "fabric.mod.json", "{\"schemaVersion\":1,\"id\":\"other_mod\"}".getBytes(StandardCharsets.UTF_8)
+        ));
+        assertThrows(IllegalArgumentException.class,
+                () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(wrongFabric));
+
+        Path wrongNeoForge = createJar(tempDir.resolve("wrong-neoforge.jar"), Map.of(
+                "META-INF/neoforge.mods.toml", "[[mods]]\nmodId = \"other_mod\"\n".getBytes(StandardCharsets.UTF_8)
+        ));
+        assertThrows(IllegalArgumentException.class,
+                () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(wrongNeoForge));
+
+        Path fabricJar = createFabricJar(tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar"));
+        Path neoForgeJar = createNeoForgeJar(tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar"));
+        assertEquals(ModLoaderType.FABRIC, MrpackBootstrapAssembler.validateChiffonUpdaterJar(fabricJar));
+        assertEquals(ModLoaderType.NEOFORGE, MrpackBootstrapAssembler.validateChiffonUpdaterJar(neoForgeJar));
+
+        EnvironmentSpec fabricEnv = EnvironmentSpec.standardized(
+                "1.21.1", LoaderSpec.fabric("0.16.0"), OptionalInt.of(21), Optional.empty()
+        );
+        EnvironmentSpec neoForgeEnv = EnvironmentSpec.standardized(
+                "1.21.1", LoaderSpec.neoforge("21.1.264"), OptionalInt.of(21), Optional.empty()
+        );
+        assertEquals(ModLoaderType.FABRIC,
+                MrpackBootstrapAssembler.validateChiffonUpdaterJar(fabricJar, fabricEnv));
+        assertEquals(ModLoaderType.NEOFORGE,
+                MrpackBootstrapAssembler.validateChiffonUpdaterJar(neoForgeJar, neoForgeEnv));
+        assertThrows(IllegalArgumentException.class,
+                () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(fabricJar, neoForgeEnv),
+                "Fabric JAR must not match a NeoForge target environment");
+        assertThrows(IllegalArgumentException.class,
+                () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(neoForgeJar, fabricEnv),
+                "NeoForge JAR must not match a Fabric target environment");
+    }
+
+    @Test
+    void assemblerRejectsUpdaterFilenameVariantsAndCrossPlatformOverridePaths(@TempDir Path tempDir) throws Exception {
+        EnvironmentSpec env = EnvironmentSpec.standardized(
+                "1.21.1", LoaderSpec.fabric("0.16.0"), OptionalInt.of(21), Optional.empty()
+        );
+        byte[] dummyConfig = "{\"config_version\":1}".getBytes(StandardCharsets.UTF_8);
+        ResolvedOfficialUpdater official = new ResolvedOfficialUpdater(
+                TEST_PROJECT_ID, "ver12101", "0.3.5", "release", "2026-05-20T12:00:00Z",
+                "1.21.1", ModLoaderType.FABRIC,
+                "chiffon-updater-1.21.1-fabric-0.3.5.jar", 2200000L,
+                VALID_SHA1, VALID_SHA512,
+                List.of("https://cdn.modrinth.com/data/" + TEST_PROJECT_ID + "/versions/ver12101/chiffon-updater-1.21.1-fabric-0.3.5.jar"),
+                "official_api"
+        );
+
+        for (String badPath : List.of(
+                "mods/chiffon.updater.jar",
+                "mods/ChiffonUpdater-0.3.5.jar",
+                "mods/sub/chiffon_updater.jar",
+                "mods/CON",
+                "mods/CON.txt",
+                "mods/a:b.txt",
+                "mods/foo.",
+                "mods/foo "
+        )) {
+            assertThrows(IllegalArgumentException.class, () -> MrpackBootstrapAssembler.assemble(new MrpackExportRequest(
+                    "Chiffon Demo", "1.2.0", null, env, dummyConfig,
+                    List.of(OverrideEntry.ofBytes(badPath, new byte[]{1, 2, 3})),
+                    ExportMode.MODRINTH_OFFICIAL, official, null
+            )), "Must reject dangerous or updater-variant override path: " + badPath);
+        }
+
+        Path fabricJar = createFabricJar(tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar"));
+        EnvironmentSpec neoForgeEnv = EnvironmentSpec.standardized(
+                "1.21.1", LoaderSpec.neoforge("21.1.264"), OptionalInt.of(21), Optional.empty()
+        );
+        assertThrows(IllegalArgumentException.class, () -> MrpackBootstrapAssembler.assemble(new MrpackExportRequest(
+                "Chiffon Demo", "1.2.0", null, neoForgeEnv, dummyConfig,
+                List.of(), ExportMode.LOCAL_OVERRIDE, null, fabricJar
+        )), "LOCAL_OVERRIDE must reject a Fabric JAR for a NeoForge target environment");
+
+        Path neoForgeJar = createNeoForgeJar(tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar"));
+        MrpackExportResult ok = MrpackBootstrapAssembler.assemble(new MrpackExportRequest(
+                "Chiffon Demo", "1.2.0", null, neoForgeEnv, dummyConfig,
+                List.of(), ExportMode.LOCAL_OVERRIDE, null, neoForgeJar
+        ));
+        assertEquals(ExportMode.LOCAL_OVERRIDE, ok.effectiveMode());
+    }
+
+    @Test
+    void builtInMirrorFallbackReportsActualHostInMetadataSource() throws Exception {
+        AtomicInteger officialHits = new AtomicInteger(0);
+        AtomicInteger mirrorHits = new AtomicInteger(0);
+        HttpServer failingOfficial = startJsonServer(503, "{\"error\":\"unavailable\"}", officialHits);
+        HttpServer healthyMirror = startJsonServer(200, singleVersionJson(
+                TEST_PROJECT_ID, "verMir01",
+                "https://cdn.modrinth.com/data/" + TEST_PROJECT_ID
+                        + "/versions/verMir01/chiffon-updater-26.3-neoforge-0.3.5.jar",
+                VALID_SHA512, VALID_SHA1
+        ), mirrorHits);
+        try {
+            ModrinthOfficialUpdaterResolver resolver = new ModrinthOfficialUpdaterResolver(
+                    TEST_PROJECT_ID,
+                    localClient(failingOfficial),
+                    localClient(healthyMirror),
+                    Set.of("mod.mcimirror.top"),
+                    Clock.systemUTC(),
+                    Duration.ofMinutes(1),
+                    null
+            );
+
+            ResolvedOfficialUpdater resolved = resolver.resolve("26.3", ModLoaderType.NEOFORGE, null, null);
+            assertEquals("mirror_api:mod.mcimirror.top", resolved.metadataSource(),
+                    "Built-in mirror fallback must report the actual host, never mirror_api:custom");
+            assertEquals(1, officialHits.get());
+            assertEquals(1, mirrorHits.get());
+        } finally {
+            failingOfficial.stop(0);
+            healthyMirror.stop(0);
+        }
+    }
+
     private static String singleVersionJson(String projectId, String versionId, String url, String sha512, String sha1) {
         return """
                 [
@@ -438,6 +571,31 @@ class ModrinthOfficialUpdaterAndMrpackTest {
             zos.write("{\"schemaVersion\":1,\"id\":\"chiffon_updater\"}".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
+    }
+
+    private static Path createJar(Path jarPath, Map<String, byte[]> entries) throws IOException {
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(jarPath))) {
+            for (Map.Entry<String, byte[]> entry : entries.entrySet()) {
+                zos.putNextEntry(new ZipEntry(entry.getKey()));
+                zos.write(entry.getValue());
+                zos.closeEntry();
+            }
+        }
+        return jarPath;
+    }
+
+    private static Path createFabricJar(Path jarPath) throws IOException {
+        return createJar(jarPath, Map.of(
+                "fabric.mod.json",
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\"}".getBytes(StandardCharsets.UTF_8)
+        ));
+    }
+
+    private static Path createNeoForgeJar(Path jarPath) throws IOException {
+        return createJar(jarPath, Map.of(
+                "META-INF/neoforge.mods.toml",
+                "[[mods]]\nmodId = \"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8)
+        ));
     }
 
     private static Map<String, byte[]> readZipEntries(byte[] zipBytes) throws IOException {

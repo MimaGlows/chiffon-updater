@@ -12,17 +12,18 @@ import dev.chiffonupdater.cli.cmd.StatusProbeCommand;
 import dev.chiffonupdater.cli.cmd.SyncServerCommand;
 import dev.chiffonupdater.cli.cmd.VerifyCommand;
 import dev.chiffonupdater.cli.cmd.VerifyLauncherCommand;
-import dev.chiffonupdater.core.ChiffonCore;
 
 import java.io.PrintStream;
 import java.util.Arrays;
 import java.util.Objects;
 
 /**
- * Top-level subcommand dispatcher for {@code chiffon-updater-cli}.
+ * Top-level subcommand dispatcher for {@code chiffon-updater-tools}.
  * Returns numeric exit codes without calling {@link System#exit(int)} so tests can invoke it directly.
  */
 public final class CliApp {
+    private static final String TOOLS_BINARY_NAME = "chiffon-updater-tools";
+
     private CliApp() {
     }
 
@@ -45,7 +46,7 @@ public final class CliApp {
                 }
                 case "-v", "--version", "version" -> {
                     String implVersion = CliApp.class.getPackage().getImplementationVersion();
-                    out.println(ChiffonCore.CLI_NAME + " " + (implVersion != null ? implVersion : "dev"));
+                    out.println(TOOLS_BINARY_NAME + " " + (implVersion != null ? implVersion : "dev"));
                     return 0;
                 }
                 case "keygen" -> KeygenCommand.execute(subArgs, out);

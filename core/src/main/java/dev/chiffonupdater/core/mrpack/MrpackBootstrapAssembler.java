@@ -3,8 +3,11 @@ package dev.chiffonupdater.core.mrpack;
 import dev.chiffonupdater.core.ChiffonCore;
 import dev.chiffonupdater.core.env.EnvironmentSpec;
 import dev.chiffonupdater.core.env.LoaderSpec;
+import dev.chiffonupdater.core.json.JsonParseException;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.JsonWriter;
+import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.mod.ModLoaderType;
 import dev.chiffonupdater.core.mrpack.MrpackModels.ExportMode;
 import dev.chiffonupdater.core.mrpack.MrpackModels.MrpackExportRequest;
 import dev.chiffonupdater.core.mrpack.MrpackModels.MrpackExportResult;
@@ -14,10 +17,12 @@ import dev.chiffonupdater.core.mrpack.MrpackModels.ResolvedOfficialUpdater;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Enumeration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,7 +31,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipException;
+import java.util.zip.ZipFile;
 import java.util.zip.ZipOutputStream;
 
 /**
@@ -38,7 +47,7 @@ import java.util.zip.ZipOutputStream;
  *   <li>{@link ExportMode#MODRINTH_OFFICIAL} (default): writes the official Modrinth file reference
  *       (canonical {@code https://cdn.modrinth.com/data/<projectId>/versions/...}, SHA-1 + SHA-512,
  *       client required / server unsupported) into {@code modrinth.index.json files[]}, and strictly
- *       forbids any {@code overrides/mods/chiffon-updater*} or {@code overrides/mods/chiffon_updater*} entry.</li>
+ *       forbids any {@code overrides/mods/chiffon[-_. ]?updater*} (including {@code chiffonupdater*}) entry.</li>
  *   <li>{@link ExportMode#LOCAL_OVERRIDE} (explicit downgrade only): writes the operator-provided local
  *       Updater JAR into {@code overrides/mods/} and attaches a mandatory security warning.</li>
  * </ul>
@@ -46,6 +55,12 @@ import java.util.zip.ZipOutputStream;
 public final class MrpackBootstrapAssembler {
     private static final String MODRINTH_INDEX_ENTRY = "modrinth.index.json";
     private static final String UPDATER_CONFIG_OVERRIDE_REL = ChiffonCore.CONFIG_PATH;
+    private static final String FABRIC_MOD_JSON_ENTRY = "fabric.mod.json";
+    private static final String NEOFORGE_MODS_TOML_ENTRY = "META-INF/neoforge.mods.toml";
+    private static final Pattern CHIFFON_UPDATER_FILENAME = Pattern.compile("^chiffon[-_. ]?updater.*");
+    private static final Pattern WINDOWS_RESERVED_DEVICE =
+            Pattern.compile("^(con|prn|aux|nul|com[1-9]|lpt[1-9])$");
+    private static final Pattern TOML_MOD_ID = Pattern.compile("^modId\\s*=\\s*[\"']([^\"']+)[\"']");
 
     private MrpackBootstrapAssembler() {
     }
@@ -73,7 +88,7 @@ public final class MrpackBootstrapAssembler {
             if (!Files.isRegularFile(localJar, LinkOption.NOFOLLOW_LINKS)) {
                 throw new IOException("Local updater JAR does not exist or is not a regular file: " + localJar);
             }
-            assertZipMagic(localJar);
+            validateChiffonUpdaterJar(localJar, request.environment());
             verifiedLocalJar = localJar;
             securityWarnings.add(MrpackModels.LOCAL_OVERRIDE_SECURITY_WARNING);
         }
@@ -144,7 +159,11 @@ public final class MrpackBootstrapAssembler {
         if (rawPath == null || rawPath.isBlank()) {
             throw new IllegalArgumentException("Override relative path must not be blank");
         }
-        String trimmed = rawPath.trim();
+        if (!rawPath.equals(rawPath.trim())) {
+            throw new IllegalArgumentException(
+                    "Override path must not have leading or trailing whitespace: " + rawPath);
+        }
+        String trimmed = rawPath;
         if (trimmed.indexOf('\\') >= 0 || trimmed.indexOf('\0') >= 0) {
             throw new IllegalArgumentException("Override path contains forbidden backslash or NUL: " + rawPath);
         }
@@ -163,6 +182,25 @@ public final class MrpackBootstrapAssembler {
         for (String seg : rawSegments) {
             if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
                 throw new IllegalArgumentException("Override path contains empty or traversal segment: " + rawPath);
+            }
+            if (seg.endsWith(".") || seg.endsWith(" ")) {
+                throw new IllegalArgumentException(
+                        "Override path segment must not end with '.' or space: " + rawPath);
+            }
+            for (int i = 0; i < seg.length(); i++) {
+                char c = seg.charAt(i);
+                if (c == ':' || c == '*' || c == '?' || c == '"'
+                        || c == '<' || c == '>' || c == '|') {
+                    throw new IllegalArgumentException(
+                            "Override path segment contains a character forbidden on Windows: " + rawPath);
+                }
+            }
+            String lowerSeg = seg.toLowerCase(Locale.ROOT);
+            int dot = lowerSeg.indexOf('.');
+            String deviceBase = dot >= 0 ? lowerSeg.substring(0, dot) : lowerSeg;
+            if (WINDOWS_RESERVED_DEVICE.matcher(deviceBase).matches()) {
+                throw new IllegalArgumentException(
+                        "Override path segment uses a reserved Windows device name: " + rawPath);
             }
             cleanSegments.add(seg);
         }
@@ -183,7 +221,7 @@ public final class MrpackBootstrapAssembler {
         }
         int lastSlash = lower.lastIndexOf('/');
         String filename = lastSlash >= 0 ? lower.substring(lastSlash + 1) : lower;
-        return filename.startsWith("chiffon-updater") || filename.startsWith("chiffon_updater");
+        return CHIFFON_UPDATER_FILENAME.matcher(filename).matches();
     }
 
     public static String buildSafeMrpackFilename(String packName, String packVersion) {
@@ -249,15 +287,127 @@ public final class MrpackBootstrapAssembler {
         return cleaned;
     }
 
-    private static void assertZipMagic(Path file) throws IOException {
-        byte[] header = new byte[4];
-        int read;
-        try (InputStream in = Files.newInputStream(file)) {
-            read = in.readNBytes(header, 0, 4);
+    /**
+     * Validates that {@code file} is a fully readable ZIP/JAR archive and that it is a Chiffon Updater
+     * Mod JAR declaring {@code chiffon_updater} in either {@code fabric.mod.json} or
+     * {@code META-INF/neoforge.mods.toml}. Intended for Workbench upload and other reusable callers.
+     *
+     * @return the detected loader type ({@link ModLoaderType#FABRIC} or {@link ModLoaderType#NEOFORGE})
+     * @throws IOException if the file cannot be read or is not a structurally valid ZIP/JAR
+     * @throws IllegalArgumentException if the JAR is not a {@code chiffon_updater} Mod JAR or declares an ambiguous loader
+     */
+    public static ModLoaderType validateChiffonUpdaterJar(Path file) throws IOException {
+        Objects.requireNonNull(file, "file");
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Local updater JAR does not exist or is not a regular file: " + file);
         }
-        if (read < 4 || header[0] != 'P' || header[1] != 'K' || (header[2] != 3 && header[2] != 5 && header[2] != 7)) {
-            throw new IOException("Local updater JAR is not a valid ZIP/JAR archive: " + file.getFileName());
+        try (ZipFile zip = new ZipFile(file.toFile())) {
+            // Walk every entry and read it to EOF so corrupt local headers/CRCs are rejected, not just
+            // a 4-byte "PK\x03\x04" prefix.
+            Enumeration<? extends ZipEntry> entries = zip.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry entry = entries.nextElement();
+                try (InputStream in = zip.getInputStream(entry)) {
+                    byte[] buf = new byte[8192];
+                    while (in.read(buf) != -1) {
+                        // intentionally empty: validation only
+                    }
+                }
+            }
+
+            ZipEntry fabricEntry = zip.getEntry(FABRIC_MOD_JSON_ENTRY);
+            ZipEntry neoforgeEntry = zip.getEntry(NEOFORGE_MODS_TOML_ENTRY);
+            if (fabricEntry != null && neoforgeEntry != null) {
+                throw new IllegalArgumentException(
+                        "Local updater JAR contains both fabric.mod.json and " + NEOFORGE_MODS_TOML_ENTRY
+                                + "; loader is ambiguous: " + file.getFileName());
+            }
+            if (fabricEntry != null) {
+                String fabricId = readFabricModId(zip, fabricEntry);
+                if (!ChiffonCore.MOD_ID.equals(fabricId)) {
+                    throw new IllegalArgumentException(
+                            "Fabric updater JAR declares id '" + fabricId + "', expected '"
+                                    + ChiffonCore.MOD_ID + "': " + file.getFileName());
+                }
+                return ModLoaderType.FABRIC;
+            }
+            if (neoforgeEntry != null) {
+                String toml = readEntryText(zip, neoforgeEntry);
+                if (!neoForgeTomlDeclaresChiffonUpdater(toml)) {
+                    throw new IllegalArgumentException(
+                            "NeoForge updater JAR does not declare modId '" + ChiffonCore.MOD_ID
+                                    + "': " + file.getFileName());
+                }
+                return ModLoaderType.NEOFORGE;
+            }
+            throw new IllegalArgumentException(
+                    "Local updater JAR is not a Chiffon Updater Mod JAR (missing " + FABRIC_MOD_JSON_ENTRY
+                            + " or " + NEOFORGE_MODS_TOML_ENTRY + "): " + file.getFileName());
+        } catch (ZipException e) {
+            throw new IOException("Local updater JAR is not a valid ZIP/JAR archive: " + file.getFileName(), e);
         }
+    }
+
+    /**
+     * Validates the updater JAR as above and additionally requires its loader type to strictly match
+     * the target {@link EnvironmentSpec#loader()} type. Used by {@link ExportMode#LOCAL_OVERRIDE} so a
+     * Fabric JAR can never be bundled into a NeoForge pack (or vice versa).
+     */
+    public static ModLoaderType validateChiffonUpdaterJar(Path file, EnvironmentSpec env) throws IOException {
+        Objects.requireNonNull(env, "env");
+        ModLoaderType actual = validateChiffonUpdaterJar(file);
+        ModLoaderType target = env.loader().map(LoaderSpec::type).orElse(ModLoaderType.UNKNOWN);
+        if (actual != target) {
+            throw new IllegalArgumentException(
+                    "Local updater JAR loader " + actual.displayName()
+                            + " does not match target environment loader " + target.displayName()
+                            + " (expected a " + target.displayName() + " Chiffon Updater JAR): "
+                            + file.getFileName());
+        }
+        return actual;
+    }
+
+    private static String readFabricModId(ZipFile zip, ZipEntry entry) throws IOException {
+        String json = readEntryText(zip, entry);
+        try {
+            JsonValue.JsonObject root = StrictJsonParser.parseObject(json);
+            JsonValue idValue = root.get("id");
+            if (idValue instanceof JsonValue.JsonString idString) {
+                return idString.value();
+            }
+            return null;
+        } catch (JsonParseException e) {
+            throw new IllegalArgumentException(
+                    "Invalid fabric.mod.json in local updater JAR", e);
+        }
+    }
+
+    private static String readEntryText(ZipFile zip, ZipEntry entry) throws IOException {
+        try (InputStream in = zip.getInputStream(entry)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static boolean neoForgeTomlDeclaresChiffonUpdater(String toml) {
+        boolean inModsTable = false;
+        for (String rawLine : toml.split("\\R")) {
+            String line = rawLine.trim();
+            if (line.isEmpty() || line.startsWith("#")) {
+                continue;
+            }
+            if (line.startsWith("[")) {
+                inModsTable = line.matches("\\[\\[\\s*mods\\s*\\]\\](\\s*#.*)?");
+                continue;
+            }
+            if (!inModsTable) {
+                continue;
+            }
+            Matcher matcher = TOML_MOD_ID.matcher(line);
+            if (matcher.find() && ChiffonCore.MOD_ID.equals(matcher.group(1).trim())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void writeBytesEntry(ZipOutputStream zos, Set<String> written, String entryName, byte[] data) throws IOException {

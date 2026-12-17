@@ -189,6 +189,64 @@ class CliBootstrapAndEnvironmentTest {
         }
     }
 
+    @Test
+    void exportBootstrapRequiresExplicitLoopbackFlagAndRejectsPublicHttp(@TempDir Path tempDir) throws Exception {
+        Path keyDir = tempDir.resolve("keys");
+        CliRun kg = runCli("keygen", "--out-dir", keyDir.toString(), "--key-id", "loop-test");
+        assertEquals(0, kg.code, kg.err);
+        Path privKey = keyDir.resolve("loop-test.priv");
+
+        // 1. Loopback HTTP is rejected by default (flag omitted)
+        CliRun defaultReject = runCli(
+                "export-bootstrap",
+                "--private-key", privKey.toString(),
+                "--pack-name", "Loop Test",
+                "--release-url", "http://127.0.0.1:18765/pack/release.json",
+                "--out-dir", tempDir.resolve("out-default").toString()
+        );
+        assertNotEquals(0, defaultReject.code);
+        assertTrue(defaultReject.err.contains("HTTPS") || defaultReject.err.contains("INSECURE_SCHEME"),
+                defaultReject.err);
+
+        // 2. Explicit --allow-loopback-http accepts 127.0.0.1
+        CliRun loopback = runCli(
+                "export-bootstrap",
+                "--private-key", privKey.toString(),
+                "--pack-name", "Loop Test",
+                "--release-url", "http://127.0.0.1:18765/pack/release.json",
+                "--out-dir", tempDir.resolve("out-loopback").toString(),
+                "--allow-loopback-http"
+        );
+        assertEquals(0, loopback.code, loopback.err);
+        assertTrue(Files.isRegularFile(tempDir.resolve("out-loopback/chiffon.json")));
+
+        // 3. Explicit --allow-loopback-http accepts the IPv6 loopback literal too
+        CliRun ipv6Loopback = runCli(
+                "export-bootstrap",
+                "--private-key", privKey.toString(),
+                "--pack-name", "Loop Test",
+                "--release-url", "http://[::1]:18765/pack/release.json",
+                "--out-dir", tempDir.resolve("out-ipv6").toString(),
+                "--allow-loopback-http"
+        );
+        assertEquals(0, ipv6Loopback.code, ipv6Loopback.err);
+        assertTrue(Files.isRegularFile(tempDir.resolve("out-ipv6/chiffon.json")));
+
+        // 4. Public HTTP remains rejected even when the loopback flag is present
+        CliRun publicReject = runCli(
+                "export-bootstrap",
+                "--private-key", privKey.toString(),
+                "--pack-name", "Loop Test",
+                "--release-url", "http://example.com/pack/release.json",
+                "--out-dir", tempDir.resolve("out-public").toString(),
+                "--allow-loopback-http"
+        );
+        assertNotEquals(0, publicReject.code);
+        assertTrue(publicReject.err.contains("non-loopback") || publicReject.err.contains("https"),
+                publicReject.err);
+        assertTrue(Files.notExists(tempDir.resolve("out-public/chiffon.json")));
+    }
+
     private static HttpServer createStaticDirServer(Path dir) throws IOException {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", ex -> {

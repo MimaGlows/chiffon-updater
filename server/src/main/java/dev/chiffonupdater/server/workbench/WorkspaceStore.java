@@ -9,6 +9,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ApplyMode;
 import dev.chiffonupdater.core.mod.UniversalModMetadata;
 import dev.chiffonupdater.core.mod.UniversalModMetadataParser;
+import dev.chiffonupdater.core.mrpack.MrpackBootstrapAssembler;
 import dev.chiffonupdater.core.packwiz.GlobPathMatcher;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.saves.SaveArchiveInspector;
@@ -1363,7 +1364,7 @@ public final class WorkspaceStore {
             throw new IllegalArgumentException("Updater mod file must be a .jar");
         }
         assertRegularNonSymlinkBounded(stagedJarFile, MAX_UPDATER_MOD_UPLOAD_BYTES, "Updater Mod JAR");
-        assertZipMagic(stagedJarFile, cleanName);
+        MrpackBootstrapAssembler.validateChiffonUpdaterJar(stagedJarFile);
 
         String assetRel = "updater-mod/" + cleanName;
         synchronized (lock) {

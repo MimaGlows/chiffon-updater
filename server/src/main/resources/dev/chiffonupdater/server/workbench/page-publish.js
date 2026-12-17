@@ -23,6 +23,34 @@ const STEP_LABELS = {
   ATOMIC_COMMIT: '6. 原子切换线上版本指针'
 };
 
+function mrpackErrorText(code) {
+  switch (code) {
+    case 'project_id_not_configured':
+      return '当前为预发占位版本，尚未绑定正式 Modrinth 项目 ID，默认官方引用导出已被阻断。'
+        + '请勾选下方「本地测试 / 离线降级」，并上传与当前加载器匹配的 chiffon-updater-*.jar 进行本地测试。';
+    case 'unsupported_environment':
+      return '当前整合包环境不在游戏内 Mod 支持矩阵内（仅支持 MC 1.21.1 / 26.1.2 / 26.3 的 NeoForge 与 Fabric）。'
+        + '请切换环境，或等待独立 Chiffon Launcher。';
+    case 'no_matching_version':
+      return '未找到匹配当前 MC 版本与加载器的官方 Chiffon Updater 版本，请检查目标环境或稍后重试。';
+    case 'untrusted_metadata':
+      return 'Modrinth 返回的更新器元数据未通过安全校验（URL 或哈希异常），已拒绝导出。请稍后重试或联系维护者。';
+    case 'network_error':
+      return '无法访问 Modrinth 官方 API 或镜像源，请检查服务器网络后重试。';
+    case 'local_jar_missing':
+      return '已勾选本地离线降级模式，但尚未上传本地 chiffon-updater-*.jar。'
+        + '请先上传与当前加载器匹配的 JAR。';
+    case 'local_jar_incompatible':
+      return '本地 chiffon-updater JAR 校验失败，或与当前工作区加载器不匹配。'
+        + '请上传与当前环境一致的 chiffon-updater-*.jar。';
+    case 'bootstrap_not_initialized':
+      return '请先在「首次配置向导」中填写对外更新地址并初始化签名密钥，然后再导出引导包。';
+    default:
+      return 'mrpack 操作失败' + (code ? '（错误码：' + code + '）' : '')
+        + '，请稍后重试或查看服务端日志。';
+  }
+}
+
 let activePollTimer = null;
 
 function stopPolling() {
@@ -43,7 +71,7 @@ export async function renderPublishPage(container, ctx) {
   const pack = brandingRes.pack || {};
   const bundlesCfg = Object.assign({ enabled: true, target_shard_mb: 12 }, (configsRes && configsRes.bundles) || {});
   const isStandalone = setup.mode === 'standalone';
-  const isPlaintextStandalone = isStandalone && (!setup.public_base_url || setup.public_base_url.startsWith('http://'));
+  const isPlaintextStandalone = isStandalone && (!setup.public_base_url || setup.public_base_url.startsWith('http:'));
 
   clearEl(container);
 
@@ -306,6 +334,7 @@ export async function renderPublishPage(container, ctx) {
 
   const mrpackStatusBadgeMount = el('div', { className: 'row' });
   const mrpackPreviewMount = el('div', { className: 'stack-sm' });
+  const mrpackExportHintMount = el('div', { className: 'muted-sm' });
   const localOverrideWrap = el('div', { className: 'subcard stack-sm hidden' });
 
   const localOverrideChk = el('input', {
@@ -398,6 +427,7 @@ export async function renderPublishPage(container, ctx) {
   const downloadMrpackBtn = el('button', {
     type: 'button',
     className: 'btn btn-success',
+    disabled: true,
     text: '一键导出玩家引导包 (.mrpack)',
     onClick: async () => {
       const modeParam = mrpackLocalOverride ? 'local_override' : 'modrinth_official';
@@ -406,16 +436,16 @@ export async function renderPublishPage(container, ctx) {
         downloadMrpackBtn.disabled = true;
         const resp = await window.fetch(url, { method: 'GET', credentials: 'same-origin' });
         if (!resp.ok) {
-          let errMsg = '导出失败（HTTP ' + resp.status + '）';
+          let errCode = null;
           try {
             const errJson = await resp.json();
-            if (errJson && errJson.message) {
-              errMsg = errJson.message;
+            if (errJson && errJson.error) {
+              errCode = errJson.error;
             }
           } catch (_) {
             // ignore non-JSON body
           }
-          showToast(errMsg, 'err');
+          showToast(mrpackErrorText(errCode), 'err');
           await refreshMrpackPreview();
           return;
         }
@@ -437,7 +467,7 @@ export async function renderPublishPage(container, ctx) {
       } catch (e) {
         showToast(e.message || '导出引导包请求失败', 'err');
       } finally {
-        downloadMrpackBtn.disabled = false;
+        downloadMrpackBtn.disabled = !(lastMrpackPreview && lastMrpackPreview.export_ready);
       }
     }
   });
@@ -446,6 +476,15 @@ export async function renderPublishPage(container, ctx) {
     lastMrpackPreview = preview;
     clearEl(mrpackStatusBadgeMount);
     clearEl(mrpackPreviewMount);
+    const exportReady = Boolean(preview && preview.export_ready);
+    downloadMrpackBtn.disabled = !exportReady;
+    clearEl(mrpackExportHintMount);
+    mrpackExportHintMount.appendChild(el('div', {
+      className: 'muted-sm',
+      text: exportReady
+        ? '已就绪，可导出玩家引导包。'
+        : '当前未就绪，导出按钮已禁用；请先处理上方提示。'
+    }));
 
     if (!preview) {
       mrpackStatusBadgeMount.appendChild(el('span', { className: 'badge badge-neutral', text: '正在解析官方版本…' }));
@@ -462,7 +501,7 @@ export async function renderPublishPage(container, ctx) {
           : '本地降级模式 · 未配置本地 JAR'
       }));
       if (preview.error_message) {
-        mrpackPreviewMount.appendChild(el('div', { className: 'callout warn-callout', text: preview.error_message }));
+        mrpackPreviewMount.appendChild(el('div', { className: 'callout warn-callout', text: mrpackErrorText(preview.error_code) }));
       } else {
         mrpackPreviewMount.appendChild(el('div', {
           className: 'callout warn-callout',
@@ -508,7 +547,7 @@ export async function renderPublishPage(container, ctx) {
         )
       ));
       if (preview.error_message) {
-        mrpackPreviewMount.appendChild(el('div', { className: 'callout warn-callout', text: preview.error_message }));
+        mrpackPreviewMount.appendChild(el('div', { className: 'callout warn-callout', text: mrpackErrorText(preview.error_code) }));
       }
     } else {
       mrpackStatusBadgeMount.appendChild(el('span', {
@@ -519,7 +558,7 @@ export async function renderPublishPage(container, ctx) {
       }));
       mrpackPreviewMount.appendChild(el('div', {
         className: 'callout warn-callout',
-        text: (preview.error_message || '无法解析 Modrinth 官方更新器版本。')
+        text: mrpackErrorText(preview.error_code)
           + (preview.supported_targets && preview.supported_targets.length > 0
             ? (' 当前游戏内 Mod 支持矩阵：' + preview.supported_targets.join(' / ') + '。')
             : '')
@@ -536,6 +575,12 @@ export async function renderPublishPage(container, ctx) {
     } catch (e) {
       clearEl(mrpackPreviewMount);
       mrpackPreviewMount.appendChild(el('div', { className: 'callout danger-callout', text: '预览官方版本失败：' + e.message }));
+      downloadMrpackBtn.disabled = true;
+      clearEl(mrpackExportHintMount);
+      mrpackExportHintMount.appendChild(el('div', {
+        className: 'muted-sm',
+        text: '预览失败，导出按钮已禁用；请检查服务端或稍后重试。'
+      }));
     } finally {
       refreshPreviewBtn.disabled = false;
     }
@@ -560,6 +605,7 @@ export async function renderPublishPage(container, ctx) {
         })
       : null,
     mrpackPreviewMount,
+    mrpackExportHintMount,
     el('label', { className: 'check-row' },
       localOverrideChk,
       el('span', { text: '本地测试 / 离线降级：改用本地 JAR 写入 overrides/mods/（不推荐用于正式发包）' })

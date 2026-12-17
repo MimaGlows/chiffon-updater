@@ -33,6 +33,7 @@ import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -84,7 +85,7 @@ class ExportMrpackCommandTest {
         Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar");
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(localJar))) {
             zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
-            zos.write("modLoader=\"javafml\"".getBytes(StandardCharsets.UTF_8));
+            zos.write("modLoader=\"javafml\"\n[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
         Path extraOptions = tempDir.resolve("options.txt");
@@ -225,6 +226,49 @@ class ExportMrpackCommandTest {
         } finally {
             mockServer.stop(0);
         }
+    }
+
+    @Test
+    void localOverrideRejectsUnsupportedEnvironmentWithoutWritingArtifact(@TempDir Path tempDir) throws Exception {
+        KeyPair keyA = Ed25519Keys.generateKeyPair();
+        String pubB64 = Ed25519Keys.encodePublicKeyBase64(keyA.getPublic());
+        Path configFile = tempDir.resolve("chiffon-updater.json");
+        Files.writeString(configFile, """
+                {
+                  "config_version": 1,
+                  "pack_name": "CLI Pack",
+                  "release_url": "https://pack.example.com/pack/release.json",
+                  "trusted_keys": [
+                    { "key_id": "key-a", "public_key": "%s" }
+                  ],
+                  "allowed_hosts": ["pack.example.com", "cdn.modrinth.com"]
+                }
+                """.formatted(pubB64), StandardCharsets.UTF_8);
+
+        Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(localJar))) {
+            zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
+            zos.write("[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+
+        Path outMrpack = tempDir.resolve("must-not-exist.mrpack");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int rc = CliApp.run(new String[]{
+                "export-mrpack",
+                "--config", configFile.toString(),
+                "--mc-version", "1.20.1",
+                "--loader", "forge",
+                "--loader-version", "47.3.0",
+                "--allow-local-updater-jar", localJar.toString(),
+                "--out", outMrpack.toString()
+        }, new PrintStream(out, true, StandardCharsets.UTF_8), new PrintStream(err, true, StandardCharsets.UTF_8));
+
+        assertNotEquals(0, rc);
+        assertFalse(Files.exists(outMrpack), "Unsupported environment must not produce an .mrpack");
+        String errText = err.toString(StandardCharsets.UTF_8);
+        assertTrue(errText.contains("UNSUPPORTED_ENVIRONMENT"), errText);
     }
 
     private static Map<String, byte[]> readZipEntries(byte[] zipBytes) throws IOException {

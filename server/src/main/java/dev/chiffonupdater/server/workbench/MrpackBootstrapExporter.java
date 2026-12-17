@@ -19,6 +19,7 @@ import dev.chiffonupdater.core.mrpack.MrpackModels.ExportMode;
 import dev.chiffonupdater.core.mrpack.MrpackModels.MrpackExportRequest;
 import dev.chiffonupdater.core.mrpack.MrpackModels.MrpackExportResult;
 import dev.chiffonupdater.core.mrpack.MrpackModels.OfficialUpdaterResolutionException;
+import dev.chiffonupdater.core.mrpack.MrpackModels.OfficialUpdaterResolutionException.ErrorCode;
 import dev.chiffonupdater.core.mrpack.MrpackModels.OverrideEntry;
 import dev.chiffonupdater.core.mrpack.MrpackModels.ResolvedOfficialUpdater;
 import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
@@ -166,7 +167,13 @@ public final class MrpackBootstrapExporter {
         String mcVersion = ws.pack().mcVersion();
         var loaderType = ws.pack().loaderType();
         String loaderVersion = ws.pack().loaderVersion();
-        boolean envSupported = ChiffonOfficialReleaseSpec.isInGameModSupported(mcVersion, loaderType);
+        EnvironmentSpec envSpec = EnvironmentSpec.standardized(
+                mcVersion,
+                new LoaderSpec(loaderType, loaderVersion != null ? loaderVersion : ""),
+                OptionalInt.of(ws.pack().effectiveJavaMajor()),
+                Optional.empty()
+        );
+        boolean envSupported = ChiffonOfficialReleaseSpec.isInGameModSupported(envSpec);
         boolean configured = officialResolver.isOfficialProjectIdConfigured();
         List<String> targets = ChiffonOfficialReleaseSpec.supportedTargets().stream()
                 .map(ChiffonOfficialReleaseSpec.SupportedTarget::label)
@@ -174,33 +181,69 @@ public final class MrpackBootstrapExporter {
 
         Path localJar = null;
         String localJarName = null;
+        String localJarValidationError = null;
         try {
             localJar = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
             if (localJar != null && localJar.getFileName() != null) {
                 localJarName = localJar.getFileName().toString();
             }
-        } catch (IOException ignored) {
-            // Treated as unavailable in preview
+        } catch (IOException | IllegalArgumentException e) {
+            localJarValidationError = e.getMessage();
+        }
+
+        List<String> securityWarnings = ctx.mode() == ExportMode.LOCAL_OVERRIDE
+                ? List.of(MrpackModels.LOCAL_OVERRIDE_SECURITY_WARNING)
+                : List.of();
+
+        // Both modes share the same six-target in-game Mod support matrix. Unsupported environments
+        // are rejected before any network resolution or archive assembly.
+        if (!envSupported) {
+            return new ExportPreview(
+                    ctx.mode(), mcVersion, loaderType.jsonValue(), loaderVersion,
+                    false, configured, targets, localJar != null, localJarName, Optional.empty(),
+                    "unsupported_environment",
+                    unsupportedEnvironmentMessage(mcVersion, loaderType.displayName()),
+                    securityWarnings, false
+            );
         }
 
         if (ctx.mode() == ExportMode.LOCAL_OVERRIDE) {
-            List<String> warnings = List.of(MrpackModels.LOCAL_OVERRIDE_SECURITY_WARNING);
             if (localJar == null) {
+                if (localJarValidationError != null) {
+                    return new ExportPreview(
+                            ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
+                            true, configured, targets, false, null, Optional.empty(),
+                            "local_jar_incompatible",
+                            "本地更新器 JAR 校验失败：" + localJarValidationError,
+                            securityWarnings, false
+                    );
+                }
                 return new ExportPreview(
                         ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
-                        envSupported, configured, targets, false, null, Optional.empty(),
+                        true, configured, targets, false, null, Optional.empty(),
                         "local_updater_jar_missing",
                         "已勾选本地离线降级模式，但尚未上传或配置本地 chiffon-updater-*.jar。",
-                        warnings, false
+                        securityWarnings, false
+                );
+            }
+            try {
+                MrpackBootstrapAssembler.validateChiffonUpdaterJar(localJar, envSpec);
+            } catch (IOException | IllegalArgumentException e) {
+                return new ExportPreview(
+                        ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
+                        true, configured, targets, false, localJarName, Optional.empty(),
+                        "local_jar_incompatible",
+                        "本地更新器 JAR 与当前工作区不兼容：" + e.getMessage(),
+                        securityWarnings, false
                 );
             }
             boolean ready = ctx.publicBaseUrl() != null && ctx.keyA() != null;
             return new ExportPreview(
                     ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
-                    envSupported, configured, targets, true, localJarName, Optional.empty(),
+                    true, configured, targets, true, localJarName, Optional.empty(),
                     ready ? null : "bootstrap_not_initialized",
                     ready ? null : "请先在「首次配置向导」中填写对外更新地址并初始化签名密钥。",
-                    warnings, ready
+                    securityWarnings, ready
             );
         }
 
@@ -213,7 +256,7 @@ public final class MrpackBootstrapExporter {
             boolean ready = ctx.publicBaseUrl() != null && ctx.keyA() != null;
             return new ExportPreview(
                     ExportMode.MODRINTH_OFFICIAL, mcVersion, loaderType.jsonValue(), loaderVersion,
-                    envSupported, configured, targets, localJar != null, localJarName,
+                    true, configured, targets, localJar != null, localJarName,
                     Optional.of(resolved),
                     ready ? null : "bootstrap_not_initialized",
                     ready ? null : "请先在「首次配置向导」中填写对外更新地址并初始化签名密钥。",
@@ -222,7 +265,7 @@ public final class MrpackBootstrapExporter {
         } catch (OfficialUpdaterResolutionException ex) {
             return new ExportPreview(
                     ExportMode.MODRINTH_OFFICIAL, mcVersion, loaderType.jsonValue(), loaderVersion,
-                    envSupported, configured, targets, localJar != null, localJarName,
+                    true, configured, targets, localJar != null, localJarName,
                     Optional.empty(),
                     ex.errorCode().name().toLowerCase(Locale.ROOT),
                     ex.getMessage(),
@@ -234,6 +277,18 @@ public final class MrpackBootstrapExporter {
     public ExportedMrpack export(ExportContext ctx) throws IOException {
         Objects.requireNonNull(ctx, "ctx");
         WorkspaceModels.WorkspaceState ws = Objects.requireNonNull(ctx.workspace(), "workspace");
+        EnvironmentSpec envSpec = EnvironmentSpec.standardized(
+                ws.pack().mcVersion(),
+                new LoaderSpec(ws.pack().loaderType(), ws.pack().loaderVersion() != null ? ws.pack().loaderVersion() : ""),
+                OptionalInt.of(ws.pack().effectiveJavaMajor()),
+                Optional.empty()
+        );
+        if (!ChiffonOfficialReleaseSpec.isInGameModSupported(envSpec)) {
+            throw new OfficialUpdaterResolutionException(
+                    ErrorCode.UNSUPPORTED_ENVIRONMENT,
+                    unsupportedEnvironmentMessage(ws.pack().mcVersion(), ws.pack().loaderType().displayName())
+            );
+        }
         if (ctx.publicBaseUrl() == null) {
             throw new IllegalStateException("public_base_url must be configured before exporting .mrpack");
         }
@@ -287,13 +342,6 @@ public final class MrpackBootstrapExporter {
                 ws.setup().allowOfflineFallback()
         );
         byte[] updaterConfigBytes = UpdaterConfigWriter.toValidatedPrettyBytes(updaterConfig);
-
-        EnvironmentSpec envSpec = EnvironmentSpec.standardized(
-                ws.pack().mcVersion(),
-                new LoaderSpec(ws.pack().loaderType(), ws.pack().loaderVersion() != null ? ws.pack().loaderVersion() : ""),
-                OptionalInt.of(ws.pack().effectiveJavaMajor()),
-                Optional.empty()
-        );
 
         String effectiveVersion = (ctx.publishedVersionOverride() != null && !ctx.publishedVersionOverride().isBlank())
                 ? ctx.publishedVersionOverride().trim()
@@ -386,15 +434,25 @@ public final class MrpackBootstrapExporter {
         if (ws.setup().updaterModAssetRelPath() != null && !ws.setup().updaterModAssetRelPath().isBlank()) {
             Path p = store.resolveAssetPath(ws.setup().updaterModAssetRelPath());
             if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
-                WorkspaceStore.assertZipMagic(p, p.getFileName().toString());
+                MrpackBootstrapAssembler.validateChiffonUpdaterJar(p);
                 return p;
             }
         }
         if (configuredPath != null && Files.isRegularFile(configuredPath, LinkOption.NOFOLLOW_LINKS)) {
-            WorkspaceStore.assertZipMagic(configuredPath, configuredPath.getFileName().toString());
+            MrpackBootstrapAssembler.validateChiffonUpdaterJar(configuredPath);
             return configuredPath;
         }
         return null;
+    }
+
+    private static String unsupportedEnvironmentMessage(String mcVersion, String loaderDisplayName) {
+        String mcLabel = (mcVersion == null || mcVersion.isBlank()) ? "unknown" : mcVersion.trim();
+        String loaderLabel = (loaderDisplayName == null || loaderDisplayName.isBlank())
+                ? "Unknown"
+                : loaderDisplayName;
+        return "In-game Chiffon Updater Mod does not support MC " + mcLabel + " (" + loaderLabel + "). "
+                + "Supported in-game Mod matrix: " + ChiffonOfficialReleaseSpec.supportedTargetsSummary() + ". "
+                + "Legacy or Vanilla environments require the upcoming standalone Chiffon Launcher.";
     }
 
     private BrandingConfig buildBrandingConfig(WorkspaceModels.WorkspaceState ws) {
