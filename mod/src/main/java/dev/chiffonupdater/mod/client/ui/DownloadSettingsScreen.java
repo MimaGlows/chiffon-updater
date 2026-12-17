@@ -1,11 +1,13 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.config.MirrorSpec;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.mod.client.ui.compat.ChiffonBaseScreen;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
+import dev.chiffonupdater.mod.client.ui.compat.UiWidgetCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -117,8 +119,7 @@ public final class DownloadSettingsScreen extends ChiffonBaseScreen {
         bwCustomBox = new EditBox(this.font, controlX + presetW + 4, rowY + 1, boxW, 18, Component.literal("KB/s"));
         bwCustomBox.setMaxLength(10);
         bwCustomBox.setValue(Long.toString(bandwidthKbps));
-        bwCustomBox.setFilter(s -> s.isEmpty() || s.chars().allMatch(Character::isDigit));
-        bwCustomBox.setResponder(v -> {
+        UiWidgetCompat.configureDigitsOnlyEditBox(bwCustomBox, v -> {
             if (v == null || v.isBlank()) {
                 bandwidthKbps = 0L;
             } else {
@@ -177,7 +178,7 @@ public final class DownloadSettingsScreen extends ChiffonBaseScreen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(parentLoadingScreen);
+        MinecraftScreenCompat.setScreen(parentLoadingScreen);
     }
 
     @Override

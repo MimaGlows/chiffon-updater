@@ -292,3 +292,12 @@ java -jar chiffon-server.jar --config /srv/chiffon/server/chiffon-updater-server
 - **易被游戏回写的配置文件**（如 FancyMenu、options.txt、fml.toml）：在工作台保持「首次下发保留修改 (`PRESERVE`)」或留在系统自动忽略清单中，避免触发玩家端更新循环熔断。
 - **敏感凭据与第三方配置隔离**：Chiffon 硬拦截框架自身的私钥、密钥库与服务端运行配置（`*.priv`、`*.enc.json`、`*.pem`、`chiffon-updater-server.json`、`config/chiffon-updater-user.json` 等）；扫描与打包还会对词边界疑似凭据文件名（如 `azure-client-secret.json`、`bot_token.toml`，不误伤 `tokenizer.toml`/`secretshop.toml`）及含非空凭据值/私钥头的 `config/` 文件默认标记忽略且不打入通用分片，并在工作台导入预览弹窗中折叠列出全部被忽略项及原因（非红线项可核查后手动勾选纳入）。但 Chiffon 无法替服主审查所有任意模组的自定义凭据格式，发布前仍请人工核查自定义配置清单。
 - **CI/CD 退出码**：`verify` 与 `sync-server` 成功返回 `0`，参数错误返回 `2`，运行或校验失败返回 `1`。
+- **CLI 导出 `.mrpack` 引导包（`export-mrpack`）**：走 VPS / 命令行路径的服主可直接执行 `java -jar chiffon-updater-tools.jar export-mrpack --config config/chiffon-updater.json --release pack/release.json --out-dir ./out`，与单机工作台共享同一 `:core` 装配器，默认采用 Modrinth 官方引用模式（零本地 JAR 写入 `overrides/mods/`）；仅在断网或预发测试时显式附加 `--allow-local-updater-jar <path>`。
+
+---
+
+## 免责声明 (Disclaimer)
+
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+>
+> 本项目并非 Minecraft 官方产品，未获得 Mojang 或 Microsoft 的批准，亦与 Mojang 或 Microsoft 无任何隶属或关联关系。

@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.core.download.DiskSpaceChecker;
@@ -19,7 +20,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import java.util.function.BooleanSupplier;
 
@@ -569,7 +570,7 @@ public final class OptionalItemsScreen extends ChiffonBaseScreen {
         controller.confirmOptionalGroupsGate(buildSelectionMap());
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
-            mc.setScreen(parentScreen);
+            MinecraftScreenCompat.setScreen(mc, parentScreen);
         }
     }
 
@@ -598,7 +599,7 @@ public final class OptionalItemsScreen extends ChiffonBaseScreen {
             Minecraft mc = Minecraft.getInstance();
             if (mc != null) {
                 TitleScreen targetTitle = returnTitleScreen != null ? returnTitleScreen : new TitleScreen();
-                mc.setScreen(new UpdaterLoadingScreen(controller, targetTitle));
+                MinecraftScreenCompat.setScreen(mc, new UpdaterLoadingScreen(controller, targetTitle));
             }
         } catch (IOException e) {
             showBanner(Component.translatable("chiffon_updater.error.save_preferences_failed").getString(), COLOR_WARN);
@@ -632,7 +633,7 @@ public final class OptionalItemsScreen extends ChiffonBaseScreen {
         if (mode == Mode.CONFIG_MANAGE) {
             Minecraft mc = Minecraft.getInstance();
             if (mc != null) {
-                mc.setScreen(parentScreen);
+                MinecraftScreenCompat.setScreen(mc, parentScreen);
             }
         }
     }
@@ -640,7 +641,7 @@ public final class OptionalItemsScreen extends ChiffonBaseScreen {
     @Override
     protected boolean onKeyPressed(UiKeyEvent event) {
         if (pendingSaveUncheckItem != null) {
-            if (event.keyCode() == GLFW.GLFW_KEY_ESCAPE) {
+            if (event.keyCode() == InputConstants.KEY_ESCAPE) {
                 pendingSaveUncheckItem = null;
                 pendingSaveInstalledFolder = null;
                 init();
@@ -648,7 +649,7 @@ public final class OptionalItemsScreen extends ChiffonBaseScreen {
             }
             return false;
         }
-        if (mode == Mode.STARTUP_GATE && (event.keyCode() == GLFW.GLFW_KEY_ENTER || event.keyCode() == GLFW.GLFW_KEY_KP_ENTER)) {
+        if (mode == Mode.STARTUP_GATE && (event.keyCode() == InputConstants.KEY_RETURN || event.keyCode() == InputConstants.KEY_NUMPADENTER)) {
             confirmGateAndContinue();
             return true;
         }

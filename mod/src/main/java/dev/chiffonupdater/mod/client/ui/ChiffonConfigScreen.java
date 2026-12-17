@@ -1,11 +1,13 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.config.MirrorSpec;
 import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.mod.client.ui.compat.ChiffonBaseScreen;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
+import dev.chiffonupdater.mod.client.ui.compat.UiWidgetCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -142,8 +144,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
         );
         bwCustomBox.setMaxLength(10);
         bwCustomBox.setValue(Long.toString(bandwidthKbps));
-        bwCustomBox.setFilter(s -> s.isEmpty() || s.chars().allMatch(Character::isDigit));
-        bwCustomBox.setResponder(val -> {
+        UiWidgetCompat.configureDigitsOnlyEditBox(bwCustomBox, val -> {
             if (val == null || val.isBlank()) {
                 bandwidthKbps = 0L;
             } else {
@@ -191,7 +192,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
                     btn -> {
                         net.minecraft.client.gui.screens.TitleScreen ts =
                                 parentScreen instanceof net.minecraft.client.gui.screens.TitleScreen t ? t : null;
-                        Minecraft.getInstance().setScreen(controller.hasOptionalItems()
+                        MinecraftScreenCompat.setScreen(controller.hasOptionalItems()
                                 ? OptionalItemsScreen.forConfigManage(this, ts, controller)
                                 : OptionalGroupsScreen.forConfigManage(this, ts, controller));
                     },
@@ -206,7 +207,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
         addRenderableWidget(new FlatButton(
                 sx, rowY, colW, btnH,
                 Component.translatable("chiffon_updater.button.changelog"),
-                btn -> Minecraft.getInstance().setScreen(new ChangelogModalScreen(this, controller))
+                btn -> MinecraftScreenCompat.setScreen(new ChangelogModalScreen(this, controller))
         ));
         sx += colW + gap;
 
@@ -214,7 +215,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
         FlatButton wizardBtn = new FlatButton(
                 sx, rowY, colW, btnH,
                 Component.translatable("chiffon_updater.button.open_setup_wizard"),
-                btn -> Minecraft.getInstance().setScreen(new ChiffonSetupWizardScreen(this, null, controller, true))
+                btn -> MinecraftScreenCompat.setScreen(new ChiffonSetupWizardScreen(this, null, controller, true))
         );
         wizardBtn.active = !managedByLauncher;
         addRenderableWidget(wizardBtn);
@@ -224,7 +225,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
             addRenderableWidget(new FlatButton(
                     sx, rowY, colW, btnH,
                     Component.translatable("chiffon_updater.button.view_agreement"),
-                    btn -> Minecraft.getInstance().setScreen(new ChiffonAgreementScreen(
+                    btn -> MinecraftScreenCompat.setScreen(new ChiffonAgreementScreen(
                             this,
                             controller,
                             null,
@@ -240,7 +241,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
         FlatButton advBtn = new FlatButton(
                 sx, rowY, lastColW, btnH,
                 Component.translatable("chiffon_updater.button.advanced_source"),
-                btn -> Minecraft.getInstance().setScreen(new AdvancedSourceScreen(this, controller))
+                btn -> MinecraftScreenCompat.setScreen(new AdvancedSourceScreen(this, controller))
         );
         advBtn.active = !managedByLauncher;
         addRenderableWidget(advBtn);
@@ -265,7 +266,7 @@ public final class ChiffonConfigScreen extends ChiffonBaseScreen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(parentScreen);
+        MinecraftScreenCompat.setScreen(parentScreen);
     }
 
     @Override

@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.migration.LegacyModDetector;
 import dev.chiffonupdater.mod.client.ui.bg.BackgroundRenderer;
@@ -109,7 +110,7 @@ public final class LegacyModMigrationScreen extends ChiffonBaseScreen {
                 Component.translatable("chiffon_updater.legacy_migration.button.confirm_backup"),
                 btn -> {
                     controller.confirmLegacyMigrationAndContinue();
-                    Minecraft.getInstance().setScreen(parentLoadingScreen);
+                    MinecraftScreenCompat.setScreen(parentLoadingScreen);
                 },
                 true
         ));

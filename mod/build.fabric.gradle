@@ -19,6 +19,9 @@ def rootProp = { String key -> rootProject.providers.gradleProperty(key).get().t
 
 def mcVersion = targetProp('minecraft_version')
 def modJavaVersion = Integer.parseInt(targetProp('mod_java_version'))
+def targetEra = targetProp('target_era')
+def packFormat = Integer.parseInt(targetProp('pack_format'))
+def packFormatFields = "\"pack_format\": ${packFormat}"
 def modId = rootProp('mod_id')
 def modRootDir = rootProject.layout.projectDirectory.dir('mod')
 
@@ -51,6 +54,7 @@ repositories {
 sourceSets {
     main {
         java.srcDir(modRootDir.dir('src/fabric/java'))
+        java.srcDir(modRootDir.dir("src/fabric-${targetEra}/java"))
         resources.srcDir(modRootDir.dir('src/fabric/resources'))
     }
     test {
@@ -87,6 +91,7 @@ def replaceProperties = [
     fabric_loader_min      : targetProp('fabric_loader_min'),
     mod_java_version       : modJavaVersion.toString(),
     mixin_compat_level     : "JAVA_${modJavaVersion}",
+    pack_format_fields     : packFormatFields,
     mod_id                 : modId,
     mod_name               : rootProp('mod_name'),
     mod_license            : rootProp('mod_license'),
@@ -102,7 +107,8 @@ tasks.named('processResources', ProcessResources) {
     filesMatching([
         'fabric.mod.json',
         'chiffon_updater.client.mixins.json',
-        'chiffon_updater.mcef.mixins.json'
+        'chiffon_updater.mcef.mixins.json',
+        'pack.mcmeta'
     ]) {
         expand(replaceProperties)
     }
@@ -112,6 +118,11 @@ tasks.named('processResources', ProcessResources) {
     from(project(':client-common').layout.projectDirectory.dir('src/main/resources/assets/chiffon_updater/lang')) {
         into 'assets/chiffon_updater/lang'
     }
+}
+
+tasks.named('test', Test) {
+    systemProperty 'chiffon.expected.java.version', modJavaVersion.toString()
+    systemProperty 'chiffon.expected.pack.format', packFormat.toString()
 }
 
 tasks.named('remapJar') {
@@ -131,12 +142,28 @@ tasks.named('remapJar') {
             }
             if (!entries.contains('fabric.mod.json')
                     || !entries.contains('chiffon_updater.client.mixins.json')
-                    || !entries.contains('chiffon_updater.mcef.mixins.json')) {
-                throw new GradleException("Fabric Mod JAR missing fabric.mod.json or split mixin configs")
+                    || !entries.contains('chiffon_updater.mcef.mixins.json')
+                    || !entries.contains('pack.mcmeta')) {
+                throw new GradleException("Fabric Mod JAR missing fabric.mod.json, split mixin configs, or pack.mcmeta")
             }
             if (!entries.contains('assets/chiffon_updater/lang/zh_cn.json')
                     || !entries.contains('assets/chiffon_updater/lang/en_us.json')) {
                 throw new GradleException("Fabric Mod JAR missing merged unified lang JSON resources")
+            }
+
+            // Validate pack.mcmeta JSON & pack_format
+            def mcmeta = new JsonSlurper().parse(jf.getInputStream(jf.getJarEntry('pack.mcmeta')), 'UTF-8') as Map
+            def packObj = mcmeta.pack as Map
+            if (packObj == null || packObj.pack_format != packFormat) {
+                throw new GradleException("Fabric Mod JAR pack.mcmeta expected pack_format=${packFormat}, got: ${packObj}")
+            }
+
+            // Validate split mixins.json compatibilityLevel
+            ['chiffon_updater.client.mixins.json', 'chiffon_updater.mcef.mixins.json'].each { cfg ->
+                def mj = new JsonSlurper().parse(jf.getInputStream(jf.getJarEntry(cfg)), 'UTF-8') as Map
+                if (mj.compatibilityLevel != "JAVA_${modJavaVersion}") {
+                    throw new GradleException("${cfg} expected compatibilityLevel=JAVA_${modJavaVersion}, got: ${mj.compatibilityLevel}")
+                }
             }
 
             // Route A hard redline: ZERO Fabric API classes or JiJ sub-modules anywhere in player JAR

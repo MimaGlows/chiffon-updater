@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.handshake.MaintenanceStatus;
 import dev.chiffonupdater.mod.client.ui.bg.BackgroundRenderer;
@@ -84,7 +85,7 @@ public final class MaintenanceModeScreen extends ChiffonBaseScreen {
                     Component.translatable("chiffon_updater.button.restore_default_and_retry"),
                     btn -> {
                         controller.restoreDefaultSourceAndRetry();
-                        Minecraft.getInstance().setScreen(
+                        MinecraftScreenCompat.setScreen(
                                 new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundRenderer)
                         );
                     }
@@ -104,7 +105,7 @@ public final class MaintenanceModeScreen extends ChiffonBaseScreen {
                 Component.translatable("chiffon_updater.maintenance.button.recheck"),
                 btn -> {
                     controller.recheckFromMaintenance();
-                    Minecraft.getInstance().setScreen(
+                    MinecraftScreenCompat.setScreen(
                             new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundRenderer)
                     );
                 },

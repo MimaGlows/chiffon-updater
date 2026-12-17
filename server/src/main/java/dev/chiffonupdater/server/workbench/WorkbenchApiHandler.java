@@ -14,6 +14,7 @@ import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
 import dev.chiffonupdater.core.modrinth.ModrinthApiException;
 import dev.chiffonupdater.core.modrinth.ModrinthClientConfig;
 import dev.chiffonupdater.core.modrinth.ModrinthModels;
+import dev.chiffonupdater.core.mrpack.MrpackModels;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
@@ -418,6 +419,14 @@ public final class WorkbenchApiHandler {
                 String jobId = decodeSegment(path.substring("/api/workbench/publish/".length()));
                 if ("GET".equalsIgnoreCase(method)) {
                     handleGetPublishJob(exchange, jobId);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
+            if ("/api/workbench/export/mrpack/preview".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handlePreviewMrpack(exchange);
                 } else {
                     sendMethodNotAllowed(exchange, "GET");
                 }
@@ -2055,21 +2064,62 @@ public final class WorkbenchApiHandler {
         sendJson(exchange, 200, job.toJson());
     }
 
-    private void handleExportMrpack(HttpExchange exchange) throws IOException {
+    private void handlePreviewMrpack(HttpExchange exchange) throws IOException {
         WorkspaceModels.WorkspaceState ws = store.load();
-        MrpackBootstrapExporter.ExportedMrpack exported = mrpackExporter.export(
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        MrpackModels.ExportMode mode = MrpackModels.ExportMode.parseOrDefault(query.get("mode"));
+        String requestedVer = query.get("updater_version");
+        MrpackBootstrapExporter.ExportPreview preview = mrpackExporter.preview(
                 new MrpackBootstrapExporter.ExportContext(
                         ws,
                         runtime.effectivePublicBaseUrl(ws),
                         runtime.activeKeyAPublicKey(),
                         runtime.keyBPublicKey(),
                         runtime.configuredUpdaterModJarPath(),
-                        runtime.currentPublishedVersion().orElse(null)
+                        runtime.currentPublishedVersion().orElse(null),
+                        mode,
+                        requestedVer
                 )
         );
+        sendJson(exchange, 200, preview.toJson());
+    }
+
+    private void handleExportMrpack(HttpExchange exchange) throws IOException {
+        WorkspaceModels.WorkspaceState ws = store.load();
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        MrpackModels.ExportMode mode = MrpackModels.ExportMode.parseOrDefault(query.get("mode"));
+        String requestedVer = query.get("updater_version");
+        MrpackBootstrapExporter.ExportedMrpack exported;
+        try {
+            exported = mrpackExporter.export(
+                    new MrpackBootstrapExporter.ExportContext(
+                            ws,
+                            runtime.effectivePublicBaseUrl(ws),
+                            runtime.activeKeyAPublicKey(),
+                            runtime.keyBPublicKey(),
+                            runtime.configuredUpdaterModJarPath(),
+                            runtime.currentPublishedVersion().orElse(null),
+                            mode,
+                            requestedVer
+                    )
+            );
+        } catch (MrpackModels.OfficialUpdaterResolutionException resEx) {
+            int status = switch (resEx.errorCode()) {
+                case PROJECT_ID_NOT_CONFIGURED, UNSUPPORTED_ENVIRONMENT, NO_MATCHING_VERSION -> 409;
+                case UNTRUSTED_METADATA, NETWORK_ERROR -> 502;
+            };
+            sendError(exchange, status, resEx.errorCode().name().toLowerCase(Locale.ROOT), resEx.getMessage());
+            return;
+        }
         exchange.getResponseHeaders().set("Content-Type", "application/x-modrinth-modpack+zip");
         exchange.getResponseHeaders().set("Content-Disposition",
                 "attachment; filename=\"" + exported.filename().replaceAll("[^A-Za-z0-9._-]", "_") + "\"");
+        exchange.getResponseHeaders().set("X-Chiffon-Export-Mode", exported.effectiveMode().wireValue());
+        if (exported.effectiveMode() == MrpackModels.ExportMode.LOCAL_OVERRIDE) {
+            // Strictly pure ASCII header value to avoid JDK HttpServer non-ASCII header issues
+            exchange.getResponseHeaders().set("X-Chiffon-Security-Warning",
+                    MrpackModels.LOCAL_OVERRIDE_HEADER_WARNING_CODE);
+        }
         exchange.sendResponseHeaders(200, exported.zipBytes().length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(exported.zipBytes());

@@ -61,8 +61,13 @@ tasks.register('testPureJava') {
 
 tasks.register('checkModJars') {
     group = 'verification'
-    description = 'Builds and validates all active dual-loader Mod JAR targets.'
-    dependsOn ':mod:1.21.1-neoforge:jar', ':mod:1.21.1-fabric:remapJar'
+    description = 'Builds and validates all 6 active dual-loader Mod JAR targets (1.21.1 / 26.1.2 / 26.3 x NeoForge & Fabric).'
+    dependsOn ':mod:1.21.1-neoforge:jar',
+            ':mod:1.21.1-fabric:remapJar',
+            ':mod:26.1.2-neoforge:jar',
+            ':mod:26.1.2-fabric:jar',
+            ':mod:26.3-neoforge:jar',
+            ':mod:26.3-fabric:jar'
 }
 
 abstract class PackageDistTask extends DefaultTask {
@@ -173,11 +178,22 @@ abstract class PackageDistTask extends DefaultTask {
 
 tasks.register('dist', PackageDistTask) {
     group = 'distribution'
-    description = 'Packages dual-loader player deliverables (NeoForge + Fabric) and admin deliverables with SHA256SUMS.txt into build/dist/chiffon-updater-<version>/.'
-    dependsOn ':mod:1.21.1-neoforge:jar', ':mod:1.21.1-fabric:remapJar', ':cli:toolsJar', ':server:serverJar'
+    description = 'Packages 6-target dual-loader player deliverables (1.21.1/26.1.2/26.3 x NeoForge & Fabric) and admin deliverables with SHA256SUMS.txt into build/dist/chiffon-updater-<version>/.'
+    dependsOn ':mod:1.21.1-neoforge:jar',
+            ':mod:1.21.1-fabric:remapJar',
+            ':mod:26.1.2-neoforge:jar',
+            ':mod:26.1.2-fabric:jar',
+            ':mod:26.3-neoforge:jar',
+            ':mod:26.3-fabric:jar',
+            ':cli:toolsJar',
+            ':server:serverJar'
 
     modJars.from(project(':mod:1.21.1-neoforge').tasks.named('jar').flatMap { it.archiveFile })
     modJars.from(project(':mod:1.21.1-fabric').tasks.named('remapJar').flatMap { it.archiveFile })
+    modJars.from(project(':mod:26.1.2-neoforge').tasks.named('jar').flatMap { it.archiveFile })
+    modJars.from(project(':mod:26.1.2-fabric').tasks.named('jar').flatMap { it.archiveFile })
+    modJars.from(project(':mod:26.3-neoforge').tasks.named('jar').flatMap { it.archiveFile })
+    modJars.from(project(':mod:26.3-fabric').tasks.named('jar').flatMap { it.archiveFile })
     toolsJar.set(project(':cli').tasks.named('toolsJar').flatMap { it.archiveFile })
     serverJar.set(project(':server').tasks.named('serverJar').flatMap { it.archiveFile })
     readmeFile.set(layout.projectDirectory.file('README.md'))

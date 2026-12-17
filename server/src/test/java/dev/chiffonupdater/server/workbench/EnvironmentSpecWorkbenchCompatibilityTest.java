@@ -5,6 +5,7 @@ import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.mod.ModLoaderType;
+import dev.chiffonupdater.core.mrpack.MrpackModels;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -113,7 +114,10 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
                 URI.create("https://pack.example.com"),
                 keyA,
                 null,
-                updaterJar
+                updaterJar,
+                null,
+                MrpackModels.ExportMode.LOCAL_OVERRIDE,
+                null
         ));
 
         JsonValue.JsonObject mrpackIndex = extractMrpackIndex(exported.zipBytes());
@@ -129,8 +133,18 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
                 ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
                 ws.denseDirectories(), ws.ignores(), ws.branding()
         ));
+        // Default MODRINTH_OFFICIAL rejects unsupported 1.7.10 Forge cleanly
+        MrpackModels.OfficialUpdaterResolutionException forgeOffEx = org.junit.jupiter.api.Assertions.assertThrows(
+                MrpackModels.OfficialUpdaterResolutionException.class,
+                () -> exporter.export(new MrpackBootstrapExporter.ExportContext(
+                        forgeWs, URI.create("https://pack.example.com"), keyA, null, updaterJar
+                ))
+        );
+        assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.UNSUPPORTED_ENVIRONMENT, forgeOffEx.errorCode());
+
         MrpackBootstrapExporter.ExportedMrpack exportedForge = exporter.export(new MrpackBootstrapExporter.ExportContext(
-                forgeWs, URI.create("https://pack.example.com"), keyA, null, updaterJar
+                forgeWs, URI.create("https://pack.example.com"), keyA, null, updaterJar,
+                null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
         ));
         JsonValue.JsonObject forgeDeps = (JsonValue.JsonObject) extractMrpackIndex(exportedForge.zipBytes()).get("dependencies");
         assertEquals("1.7.10", ((JsonValue.JsonString) forgeDeps.get("minecraft")).value());
@@ -148,8 +162,17 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
                 ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(),
                 ws.denseDirectories(), ws.ignores(), ws.branding()
         ));
+        MrpackModels.OfficialUpdaterResolutionException vanillaOffEx = org.junit.jupiter.api.Assertions.assertThrows(
+                MrpackModels.OfficialUpdaterResolutionException.class,
+                () -> exporter.export(new MrpackBootstrapExporter.ExportContext(
+                        vanillaWs, URI.create("https://pack.example.com"), keyA, null, updaterJar
+                ))
+        );
+        assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.UNSUPPORTED_ENVIRONMENT, vanillaOffEx.errorCode());
+
         MrpackBootstrapExporter.ExportedMrpack exportedVanilla = exporter.export(new MrpackBootstrapExporter.ExportContext(
-                vanillaWs, URI.create("https://pack.example.com"), keyA, null, updaterJar
+                vanillaWs, URI.create("https://pack.example.com"), keyA, null, updaterJar,
+                null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
         ));
         JsonValue.JsonObject vanillaDeps = (JsonValue.JsonObject) extractMrpackIndex(exportedVanilla.zipBytes()).get("dependencies");
         assertEquals("26.1.2", ((JsonValue.JsonString) vanillaDeps.get("minecraft")).value());

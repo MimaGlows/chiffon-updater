@@ -1,6 +1,6 @@
 {
   "pack": {
     "description": "Chiffon Updater resources",
-    "pack_format": 34
+    ${pack_format_fields}
   }
 }

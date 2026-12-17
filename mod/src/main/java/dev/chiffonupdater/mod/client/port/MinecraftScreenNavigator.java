@@ -17,8 +17,9 @@ import dev.chiffonupdater.mod.client.ui.OptionalItemsScreen;
 import dev.chiffonupdater.mod.client.ui.SourceTrustConfirmScreen;
 import dev.chiffonupdater.mod.client.ui.UpdaterErrorScreen;
 import dev.chiffonupdater.mod.client.ui.UpdaterLoadingScreen;
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
+import dev.chiffonupdater.mod.client.ui.compat.UiLinkCompat;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 
@@ -52,7 +53,10 @@ public final class MinecraftScreenNavigator implements ScreenNavigator {
         if (mc == null) {
             return;
         }
-        Screen parent = mc.screen != null ? mc.screen : resolveTitleScreen();
+        Screen parent = MinecraftScreenCompat.currentScreen(mc);
+        if (parent == null) {
+            parent = resolveTitleScreen();
+        }
         TitleScreen title = resolveTitleScreen();
         Screen target = switch (destination) {
             case TITLE_SCREEN -> title;
@@ -78,7 +82,7 @@ public final class MinecraftScreenNavigator implements ScreenNavigator {
             case MAINTENANCE_MODE -> new MaintenanceModeScreen(controller, title, null);
             case LEGACY_MIGRATION -> new LegacyModMigrationScreen(parent, controller, null, controller.pendingLegacyDetection());
         };
-        mc.execute(() -> mc.setScreen(target));
+        mc.execute(() -> MinecraftScreenCompat.setScreen(mc, target));
     }
 
     @Override
@@ -86,7 +90,7 @@ public final class MinecraftScreenNavigator implements ScreenNavigator {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
             TitleScreen title = resolveTitleScreen();
-            mc.execute(() -> mc.setScreen(title));
+            mc.execute(() -> MinecraftScreenCompat.setScreen(mc, title));
         }
     }
 
@@ -97,8 +101,9 @@ public final class MinecraftScreenNavigator implements ScreenNavigator {
         }
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
-            Screen current = mc.screen != null ? mc.screen : resolveTitleScreen();
-            mc.execute(() -> ConfirmLinkScreen.confirmLinkNow(current, url));
+            Screen active = MinecraftScreenCompat.currentScreen(mc);
+        Screen current = active != null ? active : resolveTitleScreen();
+            mc.execute(() -> UiLinkCompat.confirmLinkNow(current, url));
         }
     }
 }

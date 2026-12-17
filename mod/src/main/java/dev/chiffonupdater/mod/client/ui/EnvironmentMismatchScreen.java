@@ -1,12 +1,13 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.env.EnvironmentChecker;
 import dev.chiffonupdater.mod.client.ui.bg.BackgroundRenderer;
 import dev.chiffonupdater.mod.client.ui.compat.ChiffonBaseScreen;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
+import dev.chiffonupdater.mod.client.ui.compat.UiLinkCompat;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
@@ -92,7 +93,7 @@ public final class EnvironmentMismatchScreen extends ChiffonBaseScreen {
                     Component.translatable("chiffon_updater.button.restore_default_and_retry"),
                     btn -> {
                         controller.restoreDefaultSourceAndRetry();
-                        Minecraft.getInstance().setScreen(
+                        MinecraftScreenCompat.setScreen(
                                 new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundRenderer)
                         );
                     }
@@ -134,7 +135,7 @@ public final class EnvironmentMismatchScreen extends ChiffonBaseScreen {
                     colW,
                     20,
                     Component.translatable("chiffon_updater.env.button.upgrade_guide"),
-                    btn -> ConfirmLinkScreen.confirmLinkNow(this, targetGuide)
+                    btn -> UiLinkCompat.confirmLinkNow(this, targetGuide)
             );
             bottomButtons.add(guideBtn);
             bx += colW + gap;

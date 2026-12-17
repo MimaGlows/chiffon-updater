@@ -301,6 +301,27 @@ export async function renderPublishPage(container, ctx) {
   ));
 
   // ==================== 2. Player One-Click Bootstrap (.mrpack + chiffon URI) ====================
+  let mrpackLocalOverride = false;
+  let lastMrpackPreview = null;
+
+  const mrpackStatusBadgeMount = el('div', { className: 'row' });
+  const mrpackPreviewMount = el('div', { className: 'stack-sm' });
+  const localOverrideWrap = el('div', { className: 'subcard stack-sm hidden' });
+
+  const localOverrideChk = el('input', {
+    type: 'checkbox',
+    checked: false,
+    onChange: async () => {
+      mrpackLocalOverride = localOverrideChk.checked;
+      if (mrpackLocalOverride) {
+        localOverrideWrap.classList.remove('hidden');
+      } else {
+        localOverrideWrap.classList.add('hidden');
+      }
+      await refreshMrpackPreview();
+    }
+  });
+
   const updaterJarFileInput = el('input', {
     type: 'file',
     accept: '.jar',
@@ -311,8 +332,9 @@ export async function renderPublishPage(container, ctx) {
       if (!file) return;
       try {
         await uploadBinary('/api/workbench/setup/updater-mod', file);
-        showToast('已上传客户端更新器 Mod：' + file.name, 'ok');
-        await renderPublishPage(container, ctx);
+        showToast('已上传本地降级用更新器 Mod：' + file.name, 'ok');
+        await ctx.refreshSetupAndHeader();
+        await refreshMrpackPreview();
       } catch (e) {
         showToast(e.message, 'err');
       }
@@ -321,13 +343,13 @@ export async function renderPublishPage(container, ctx) {
 
   const updaterPathInput = el('input', {
     type: 'text',
-    placeholder: '或填写本机 chiffon-updater-1.21.1-0.3.0.jar 路径'
+    placeholder: '或填写本机 chiffon-updater-<mc>-<loader>-0.3.5-rc.1.jar 路径'
   });
 
   const saveUpdaterPathBtn = el('button', {
     type: 'button',
     className: 'btn btn-sm btn-soft',
-    text: '从路径导入 Mod JAR',
+    text: '从路径导入本地 JAR',
     onClick: async () => {
       const p = updaterPathInput.value.trim();
       if (!p) {
@@ -337,8 +359,9 @@ export async function renderPublishPage(container, ctx) {
       try {
         saveUpdaterPathBtn.disabled = true;
         await apiRequest('/api/workbench/setup', { method: 'POST', json: { updater_mod_jar_path: p } });
-        showToast('已配置客户端更新器 Mod JAR', 'ok');
-        await renderPublishPage(container, ctx);
+        showToast('已配置本地降级用更新器 Mod JAR', 'ok');
+        await ctx.refreshSetupAndHeader();
+        await refreshMrpackPreview();
       } catch (e) {
         showToast(e.message, 'err');
       } finally {
@@ -347,14 +370,176 @@ export async function renderPublishPage(container, ctx) {
     }
   });
 
+  localOverrideWrap.appendChild(el('div', {
+    className: 'callout danger-callout',
+    text: '安全警示（本地降级模式 local_override）：勾选此项会将本地 chiffon-updater-*.jar 直接打入 overrides/mods/。在此模式下，玩家启动器无法通过 Modrinth 官方源与官方 SHA-512 校验更新器本体完整性；仅建议用于断网测试或 Modrinth 过审前的预发自测。'
+  }));
+  localOverrideWrap.appendChild(el('div', { className: 'row' },
+    el('button', {
+      type: 'button',
+      className: 'btn btn-soft btn-sm',
+      text: '上传本地 chiffon-updater-*.jar',
+      onClick: () => updaterJarFileInput.click()
+    }),
+    updaterJarFileInput
+  ));
+  localOverrideWrap.appendChild(el('div', { className: 'row' },
+    el('div', { className: 'row-main' }, updaterPathInput),
+    saveUpdaterPathBtn
+  ));
+
+  const refreshPreviewBtn = el('button', {
+    type: 'button',
+    className: 'btn btn-sm btn-soft',
+    text: '刷新官方版本解析',
+    onClick: () => refreshMrpackPreview()
+  });
+
   const downloadMrpackBtn = el('button', {
     type: 'button',
     className: 'btn btn-success',
     text: '一键导出玩家引导包 (.mrpack)',
-    onClick: () => {
-      window.location.href = '/api/workbench/export/mrpack';
+    onClick: async () => {
+      const modeParam = mrpackLocalOverride ? 'local_override' : 'modrinth_official';
+      const url = '/api/workbench/export/mrpack?mode=' + encodeURIComponent(modeParam);
+      try {
+        downloadMrpackBtn.disabled = true;
+        const resp = await window.fetch(url, { method: 'GET', credentials: 'same-origin' });
+        if (!resp.ok) {
+          let errMsg = '导出失败（HTTP ' + resp.status + '）';
+          try {
+            const errJson = await resp.json();
+            if (errJson && errJson.message) {
+              errMsg = errJson.message;
+            }
+          } catch (_) {
+            // ignore non-JSON body
+          }
+          showToast(errMsg, 'err');
+          await refreshMrpackPreview();
+          return;
+        }
+        const blob = await resp.blob();
+        const disp = resp.headers.get('Content-Disposition') || '';
+        const match = /filename="([^"]+)"/.exec(disp);
+        const filename = (match && match[1]) ? match[1] : 'chiffon-modpack.mrpack';
+        const objectUrl = window.URL.createObjectURL(blob);
+        const anchor = el('a', { href: objectUrl, download: filename, className: 'hidden' });
+        document.body.appendChild(anchor);
+        anchor.click();
+        document.body.removeChild(anchor);
+        window.URL.revokeObjectURL(objectUrl);
+        if (resp.headers.get('X-Chiffon-Export-Mode') === 'local_override') {
+          showToast('已导出本地降级引导包（含本地 JAR，未通过 Modrinth 官方源校验）', 'warn');
+        } else {
+          showToast('已导出 Modrinth 官方引用引导包：' + filename, 'ok');
+        }
+      } catch (e) {
+        showToast(e.message || '导出引导包请求失败', 'err');
+      } finally {
+        downloadMrpackBtn.disabled = false;
+      }
     }
   });
+
+  function renderMrpackPreview(preview) {
+    lastMrpackPreview = preview;
+    clearEl(mrpackStatusBadgeMount);
+    clearEl(mrpackPreviewMount);
+
+    if (!preview) {
+      mrpackStatusBadgeMount.appendChild(el('span', { className: 'badge badge-neutral', text: '正在解析官方版本…' }));
+      return;
+    }
+
+    const envLabel = 'MC ' + (preview.mc_version || '-') + ' · ' + loaderDisplayName(preview.loader);
+
+    if (preview.mode === 'local_override') {
+      mrpackStatusBadgeMount.appendChild(el('span', {
+        className: preview.local_jar_available ? 'badge badge-amber' : 'badge badge-neutral',
+        text: preview.local_jar_available
+          ? ('本地降级模式 · ' + (preview.local_jar_filename || '已配置本地 JAR'))
+          : '本地降级模式 · 未配置本地 JAR'
+      }));
+      if (preview.error_message) {
+        mrpackPreviewMount.appendChild(el('div', { className: 'callout warn-callout', text: preview.error_message }));
+      } else {
+        mrpackPreviewMount.appendChild(el('div', {
+          className: 'callout warn-callout',
+          text: '当前将把本地 JAR（' + (preview.local_jar_filename || 'chiffon-updater.jar') + '）打包至 overrides/mods/；目标环境：' + envLabel + '。'
+        }));
+      }
+      return;
+    }
+
+    // Default MODRINTH_OFFICIAL mode
+    if (preview.resolved_official) {
+      const off = preview.resolved_official;
+      mrpackStatusBadgeMount.appendChild(el('span', {
+        className: 'badge badge-green',
+        text: '✓ Modrinth 官方引用 · ' + (off.version_number || '')
+      }));
+      mrpackPreviewMount.appendChild(el('div', { className: 'subcard stack-sm' },
+        el('div', { className: 'kv-grid' },
+          el('div', { className: 'kv-card' },
+            el('div', { className: 'kv-label', text: '命中官方 Modrinth 版本' }),
+            el('div', { className: 'kv-value mono', text: (off.version_number || '-') + ' (' + (off.version_type || 'release') + ')' })
+          ),
+          el('div', { className: 'kv-card' },
+            el('div', { className: 'kv-label', text: '适用目标环境' }),
+            el('div', { className: 'kv-value mono', text: envLabel })
+          ),
+          el('div', { className: 'kv-card' },
+            el('div', { className: 'kv-label', text: '官方更新器文件名 / 大小' }),
+            el('div', { className: 'kv-value mono', text: (off.filename || '-') + ' · ' + formatBytes(off.file_size || 0) })
+          )
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: '官方 SHA-512 校验摘要（写入 modrinth.index.json，overrides/mods/ 零内置 JAR）' }),
+          el('div', { className: 'uri-box' },
+            el('span', { className: 'uri-text mono', text: off.sha512 || '-' }),
+            el('button', {
+              type: 'button',
+              className: 'btn btn-sm btn-soft',
+              text: '复制摘要',
+              onClick: () => copyText(off.sha512 || '', '已复制官方 SHA-512 摘要')
+            })
+          )
+        )
+      ));
+      if (preview.error_message) {
+        mrpackPreviewMount.appendChild(el('div', { className: 'callout warn-callout', text: preview.error_message }));
+      }
+    } else {
+      mrpackStatusBadgeMount.appendChild(el('span', {
+        className: 'badge badge-amber',
+        text: preview.error_code === 'project_id_not_configured'
+          ? '预发占位构建 · 尚未绑定正式 Modrinth ID'
+          : (preview.environment_supported ? '官方版本解析受阻' : '当前环境暂不支持游戏内 Mod')
+      }));
+      mrpackPreviewMount.appendChild(el('div', {
+        className: 'callout warn-callout',
+        text: (preview.error_message || '无法解析 Modrinth 官方更新器版本。')
+          + (preview.supported_targets && preview.supported_targets.length > 0
+            ? (' 当前游戏内 Mod 支持矩阵：' + preview.supported_targets.join(' / ') + '。')
+            : '')
+      }));
+    }
+  }
+
+  async function refreshMrpackPreview() {
+    const modeParam = mrpackLocalOverride ? 'local_override' : 'modrinth_official';
+    try {
+      refreshPreviewBtn.disabled = true;
+      const preview = await apiRequest('/api/workbench/export/mrpack/preview?mode=' + encodeURIComponent(modeParam), { method: 'GET' });
+      renderMrpackPreview(preview);
+    } catch (e) {
+      clearEl(mrpackPreviewMount);
+      mrpackPreviewMount.appendChild(el('div', { className: 'callout danger-callout', text: '预览官方版本失败：' + e.message }));
+    } finally {
+      refreshPreviewBtn.disabled = false;
+    }
+  }
 
   container.appendChild(el('div', { className: 'card stack-md' },
     el('div', { className: 'card-header' },
@@ -362,35 +547,27 @@ export async function renderPublishPage(container, ctx) {
         el('h3', { className: 'card-title', text: '玩家一键引导包（.mrpack）与引导链接' }),
         el('p', {
           className: 'card-desc',
-          text: '将导出的 .mrpack 发到群里，新玩家拖进 HMCL / PCL2 / Prism 启动器即可自动安装更新器与连接配置，首次启动自动拉齐整合包。'
+          text: '默认采用 Modrinth 官方引用模式：modrinth.index.json 写入官方下载链接与官方 SHA-512，overrides/mods/ 保持干净无内置 JAR；玩家拖入 HMCL / PCL2 / Prism 启动器即可自动安全拉取。'
         })
       ),
-      setup.updater_mod_jar_configured
-        ? el('span', { className: 'badge badge-green', text: '✓ 已配置更新器 Mod JAR' })
-        : el('span', { className: 'badge badge-amber', text: '需先上传 chiffon-updater-*.jar' })
+      mrpackStatusBadgeMount
     ),
-    el('div', { className: 'callout info-callout', text: '说明：导出的 .mrpack 是轻量级「玩家引导包」（内含更新器 Mod、连接配置与首屏品牌素材，不含全部模组本体）；玩家在启动器导入后首次启动游戏，更新器会自动验签并拉取全部模组与配置。' }),
-    (!setup.updater_mod_jar_configured || !setup.current_published_version)
+    el('div', { className: 'callout info-callout', text: '说明：导出的 .mrpack 是轻量级「玩家引导包」（默认仅引用 Modrinth 官方更新器 + 内含连接配置与首屏品牌素材）；玩家首次启动游戏时自动验签并同步完整整合包。' }),
+    (!setup.current_published_version)
       ? el('div', {
           className: 'callout warn-callout',
-          text: '发包前检查：'
-            + (!setup.updater_mod_jar_configured ? '尚未上传 chiffon-updater-*.jar（导出的引导包将不含更新器 Mod）；' : '')
-            + (!setup.current_published_version ? '尚未完成首次发布（请先点击上方「一键发布」再发给玩家，以免首次同步 404）。' : '')
+          text: '发包前检查：尚未完成首次发布（请先点击上方「一键发布」再发给玩家，以免首次同步 404）。'
         })
       : null,
-    el('div', { className: 'row' },
-      el('button', {
-        type: 'button',
-        className: 'btn btn-soft',
-        text: '上传 chiffon-updater-*.jar',
-        onClick: () => updaterJarFileInput.click()
-      }),
-      updaterJarFileInput,
-      downloadMrpackBtn
+    mrpackPreviewMount,
+    el('label', { className: 'check-row' },
+      localOverrideChk,
+      el('span', { text: '本地测试 / 离线降级：改用本地 JAR 写入 overrides/mods/（不推荐用于正式发包）' })
     ),
+    localOverrideWrap,
     el('div', { className: 'row' },
-      el('div', { className: 'row-main' }, updaterPathInput),
-      saveUpdaterPathBtn
+      downloadMrpackBtn,
+      refreshPreviewBtn
     ),
     setup.bootstrap_uri
       ? el('div', { className: 'field' },
@@ -410,6 +587,8 @@ export async function renderPublishPage(container, ctx) {
           text: '尚未生成引导链接，请先在右上角「首次配置向导」中填写对外更新地址并初始化签名密钥。'
         })
   ));
+
+  refreshMrpackPreview();
 
   // ==================== 3. Production Ops & Deploy-Kit Panel (All /api/admin/* + Deploy Kit) ====================
   const opsBodyMount = el('div', { className: 'stack-md' });

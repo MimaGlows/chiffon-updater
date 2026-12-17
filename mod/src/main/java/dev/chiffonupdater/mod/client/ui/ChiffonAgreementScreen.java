@@ -1,12 +1,13 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.manifest.AgreementManifest;
 import dev.chiffonupdater.mod.client.ui.bg.BackgroundRenderer;
 import dev.chiffonupdater.mod.client.ui.compat.ChiffonBaseScreen;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
+import dev.chiffonupdater.mod.client.ui.compat.UiLinkCompat;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
@@ -106,7 +107,7 @@ public final class ChiffonAgreementScreen extends ChiffonBaseScreen {
                         Component.literal(label),
                         btn -> {
                             if ("https".equalsIgnoreCase(link.url().getScheme())) {
-                                ConfirmLinkScreen.confirmLinkNow(this, link.url());
+                                UiLinkCompat.confirmLinkNow(this, link.url());
                             }
                         }
                 ));
@@ -152,7 +153,7 @@ public final class ChiffonAgreementScreen extends ChiffonBaseScreen {
                         if (backgroundRenderer != null) {
                             backgroundRenderer.onAgreementStateChanged(true);
                         }
-                        Minecraft.getInstance().setScreen(parentScreen);
+                        MinecraftScreenCompat.setScreen(parentScreen);
                     },
                     true
             ));
@@ -168,7 +169,7 @@ public final class ChiffonAgreementScreen extends ChiffonBaseScreen {
     @Override
     public void onClose() {
         if (readOnlyMode) {
-            Minecraft.getInstance().setScreen(parentScreen);
+            MinecraftScreenCompat.setScreen(parentScreen);
         }
     }
 

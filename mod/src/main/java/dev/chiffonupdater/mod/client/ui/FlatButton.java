@@ -2,7 +2,11 @@ package dev.chiffonupdater.mod.client.ui;
 
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
 import net.minecraft.client.Minecraft;
+//? if >=26.1 {
+/*import net.minecraft.client.gui.GuiGraphicsExtractor;
+*///?} else {
 import net.minecraft.client.gui.GuiGraphics;
+//?}
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.network.chat.Component;
 
@@ -36,9 +40,19 @@ public final class FlatButton extends Button {
         this.primaryAccent = primaryAccent;
     }
 
+    //? if >=26.1 {
+    /*@Override
+    protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        renderButtonContent(UiCanvasAdapter.wrap(graphics, Minecraft.getInstance().font));
+    }
+    *///?} else {
     @Override
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        UiCanvasAdapter canvas = UiCanvasAdapter.wrap(graphics, Minecraft.getInstance().font);
+        renderButtonContent(UiCanvasAdapter.wrap(graphics, Minecraft.getInstance().font));
+    }
+    //?}
+
+    private void renderButtonContent(UiCanvasAdapter canvas) {
         boolean hoveredOrFocused = this.active && (this.isHovered() || this.isFocused());
         int fill;
         int border;

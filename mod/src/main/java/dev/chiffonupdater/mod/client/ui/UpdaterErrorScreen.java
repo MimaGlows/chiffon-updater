@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.platform.OsFolderOpener;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.client.runtime.UpdaterDiagnosticFormatter;
@@ -113,7 +114,7 @@ public final class UpdaterErrorScreen extends ChiffonBaseScreen {
                 btn -> {
                     // FR-5.10: Manual retry resets RestartLoopGuard counter
                     controller.retryFromError(true);
-                    Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
+                    MinecraftScreenCompat.setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
                 },
                 true
         ));
@@ -127,7 +128,7 @@ public final class UpdaterErrorScreen extends ChiffonBaseScreen {
                 Component.translatable("chiffon_updater.button.repair"),
                 btn -> {
                     controller.startRepair();
-                    Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
+                    MinecraftScreenCompat.setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
                 }
         ));
 
@@ -205,7 +206,7 @@ public final class UpdaterErrorScreen extends ChiffonBaseScreen {
                             if (backgroundManager != null) {
                                 backgroundManager.close();
                             }
-                            Minecraft.getInstance().setScreen(parentTitleScreen);
+                            MinecraftScreenCompat.setScreen(parentTitleScreen);
                         }
                     },
                     true
@@ -228,7 +229,7 @@ public final class UpdaterErrorScreen extends ChiffonBaseScreen {
                     Component.translatable("chiffon_updater.button.restore_default_and_retry"),
                     btn -> {
                         controller.restoreDefaultSourceAndRetry();
-                        Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
+                        MinecraftScreenCompat.setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen, backgroundManager));
                     }
             ));
             topRightBtnH = (topBtnY - (panelY + pad)) + TOP_ACTION_BTN_H;
@@ -244,7 +245,7 @@ public final class UpdaterErrorScreen extends ChiffonBaseScreen {
                     btnWidth,
                     TOP_ACTION_BTN_H,
                     Component.translatable("chiffon_updater.button.reconfigure_source"),
-                    btn -> Minecraft.getInstance().setScreen(
+                    btn -> MinecraftScreenCompat.setScreen(
                             new ChiffonSetupWizardScreen(this, parentTitleScreen, controller, true)
                     )
             ));

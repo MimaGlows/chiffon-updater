@@ -62,10 +62,10 @@
 - **M2（服务器身份协议与 `:core` 跨仓发布）**：纯 Java `MinecraftSlpClient`、`chiffon.json` v1 `launcher` 指针、Key A 签名 L0 `chiffon-launcher.json`、L2 `/api/v1/status`（TTL + Single-Flight + Velocity `primary` + 维护联动）、`:core` `maven-publish`（`dev.chiffonupdater:chiffon-core:0.3.0`）与 `docs/protocol/` 黄金测试向量。
 - **M3（工作台与客户端收官）**：工作台全时代环境与分片包可视控制、新增「服务器首页与状态（L0 / L2）」编辑页与本机 SLP 诊断、NeoForge 客户端「首次使用强制信任确认屏」（与服主条款单屏分区防连弹）、以及 `-Dchiffon.managedByLauncher=true` 静默旁路。
 
-### `v0.3.x`（现代主流版客户端扩充）
-- **NeoForge 现代新版本矩阵**：基于稳定 `:core` 基座持续跟进现代 Minecraft 主版本（如 `1.21.4+` / `26.x`），保持同一套工作台与服务端零改动分发。
-- **Fabric 客户端 Mod 适配（`:fabric`）**：复用 `:core` 全部验签、分片下载、信任确认与事务提交逻辑，仅实现轻量 Fabric UI/生命周期壳层，补齐现代主流双加载器游戏内更新体验。
-- **工作台与 CLI 体验打磨**：更丰富的多 Profile 批量发布辅助、增量分片复用统计与诊断导出。
+### `v0.3.5`（当前里程碑 — 6 目标双加载器全矩阵与公开仓供应链加固）
+- **M1（纯 Java 21 `:client-common` 抽离与统一画板）**：抽离零 MC/加载器依赖的 `:client-common`（控制器、端口接口、共享布局与 331 条中英双语唯一真相源），客户端 16 个业务界面统一收束至 `ChiffonBaseScreen` + `UiCanvasAdapter`。
+- **M2A / M2B（Gradle 9.7.1 + Stonecutter 0.10.1 六目标全矩阵）**：一次性交付 **`1.21.1` / `26.1.2` / `26.3` × NeoForge & Fabric** 共 6 份零外部前置玩家 Mod JAR；Fabric 全线落地路线 A（100% 纯 Mixin + 条件化自挂载资源包，零 Fabric API 外部依赖与零 JiJ 内嵌）及方案 5-2 专用服务端安全休眠。
+- **M3（`.mrpack` Modrinth 官方引用 + `:cli export-mrpack` + CI/Attestations/CodeQL）**：将 `.mrpack` 装配器下沉至 `:core`，默认写入硬编码官方 `project_id` 的规范 `cdn.modrinth.com` URL 与 `SHA-512`/`SHA-1` 双哈希（含防镜像投毒校验与显式 `local_override` 降级流）；单机工作台与 `:cli export-mrpack` 共享同一装配器；公开仓落地 GitHub Actions CI、Tag 自动发版 + Artifact Attestations 构建来源证明与免费 CodeQL 扫描。
 
 ### `v0.4.0+`（独立仓库 `chiffon-launcher` 启航）
 - 在独立仓库启动 **Chiffon Launcher**，直接消费 `dev.chiffonupdater:chiffon-core` 与 `docs/protocol/` 冻结契约（零逻辑分叉）。

@@ -11,11 +11,11 @@ import dev.chiffonupdater.mod.client.ui.ChiffonIconButton;
 import dev.chiffonupdater.mod.client.ui.ChiffonSetupWizardScreen;
 import dev.chiffonupdater.mod.client.ui.ChiffonUpdaterMenuScreen;
 import dev.chiffonupdater.mod.client.ui.UpdaterLoadingScreen;
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
 import dev.chiffonupdater.mod.fabric.client.port.FabricPlatformEnvironment;
 import dev.chiffonupdater.mod.fabric.mixin.ScreenAccessor;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.screens.Screen;
@@ -25,10 +25,11 @@ import net.minecraft.network.chat.Component;
 import java.util.List;
 
 /**
- * Pure-Mixin Fabric client coordinator mirroring NeoForge {@code ClientBootstrap} without any Fabric API dependency.
+ * Pure-Mixin Fabric client coordinator shared across 1.21.1, 26.1.2, and 26.3 without any Fabric API dependency.
  *
- * <p>Coordinates startup gate screen interception (with reentrancy protection), top-right {@link ChiffonIconButton}
- * injection, high-priority anti-FancyMenu click interception, and TitleScreen toast rendering.
+ * <p>Strictly free of era-specific GUI/Input types ({@code GuiGraphics}, {@code GuiGraphicsExtractor},
+ * {@code MouseButtonEvent}, or legacy {@code mouseClicked(double, double, int)}); all era-sensitive
+ * widget dispatch and canvas wrapping go through {@link FabricUiEventBridge} and {@link UiCanvasAdapter}.
  */
 public final class FabricClientBootstrap {
     private static volatile FabricClientBootstrap INSTANCE;
@@ -120,7 +121,6 @@ public final class FabricClientBootstrap {
     }
 
     private void injectTitleScreenIcon(TitleScreen titleScreen) {
-        // Avoid duplicate injection if a mod calls TitleScreen.init() twice without clearing widgets
         for (GuiEventListener existing : titleScreen.children()) {
             if (existing instanceof ChiffonIconButton existingBtn) {
                 this.activeTitleScreen = titleScreen;
@@ -139,12 +139,11 @@ public final class FabricClientBootstrap {
                 bounds[0],
                 bounds[1],
                 bounds[2],
-                () -> Minecraft.getInstance().setScreen(new ChiffonUpdaterMenuScreen(titleScreen, controller))
+                () -> MinecraftScreenCompat.setScreen(new ChiffonUpdaterMenuScreen(titleScreen, controller))
         );
         ((ScreenAccessor) (Object) titleScreen).chiffon$addRenderableWidget(iconButton);
         List<AbstractWidget> injected = List.of(iconButton);
 
-        // Diagnose any overlapping widgets registered by other UI mods (e.g. FancyMenu overlays)
         for (GuiEventListener existing : titleScreen.children()) {
             if (!(existing instanceof AbstractWidget widget) || injected.contains(widget)) {
                 continue;
@@ -167,8 +166,6 @@ public final class FabricClientBootstrap {
 
     /**
      * High-priority left-click interceptor invoked before Screen/FancyMenu dispatch (UI-002 / REQ-MENU-001).
-     *
-     * @return {@code true} if the click was consumed by our injected TitleScreen icon button.
      */
     public static boolean onMouseButtonPressedPre(Screen screen, double mouseX, double mouseY, int button) {
         FabricClientBootstrap inst = INSTANCE;
@@ -180,7 +177,7 @@ public final class FabricClientBootstrap {
         }
         for (AbstractWidget btn : inst.activeTitleButtons) {
             if (btn.visible && btn.active && btn.isMouseOver(mouseX, mouseY)) {
-                if (btn.mouseClicked(mouseX, mouseY, 0)) {
+                if (FabricUiEventBridge.dispatchLeftClick(btn, mouseX, mouseY)) {
                     return true;
                 }
             }
@@ -188,23 +185,21 @@ public final class FabricClientBootstrap {
         return false;
     }
 
-    public static void onTitleScreenRenderPost(TitleScreen titleScreen, GuiGraphics guiGraphics) {
+    public static void onTitleScreenRenderPost(TitleScreen titleScreen, UiCanvasAdapter canvas) {
         FabricClientBootstrap inst = INSTANCE;
-        if (inst == null || titleScreen == null || guiGraphics == null || !inst.controller.isGateCleared()) {
+        if (inst == null || titleScreen == null || canvas == null || !inst.controller.isGateCleared()) {
             return;
         }
-        inst.renderTitleToast(titleScreen, guiGraphics);
+        inst.renderTitleToast(titleScreen, canvas);
     }
 
-    private void renderTitleToast(TitleScreen titleScreen, GuiGraphics guiGraphics) {
+    private void renderTitleToast(TitleScreen titleScreen, UiCanvasAdapter canvas) {
         String pendingToastKey = controller.consumePendingTitleToastKey();
         if (pendingToastKey != null) {
             this.activeToastText = Component.translatable(pendingToastKey).getString();
             this.activeToastExpireMs = System.currentTimeMillis() + 3800L;
         }
         if (activeToastText != null && System.currentTimeMillis() < activeToastExpireMs) {
-            Minecraft mc = Minecraft.getInstance();
-            UiCanvasAdapter canvas = UiCanvasAdapter.wrap(guiGraphics, mc.font);
             int tw = canvas.textWidth(activeToastText) + 18;
             int tx = (titleScreen.width - tw) / 2;
             int ty = 10;

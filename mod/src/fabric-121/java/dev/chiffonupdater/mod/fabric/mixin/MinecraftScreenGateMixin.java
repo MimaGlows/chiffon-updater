@@ -9,8 +9,8 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
 /**
- * Intercepts {@link Minecraft#setScreen(Screen)} before {@code Screen.init()} to enforce Chiffon's
- * startup update gate equivalently to NeoForge {@code ScreenEvent.Opening}.
+ * Intercepts {@link Minecraft#setScreen(Screen)} on Minecraft 1.21.1 before {@code Screen.init()}
+ * to enforce Chiffon's startup update gate equivalently to NeoForge {@code ScreenEvent.Opening}.
  */
 @Mixin(Minecraft.class)
 public abstract class MinecraftScreenGateMixin {

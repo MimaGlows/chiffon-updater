@@ -2,19 +2,18 @@ package dev.chiffonupdater.mod.neoforge.server;
 
 import dev.chiffonupdater.client.runtime.DedicatedServerSleepGuard;
 import dev.chiffonupdater.core.ChiffonCore;
+import dev.chiffonupdater.mod.neoforge.NeoForgeLoaderCompat;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.loading.FMLPaths;
 import org.slf4j.LoggerFactory;
 
 import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /**
- * Dedicated-server-only entry point ({@code dist = Dist.DEDICATED_SERVER}).
+ * Dedicated-server-only entry point ({@code dist = Dist.DEDICATED_SERVER}), shared across 1.21.1 and 26.x.
  *
- * <p>Strictly isolated from all Minecraft client UI/Screen classes. Delegates safe-sleep logic to
- * {@link DedicatedServerSleepGuard} in {@code :client-common}.
+ * <p>Strictly isolated from all Minecraft client UI/Screen classes.
  */
 @Mod(value = ChiffonCore.MOD_ID, dist = Dist.DEDICATED_SERVER)
 public final class ChiffonDedicatedServerEntry {
@@ -22,7 +21,7 @@ public final class ChiffonDedicatedServerEntry {
 
     public ChiffonDedicatedServerEntry() {
         var logger = LoggerFactory.getLogger(ChiffonCore.MOD_ID);
-        checkConfigAndSleepSafely(FMLPaths.GAMEDIR.get(), logger::info);
+        checkConfigAndSleepSafely(NeoForgeLoaderCompat.gameDir(), logger::info);
     }
 
     public static boolean checkConfigAndSleepSafely(Path gameDir, Consumer<String> logSink) {

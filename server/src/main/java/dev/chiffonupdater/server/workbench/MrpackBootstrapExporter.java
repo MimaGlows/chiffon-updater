@@ -7,16 +7,24 @@ import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.config.UpdaterConfigWriter;
 import dev.chiffonupdater.core.config.VerifyConfig;
 import dev.chiffonupdater.core.crypto.TrustedKey;
+import dev.chiffonupdater.core.env.EnvironmentSpec;
+import dev.chiffonupdater.core.env.LoaderSpec;
 import dev.chiffonupdater.core.json.JsonValue;
-import dev.chiffonupdater.core.json.JsonWriter;
 import dev.chiffonupdater.core.modrinth.ModrinthClientConfig;
+import dev.chiffonupdater.core.mrpack.ChiffonOfficialReleaseSpec;
+import dev.chiffonupdater.core.mrpack.ModrinthOfficialUpdaterResolver;
+import dev.chiffonupdater.core.mrpack.MrpackBootstrapAssembler;
+import dev.chiffonupdater.core.mrpack.MrpackModels;
+import dev.chiffonupdater.core.mrpack.MrpackModels.ExportMode;
+import dev.chiffonupdater.core.mrpack.MrpackModels.MrpackExportRequest;
+import dev.chiffonupdater.core.mrpack.MrpackModels.MrpackExportResult;
+import dev.chiffonupdater.core.mrpack.MrpackModels.OfficialUpdaterResolutionException;
+import dev.chiffonupdater.core.mrpack.MrpackModels.OverrideEntry;
+import dev.chiffonupdater.core.mrpack.MrpackModels.ResolvedOfficialUpdater;
 import dev.chiffonupdater.core.packwiz.PackUrlEncoder;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -24,23 +32,20 @@ import java.security.PublicKey;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
+import java.util.OptionalInt;
 
 /**
- * Pure Java 21 {@link ZipOutputStream} exporter generating a standard Modrinth {@code .mrpack}
- * player one-click bootstrap archive:
- * <ul>
- *   <li>{@code modrinth.index.json} (Minecraft + NeoForge dependency declaration)</li>
- *   <li>{@code overrides/config/chiffon-updater.json} (validated via {@link UpdaterConfigWriter}, auto-populated
- *       with {@code release_url}, Key A, Key B, {@code allow_signed_http}, {@code allow_offline_fallback},
- *       {@code allowed_hosts}, {@code branding}, and {@code background})</li>
- *   <li>{@code overrides/mods/<chiffon-updater.jar>} (loaded from configured server path or workspace {@code assets/updater-mod/})</li>
- *   <li>Optional first-screen overrides (logo/icon/slideshow images and manually un-ignored {@code options.txt})</li>
- * </ul>
+ * Thin {@code :server} workbench adapter over {@code :core}'s {@link MrpackBootstrapAssembler} and
+ * {@link ModrinthOfficialUpdaterResolver}.
+ *
+ * <p>Defaults strictly to {@link ExportMode#MODRINTH_OFFICIAL} (writing the canonical Modrinth official
+ * reference + dual hashes into {@code modrinth.index.json} and zero {@code chiffon-updater*.jar} under
+ * {@code overrides/mods/}). Local JAR bundling occurs ONLY when {@link ExportMode#LOCAL_OVERRIDE} is
+ * explicitly requested.
  */
 public final class MrpackBootstrapExporter {
     public record ExportContext(
@@ -49,8 +54,26 @@ public final class MrpackBootstrapExporter {
             TrustedKey keyA,
             PublicKey keyB,
             Path configuredUpdaterModJarPath,
-            String publishedVersionOverride
+            String publishedVersionOverride,
+            ExportMode mode,
+            String requestedOfficialVersion
     ) {
+        public ExportContext {
+            mode = mode != null ? mode : ExportMode.MODRINTH_OFFICIAL;
+        }
+
+        public ExportContext(
+                WorkspaceModels.WorkspaceState workspace,
+                URI publicBaseUrl,
+                TrustedKey keyA,
+                PublicKey keyB,
+                Path configuredUpdaterModJarPath,
+                String publishedVersionOverride
+        ) {
+            this(workspace, publicBaseUrl, keyA, keyB, configuredUpdaterModJarPath,
+                    publishedVersionOverride, ExportMode.MODRINTH_OFFICIAL, null);
+        }
+
         public ExportContext(
                 WorkspaceModels.WorkspaceState workspace,
                 URI publicBaseUrl,
@@ -58,20 +81,154 @@ public final class MrpackBootstrapExporter {
                 PublicKey keyB,
                 Path configuredUpdaterModJarPath
         ) {
-            this(workspace, publicBaseUrl, keyA, keyB, configuredUpdaterModJarPath, null);
+            this(workspace, publicBaseUrl, keyA, keyB, configuredUpdaterModJarPath,
+                    null, ExportMode.MODRINTH_OFFICIAL, null);
         }
     }
 
     public record ExportedMrpack(
             String filename,
-            byte[] zipBytes
+            byte[] zipBytes,
+            ExportMode effectiveMode,
+            Optional<ResolvedOfficialUpdater> resolvedOfficialUpdater,
+            List<String> securityWarnings
     ) {
+        public ExportedMrpack {
+            Objects.requireNonNull(filename, "filename");
+            Objects.requireNonNull(zipBytes, "zipBytes");
+            effectiveMode = effectiveMode != null ? effectiveMode : ExportMode.MODRINTH_OFFICIAL;
+            resolvedOfficialUpdater = Objects.requireNonNullElse(resolvedOfficialUpdater, Optional.empty());
+            securityWarnings = List.copyOf(Objects.requireNonNullElse(securityWarnings, List.of()));
+        }
+    }
+
+    public record ExportPreview(
+            ExportMode mode,
+            String mcVersion,
+            String loaderType,
+            String loaderVersion,
+            boolean environmentSupported,
+            boolean officialProjectIdConfigured,
+            List<String> supportedTargets,
+            boolean localJarAvailable,
+            String localJarFilename,
+            Optional<ResolvedOfficialUpdater> resolvedOfficial,
+            String errorCode,
+            String errorMessage,
+            List<String> securityWarnings,
+            boolean exportReady
+    ) {
+        public JsonValue.JsonObject toJson() {
+            Map<String, JsonValue> obj = new LinkedHashMap<>();
+            obj.put("mode", new JsonValue.JsonString(mode.wireValue()));
+            obj.put("mc_version", WorkspaceModels.strOrNull(mcVersion));
+            obj.put("loader", WorkspaceModels.strOrNull(loaderType));
+            obj.put("loader_version", WorkspaceModels.strOrNull(loaderVersion));
+            obj.put("environment_supported", JsonValue.JsonBoolean.of(environmentSupported));
+            obj.put("official_project_id_configured", JsonValue.JsonBoolean.of(officialProjectIdConfigured));
+            obj.put("supported_targets", new JsonValue.JsonArray(
+                    supportedTargets.stream().<JsonValue>map(JsonValue.JsonString::new).toList()));
+            obj.put("local_jar_available", JsonValue.JsonBoolean.of(localJarAvailable));
+            obj.put("local_jar_filename", WorkspaceModels.strOrNull(localJarFilename));
+            obj.put("resolved_official", resolvedOfficial.map(ResolvedOfficialUpdater::toPreviewJson)
+                    .<JsonValue>map(v -> v).orElse(JsonValue.JsonNull.INSTANCE));
+            obj.put("error_code", WorkspaceModels.strOrNull(errorCode));
+            obj.put("error_message", WorkspaceModels.strOrNull(errorMessage));
+            obj.put("security_warnings", new JsonValue.JsonArray(
+                    securityWarnings.stream().<JsonValue>map(JsonValue.JsonString::new).toList()));
+            obj.put("export_ready", JsonValue.JsonBoolean.of(exportReady));
+            return new JsonValue.JsonObject(obj);
+        }
     }
 
     private final WorkspaceStore store;
+    private volatile ModrinthOfficialUpdaterResolver officialResolver;
 
     public MrpackBootstrapExporter(WorkspaceStore store) {
+        this(store, new ModrinthOfficialUpdaterResolver());
+    }
+
+    public MrpackBootstrapExporter(WorkspaceStore store, ModrinthOfficialUpdaterResolver officialResolver) {
         this.store = Objects.requireNonNull(store, "store");
+        this.officialResolver = Objects.requireNonNull(officialResolver, "officialResolver");
+    }
+
+    /**
+     * Replaces the resolver in offline unit tests (package-private + test-only hook).
+     */
+    public void setOfficialResolverForTesting(ModrinthOfficialUpdaterResolver resolver) {
+        this.officialResolver = Objects.requireNonNull(resolver, "resolver");
+    }
+
+    public ExportPreview preview(ExportContext ctx) {
+        Objects.requireNonNull(ctx, "ctx");
+        WorkspaceModels.WorkspaceState ws = Objects.requireNonNull(ctx.workspace(), "workspace");
+        String mcVersion = ws.pack().mcVersion();
+        var loaderType = ws.pack().loaderType();
+        String loaderVersion = ws.pack().loaderVersion();
+        boolean envSupported = ChiffonOfficialReleaseSpec.isInGameModSupported(mcVersion, loaderType);
+        boolean configured = officialResolver.isOfficialProjectIdConfigured();
+        List<String> targets = ChiffonOfficialReleaseSpec.supportedTargets().stream()
+                .map(ChiffonOfficialReleaseSpec.SupportedTarget::label)
+                .toList();
+
+        Path localJar = null;
+        String localJarName = null;
+        try {
+            localJar = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
+            if (localJar != null && localJar.getFileName() != null) {
+                localJarName = localJar.getFileName().toString();
+            }
+        } catch (IOException ignored) {
+            // Treated as unavailable in preview
+        }
+
+        if (ctx.mode() == ExportMode.LOCAL_OVERRIDE) {
+            List<String> warnings = List.of(MrpackModels.LOCAL_OVERRIDE_SECURITY_WARNING);
+            if (localJar == null) {
+                return new ExportPreview(
+                        ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
+                        envSupported, configured, targets, false, null, Optional.empty(),
+                        "local_updater_jar_missing",
+                        "已勾选本地离线降级模式，但尚未上传或配置本地 chiffon-updater-*.jar。",
+                        warnings, false
+                );
+            }
+            boolean ready = ctx.publicBaseUrl() != null && ctx.keyA() != null;
+            return new ExportPreview(
+                    ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
+                    envSupported, configured, targets, true, localJarName, Optional.empty(),
+                    ready ? null : "bootstrap_not_initialized",
+                    ready ? null : "请先在「首次配置向导」中填写对外更新地址并初始化签名密钥。",
+                    warnings, ready
+            );
+        }
+
+        // Default MODRINTH_OFFICIAL mode preview
+        try {
+            String mirrorHost = resolveWhitelistedMirrorHost(ws.setup().modrinthMirrorHost());
+            ResolvedOfficialUpdater resolved = officialResolver.resolve(
+                    mcVersion, loaderType, ctx.requestedOfficialVersion(), mirrorHost
+            );
+            boolean ready = ctx.publicBaseUrl() != null && ctx.keyA() != null;
+            return new ExportPreview(
+                    ExportMode.MODRINTH_OFFICIAL, mcVersion, loaderType.jsonValue(), loaderVersion,
+                    envSupported, configured, targets, localJar != null, localJarName,
+                    Optional.of(resolved),
+                    ready ? null : "bootstrap_not_initialized",
+                    ready ? null : "请先在「首次配置向导」中填写对外更新地址并初始化签名密钥。",
+                    List.of(), ready
+            );
+        } catch (OfficialUpdaterResolutionException ex) {
+            return new ExportPreview(
+                    ExportMode.MODRINTH_OFFICIAL, mcVersion, loaderType.jsonValue(), loaderVersion,
+                    envSupported, configured, targets, localJar != null, localJarName,
+                    Optional.empty(),
+                    ex.errorCode().name().toLowerCase(Locale.ROOT),
+                    ex.getMessage(),
+                    List.of(), false
+            );
+        }
     }
 
     public ExportedMrpack export(ExportContext ctx) throws IOException {
@@ -131,64 +288,98 @@ public final class MrpackBootstrapExporter {
         );
         byte[] updaterConfigBytes = UpdaterConfigWriter.toValidatedPrettyBytes(updaterConfig);
 
-        // Locate chiffon-updater mod JAR (workspace uploaded asset takes precedence, fallback to ServerConfig path)
-        Path modJarPath = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
+        EnvironmentSpec envSpec = EnvironmentSpec.standardized(
+                ws.pack().mcVersion(),
+                new LoaderSpec(ws.pack().loaderType(), ws.pack().loaderVersion() != null ? ws.pack().loaderVersion() : ""),
+                OptionalInt.of(ws.pack().effectiveJavaMajor()),
+                Optional.empty()
+        );
 
         String effectiveVersion = (ctx.publishedVersionOverride() != null && !ctx.publishedVersionOverride().isBlank())
                 ? ctx.publishedVersionOverride().trim()
                 : ws.pack().version();
-        byte[] indexJsonBytes = buildModrinthIndexJson(ws, effectiveVersion);
 
-        ByteArrayOutputStream baos = new ByteArrayOutputStream(64 * 1024);
-        try (ZipOutputStream zos = new ZipOutputStream(baos)) {
-            writeBytesEntry(zos, "modrinth.index.json", indexJsonBytes);
-            writeBytesEntry(zos, "overrides/config/chiffon-updater.json", updaterConfigBytes);
+        List<OverrideEntry> extraOverrides = collectExtraOverrides(ws);
 
-            if (modJarPath != null) {
-                String jarName = WorkspaceStore.sanitizeFilename(modJarPath.getFileName().toString());
-                writeFileEntry(zos, "overrides/mods/" + jarName, modJarPath);
-            }
-
-            // First-screen branding images (logo, icon, slideshow)
-            writeBrandingOverrideIfPresent(zos, ws.branding().logoAssetRelPath());
-            writeBrandingOverrideIfPresent(zos, ws.branding().iconAssetRelPath());
-            for (String img : ws.branding().slideshowImages()) {
-                writeBrandingOverrideIfPresent(zos, img);
-            }
-
-            // Manually un-ignored client-protected overrides (e.g. options.txt) & optional FancyMenu/Drippy base configs
-            for (WorkspaceModels.WorkspaceConfigEntry cfg : ws.configs()) {
-                if (cfg.strategy() == WorkspaceModels.ConfigSyncStrategy.EXCLUDE || cfg.assetRelPath() == null) {
-                    continue;
-                }
-                boolean includeInMrpackOverride = "mrpack_override".equalsIgnoreCase(cfg.deliveryChannel())
-                        || cfg.relativePath().toLowerCase(java.util.Locale.ROOT).startsWith("config/fancymenu/")
-                        || cfg.relativePath().toLowerCase(java.util.Locale.ROOT).startsWith("config/drippyloadingscreen/");
-                if (!includeInMrpackOverride) {
-                    continue;
-                }
-                Path assetFile = store.resolveAssetPath(cfg.assetRelPath());
-                if (Files.isRegularFile(assetFile, LinkOption.NOFOLLOW_LINKS)) {
-                    writeFileEntry(zos, "overrides/" + cfg.relativePath(), assetFile);
-                }
+        ResolvedOfficialUpdater officialUpdater = null;
+        Path localJarPath = null;
+        if (ctx.mode() == ExportMode.MODRINTH_OFFICIAL) {
+            String mirrorHost = resolveWhitelistedMirrorHost(ws.setup().modrinthMirrorHost());
+            officialUpdater = officialResolver.resolve(
+                    ws.pack().mcVersion(), ws.pack().loaderType(), ctx.requestedOfficialVersion(), mirrorHost
+            );
+        } else {
+            localJarPath = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
+            if (localJarPath == null) {
+                throw new IllegalStateException(
+                        "LOCAL_OVERRIDE export requires an uploaded or configured local chiffon-updater-*.jar");
             }
         }
 
-        // P2-04: Preserve clean ASCII portion; avoid ugly leading underscores like "______Ver5.3"
-        String safePack = ws.pack().name()
-                .replaceAll("[^A-Za-z0-9._-]+", "_")
-                .replaceAll("^[_.-]+|[_.-]+$", "");
-        if (safePack.isBlank() || !safePack.matches(".*[A-Za-z0-9].*")) {
-            safePack = "chiffon-modpack";
+        MrpackExportResult assembled = MrpackBootstrapAssembler.assemble(new MrpackExportRequest(
+                ws.pack().name(),
+                effectiveVersion,
+                "Chiffon Updater bootstrap modpack for " + ws.pack().name(),
+                envSpec,
+                updaterConfigBytes,
+                extraOverrides,
+                ctx.mode(),
+                officialUpdater,
+                localJarPath
+        ));
+
+        return new ExportedMrpack(
+                assembled.filename(),
+                assembled.zipBytes(),
+                assembled.effectiveMode(),
+                assembled.resolvedOfficialUpdater(),
+                assembled.securityWarnings()
+        );
+    }
+
+    private List<OverrideEntry> collectExtraOverrides(WorkspaceModels.WorkspaceState ws) {
+        List<OverrideEntry> overrides = new ArrayList<>();
+        addBrandingOverrideIfPresent(overrides, ws.branding().logoAssetRelPath());
+        addBrandingOverrideIfPresent(overrides, ws.branding().iconAssetRelPath());
+        for (String img : ws.branding().slideshowImages()) {
+            addBrandingOverrideIfPresent(overrides, img);
         }
-        String safeVer = effectiveVersion
-                .replaceAll("[^A-Za-z0-9._-]+", "_")
-                .replaceAll("^[_.-]+|[_.-]+$", "");
-        if (safeVer.isBlank()) {
-            safeVer = "1.0.0";
+
+        // Manually un-ignored client-protected overrides (e.g. options.txt) & optional FancyMenu/Drippy base configs
+        for (WorkspaceModels.WorkspaceConfigEntry cfg : ws.configs()) {
+            if (cfg.strategy() == WorkspaceModels.ConfigSyncStrategy.EXCLUDE || cfg.assetRelPath() == null) {
+                continue;
+            }
+            boolean includeInMrpackOverride = "mrpack_override".equalsIgnoreCase(cfg.deliveryChannel())
+                    || cfg.relativePath().toLowerCase(Locale.ROOT).startsWith("config/fancymenu/")
+                    || cfg.relativePath().toLowerCase(Locale.ROOT).startsWith("config/drippyloadingscreen/");
+            if (!includeInMrpackOverride) {
+                continue;
+            }
+            Path assetFile = store.resolveAssetPath(cfg.assetRelPath());
+            if (Files.isRegularFile(assetFile, LinkOption.NOFOLLOW_LINKS)) {
+                overrides.add(OverrideEntry.ofFile(cfg.relativePath(), assetFile));
+            }
         }
-        String outName = safePack + "-" + safeVer + ".mrpack";
-        return new ExportedMrpack(outName, baos.toByteArray());
+        return overrides;
+    }
+
+    private static String resolveWhitelistedMirrorHost(String rawMirror) {
+        if (rawMirror == null || rawMirror.isBlank()) {
+            return null;
+        }
+        String trimmed = rawMirror.trim().toLowerCase(Locale.ROOT);
+        if (trimmed.startsWith("https://")) {
+            try {
+                String h = URI.create(trimmed).getHost();
+                if (h != null) {
+                    trimmed = h.toLowerCase(Locale.ROOT);
+                }
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+        return ModrinthClientConfig.KNOWN_MODRINTH_MIRROR_HOSTS.contains(trimmed) ? trimmed : null;
     }
 
     private Path resolveUpdaterModJar(WorkspaceModels.WorkspaceState ws, Path configuredPath) throws IOException {
@@ -266,55 +457,13 @@ public final class MrpackBootstrapExporter {
         return Optional.of(p.getFileName().toString());
     }
 
-    private void writeBrandingOverrideIfPresent(ZipOutputStream zos, String assetRelPath) throws IOException {
+    private void addBrandingOverrideIfPresent(List<OverrideEntry> overrides, String assetRelPath) {
         if (assetRelPath == null || assetRelPath.isBlank()) {
             return;
         }
         Path p = store.resolveAssetPath(assetRelPath);
         if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) {
-            writeFileEntry(zos, "overrides/config/chiffon-updater/" + p.getFileName().toString(), p);
+            overrides.add(OverrideEntry.ofFile("config/chiffon-updater/" + p.getFileName().toString(), p));
         }
-    }
-
-    private static byte[] buildModrinthIndexJson(WorkspaceModels.WorkspaceState ws, String effectiveVersion) {
-        Map<String, JsonValue> deps = new LinkedHashMap<>();
-        deps.put("minecraft", new JsonValue.JsonString(ws.pack().mcVersion()));
-        String loaderDepKey = ws.pack().loaderType().mrpackDependencyKey();
-        String loaderVersion = ws.pack().loaderVersion();
-        if (loaderDepKey != null && loaderVersion != null && !loaderVersion.isBlank()) {
-            deps.put(loaderDepKey, new JsonValue.JsonString(loaderVersion));
-        }
-
-        Map<String, JsonValue> root = new LinkedHashMap<>();
-        root.put("formatVersion", JsonValue.JsonNumber.of(1));
-        root.put("game", new JsonValue.JsonString("minecraft"));
-        root.put("versionId", new JsonValue.JsonString(effectiveVersion));
-        root.put("name", new JsonValue.JsonString(ws.pack().name()));
-        root.put("summary", new JsonValue.JsonString("Chiffon Updater bootstrap modpack for " + ws.pack().name()));
-        root.put("files", new JsonValue.JsonArray(List.of()));
-        root.put("dependencies", new JsonValue.JsonObject(deps));
-        return JsonWriter.writePrettyBytes(new JsonValue.JsonObject(root));
-    }
-
-    private static void writeBytesEntry(ZipOutputStream zos, String entryName, byte[] data) throws IOException {
-        ZipEntry ze = new ZipEntry(entryName);
-        ze.setTime(0L);
-        zos.putNextEntry(ze);
-        zos.write(data);
-        zos.closeEntry();
-    }
-
-    private static void writeFileEntry(ZipOutputStream zos, String entryName, Path file) throws IOException {
-        ZipEntry ze = new ZipEntry(entryName);
-        ze.setTime(0L);
-        zos.putNextEntry(ze);
-        byte[] buf = new byte[16 * 1024];
-        try (InputStream in = Files.newInputStream(file)) {
-            int n;
-            while ((n = in.read(buf)) != -1) {
-                zos.write(buf, 0, n);
-            }
-        }
-        zos.closeEntry();
     }
 }

@@ -12,6 +12,7 @@ import dev.chiffonupdater.core.handshake.HandshakeVerifier;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ApplyMode;
+import dev.chiffonupdater.core.mrpack.MrpackModels;
 import dev.chiffonupdater.core.manifest.PackTomlIndexInfo;
 import dev.chiffonupdater.core.manifest.PackTomlParser;
 import dev.chiffonupdater.core.packwiz.IndexFileEntry;
@@ -214,15 +215,32 @@ class WorkspacePublisherAndMrpackTest {
                     HttpResponse.BodyHandlers.ofString()).body().trim();
             assertTrue(Ed25519Verifier.verifyBase64(wkBytes, wkSig, keyAMeta.publicKey()));
 
-            // 3. Export .mrpack and verify modrinth.index.json, valid chiffon-updater.json, mod jar & overrides/options.txt
+            // 3. Default MODRINTH_OFFICIAL blocks placeholder build (no silent local fallback); explicit LOCAL_OVERRIDE exports with security warning
             MrpackBootstrapExporter exporter = new MrpackBootstrapExporter(store);
+            MrpackModels.OfficialUpdaterResolutionException placeholderEx = org.junit.jupiter.api.Assertions.assertThrows(
+                    MrpackModels.OfficialUpdaterResolutionException.class,
+                    () -> exporter.export(new MrpackBootstrapExporter.ExportContext(
+                            store.load(),
+                            URI.create("http://frp-test.example:23456"),
+                            keyAMeta.toTrustedKey(),
+                            server.keyBPublicKey(),
+                            updaterModJar
+                    ))
+            );
+            assertEquals(MrpackModels.OfficialUpdaterResolutionException.ErrorCode.PROJECT_ID_NOT_CONFIGURED, placeholderEx.errorCode());
+
             MrpackBootstrapExporter.ExportedMrpack mrpack = exporter.export(new MrpackBootstrapExporter.ExportContext(
                     store.load(),
                     URI.create("http://frp-test.example:23456"),
                     keyAMeta.toTrustedKey(),
                     server.keyBPublicKey(),
-                    updaterModJar
+                    updaterModJar,
+                    null,
+                    MrpackModels.ExportMode.LOCAL_OVERRIDE,
+                    null
             ));
+            assertEquals(MrpackModels.ExportMode.LOCAL_OVERRIDE, mrpack.effectiveMode());
+            assertFalse(mrpack.securityWarnings().isEmpty());
             Map<String, byte[]> zipEntries = readAllZipEntries(mrpack.zipBytes());
             assertTrue(zipEntries.containsKey("modrinth.index.json"));
             assertTrue(zipEntries.containsKey("overrides/config/chiffon-updater.json"));

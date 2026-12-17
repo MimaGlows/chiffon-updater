@@ -189,9 +189,9 @@ class V022ReviewRegressionTest {
             assertTrue(v020EnabledGroups.contains("opt-cat-shaderpack"), "v0.2.0 client must enable default-on compat group");
             assertFalse(v020EnabledGroups.contains("opt-cat-resourcepack"), "v0.2.0 client must keep default-off compat group disabled");
 
-            // P1-01: Export .mrpack -> filename AND modrinth.index.json.versionId MUST equal "0.2.2-rc1" (NOT "1.0.0")!
+            // P1-01: Export .mrpack (explicit local_override on placeholder build) -> filename AND modrinth.index.json.versionId MUST equal "0.2.2-rc1" (NOT "1.0.0")!
             HttpResponse<byte[]> mrpackResp = http.send(
-                    HttpRequest.newBuilder(admin.resolve("/api/workbench/export/mrpack"))
+                    HttpRequest.newBuilder(admin.resolve("/api/workbench/export/mrpack?mode=local_override"))
                             .header("Cookie", auth.cookie())
                             .GET().build(),
                     HttpResponse.BodyHandlers.ofByteArray()

@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.platform.OsFolderOpener;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.client.ui.UiFlowHelpers;
@@ -36,7 +37,7 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import java.io.IOException;
 import java.net.URI;
@@ -172,7 +173,7 @@ public final class ChiffonSetupWizardScreen extends ChiffonBaseScreen {
             return;
         }
         if (openedFromConfig) {
-            Minecraft.getInstance().setScreen(parentScreen);
+            MinecraftScreenCompat.setScreen(parentScreen);
         }
     }
 
@@ -368,7 +369,7 @@ public final class ChiffonSetupWizardScreen extends ChiffonBaseScreen {
                     Component.translatable("chiffon_updater.wizard.button.skip_enter_game"),
                     btn -> {
                         controller.skipSetupWizardAndEnterGame(dismissForeverChecked);
-                        Minecraft.getInstance().setScreen(
+                        MinecraftScreenCompat.setScreen(
                                 titleScreenForPostImport != null ? titleScreenForPostImport : parentScreen
                         );
                     }
@@ -504,7 +505,7 @@ public final class ChiffonSetupWizardScreen extends ChiffonBaseScreen {
     @Override
     protected boolean onKeyPressed(UiKeyEvent event) {
         if (viewMode == ViewMode.MAIN_URI && !resolving
-                && (event.keyCode() == GLFW.GLFW_KEY_ENTER || event.keyCode() == GLFW.GLFW_KEY_KP_ENTER)) {
+                && (event.keyCode() == InputConstants.KEY_RETURN || event.keyCode() == InputConstants.KEY_NUMPADENTER)) {
             if (uriEditBox != null && uriEditBox.isFocused()) {
                 startAsyncUriResolve();
                 return true;
@@ -812,7 +813,7 @@ public final class ChiffonSetupWizardScreen extends ChiffonBaseScreen {
         try {
             UpdaterConfigLoader.load(controller.configFilePath());
             controller.startAfterSetupImport();
-            Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(
+            MinecraftScreenCompat.setScreen(new UpdaterLoadingScreen(
                     controller,
                     titleScreenForPostImport != null ? titleScreenForPostImport : new TitleScreen()
             ));
@@ -921,7 +922,7 @@ public final class ChiffonSetupWizardScreen extends ChiffonBaseScreen {
         }
         try {
             controller.importConfirmedConfigAndStart(pendingImport.config());
-            Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(
+            MinecraftScreenCompat.setScreen(new UpdaterLoadingScreen(
                     controller,
                     titleScreenForPostImport != null ? titleScreenForPostImport : new TitleScreen()
             ));

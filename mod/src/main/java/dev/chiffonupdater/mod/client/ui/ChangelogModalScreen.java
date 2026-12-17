@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.ChangelogHistoryStore;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.state.StateStore;
@@ -115,7 +116,7 @@ public final class ChangelogModalScreen extends ChiffonBaseScreen {
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(parent);
+        MinecraftScreenCompat.setScreen(parent);
     }
 
     @Override

@@ -4,7 +4,12 @@ import dev.chiffonupdater.core.ChiffonCore;
 import dev.chiffonupdater.mod.client.ui.compat.ResourceIdCompat;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
 import net.minecraft.client.Minecraft;
+//? if >=26.1 {
+/*import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.input.InputWithModifiers;
+*///?} else {
 import net.minecraft.client.gui.GuiGraphics;
+//?}
 import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
@@ -40,6 +45,19 @@ public final class ChiffonIconButton extends AbstractButton {
         this.setTooltip(Tooltip.create(Component.translatable("chiffon_updater.menu.icon_tooltip")));
     }
 
+    //? if >=26.1 {
+    /*@Override
+    public void onPress(InputWithModifiers input) {
+        if (onPressAction != null) {
+            onPressAction.run();
+        }
+    }
+
+    @Override
+    protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float partialTick) {
+        renderButtonContent(UiCanvasAdapter.wrap(graphics, Minecraft.getInstance().font));
+    }
+    *///?} else {
     @Override
     public void onPress() {
         if (onPressAction != null) {
@@ -49,7 +67,11 @@ public final class ChiffonIconButton extends AbstractButton {
 
     @Override
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        UiCanvasAdapter canvas = UiCanvasAdapter.wrap(graphics, Minecraft.getInstance().font);
+        renderButtonContent(UiCanvasAdapter.wrap(graphics, Minecraft.getInstance().font));
+    }
+    //?}
+
+    private void renderButtonContent(UiCanvasAdapter canvas) {
         int x = this.getX();
         int y = this.getY();
         int w = this.getWidth();

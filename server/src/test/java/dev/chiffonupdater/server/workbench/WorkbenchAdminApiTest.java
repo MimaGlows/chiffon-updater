@@ -8,6 +8,8 @@ import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
 import dev.chiffonupdater.core.modrinth.ModrinthClientConfig;
+import dev.chiffonupdater.core.mrpack.ModrinthOfficialUpdaterResolver;
+import dev.chiffonupdater.core.mrpack.MrpackModels;
 import dev.chiffonupdater.server.HandshakeServer;
 import dev.chiffonupdater.server.ServerConfig;
 import dev.chiffonupdater.server.ServerMode;
@@ -17,6 +19,7 @@ import dev.chiffonupdater.server.cdn.CdnSignerFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -32,11 +35,15 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -70,6 +77,27 @@ class WorkbenchAdminApiTest {
         mockMr.createContext("/v2/projects", ex -> sendJson(ex, 200, """
                 [{"id":"PROJ1","slug":"sodium","title":"Sodium","project_type":"mod","client_side":"required","server_side":"unsupported"}]
                 """));
+        String fakeSha1 = "1".repeat(40);
+        mockMr.createContext("/v2/project/ChifSrv01/version", ex -> sendJson(ex, 200, """
+                [{
+                  "id": "verSrv01",
+                  "project_id": "ChifSrv01",
+                  "name": "Chiffon 0.3.5",
+                  "version_number": "0.3.5",
+                  "version_type": "release",
+                  "date_published": "2026-05-20T12:00:00Z",
+                  "game_versions": ["1.21.1"],
+                  "loaders": ["neoforge"],
+                  "dependencies": [],
+                  "files": [{
+                    "filename": "chiffon-updater-1.21.1-neoforge-0.3.5.jar",
+                    "url": "https://cdn.modrinth.com/data/ChifSrv01/versions/verSrv01/chiffon-updater-1.21.1-neoforge-0.3.5.jar",
+                    "size": 2237800,
+                    "primary": true,
+                    "hashes": {"sha512": "%s", "sha1": "%s"}
+                  }]
+                }]
+                """.formatted(fakeSha512, fakeSha1)));
         mockMr.start();
 
         Path dataDir = tempDir.resolve("wb-data");
@@ -249,17 +277,74 @@ class WorkbenchAdminApiTest {
             }
             assertEquals("SUCCEEDED", finalState, "Publish job failed: " + lastBody);
 
-            // 14. Export .mrpack via REST API
-            HttpResponse<byte[]> mrpackResp = http.send(
+            // 14. .mrpack preview & export via REST API:
+            // 14a. Default preview on pre-release placeholder build reports project_id_not_configured (no silent fallback)
+            HttpResponse<String> previewPlaceholder = getAuthed(admin.resolve("/api/workbench/export/mrpack/preview"), cookiePair);
+            assertEquals(200, previewPlaceholder.statusCode(), previewPlaceholder.body());
+            JsonValue.JsonObject prevObj = StrictJsonParser.parseObject(previewPlaceholder.body());
+            assertEquals("modrinth_official", ((JsonValue.JsonString) prevObj.get("mode")).value());
+            assertFalse(((JsonValue.JsonBoolean) prevObj.get("official_project_id_configured")).value());
+            assertEquals("project_id_not_configured", ((JsonValue.JsonString) prevObj.get("error_code")).value());
+
+            HttpResponse<String> defaultBlocked = getAuthed(admin.resolve("/api/workbench/export/mrpack"), cookiePair);
+            assertEquals(409, defaultBlocked.statusCode(), defaultBlocked.body());
+            assertTrue(defaultBlocked.body().contains("project_id_not_configured"), defaultBlocked.body());
+
+            // 14b. Explicit local_override (using JAR uploaded in step 7) returns 200 + pure ASCII security warning header
+            HttpResponse<byte[]> localMrpackResp = http.send(
+                    HttpRequest.newBuilder(admin.resolve("/api/workbench/export/mrpack?mode=local_override"))
+                            .header("Cookie", cookiePair)
+                            .GET().build(),
+                    HttpResponse.BodyHandlers.ofByteArray()
+            );
+            assertEquals(200, localMrpackResp.statusCode());
+            assertEquals("local_override", localMrpackResp.headers().firstValue("X-Chiffon-Export-Mode").orElse(""));
+            assertEquals(MrpackModels.LOCAL_OVERRIDE_HEADER_WARNING_CODE,
+                    localMrpackResp.headers().firstValue("X-Chiffon-Security-Warning").orElse(""));
+            assertTrue(localMrpackResp.body().length > 100);
+            assertEquals(0x50, localMrpackResp.body()[0]); // ZIP 'P'
+            assertEquals(0x4B, localMrpackResp.body()[1]); // ZIP 'K'
+
+            // 14c. With configured official resolver, default MODRINTH_OFFICIAL exports canonical Modrinth entry & ZERO overrides/mods/
+            ModrinthApiClient testMrClient = new ModrinthApiClient(new ModrinthClientConfig(
+                    URI.create("http://127.0.0.1:" + mockMr.getAddress().getPort()),
+                    ModrinthClientConfig.DEFAULT_CDN_HOST, null, ModrinthClientConfig.DEFAULT_MIRROR_API_PREFIX,
+                    false, ModrinthClientConfig.DEFAULT_USER_AGENT,
+                    Duration.ofSeconds(5), Duration.ofSeconds(5), 0, 0L, true, SsrfGuard.SYSTEM_DNS
+            ));
+            server.mrpackExporter().setOfficialResolverForTesting(ModrinthOfficialUpdaterResolver.createForTesting(
+                    "ChifSrv01", testMrClient, null, Set.of("mod.mcimirror.top"),
+                    Clock.systemUTC(), Duration.ofMinutes(5), null
+            ));
+
+            HttpResponse<String> previewOfficial = getAuthed(admin.resolve("/api/workbench/export/mrpack/preview"), cookiePair);
+            assertEquals(200, previewOfficial.statusCode(), previewOfficial.body());
+            JsonValue.JsonObject prevOffObj = StrictJsonParser.parseObject(previewOfficial.body());
+            assertTrue(((JsonValue.JsonBoolean) prevOffObj.get("export_ready")).value());
+            JsonValue.JsonObject resolvedOff = (JsonValue.JsonObject) prevOffObj.get("resolved_official");
+            assertEquals("0.3.5", ((JsonValue.JsonString) resolvedOff.get("version_number")).value());
+            assertEquals(fakeSha512, ((JsonValue.JsonString) resolvedOff.get("sha512")).value());
+
+            HttpResponse<byte[]> officialMrpackResp = http.send(
                     HttpRequest.newBuilder(admin.resolve("/api/workbench/export/mrpack"))
                             .header("Cookie", cookiePair)
                             .GET().build(),
                     HttpResponse.BodyHandlers.ofByteArray()
             );
-            assertEquals(200, mrpackResp.statusCode());
-            assertTrue(mrpackResp.body().length > 100);
-            assertEquals(0x50, mrpackResp.body()[0]); // ZIP 'P'
-            assertEquals(0x4B, mrpackResp.body()[1]); // ZIP 'K'
+            assertEquals(200, officialMrpackResp.statusCode());
+            assertEquals("modrinth_official", officialMrpackResp.headers().firstValue("X-Chiffon-Export-Mode").orElse(""));
+            assertTrue(officialMrpackResp.headers().firstValue("X-Chiffon-Security-Warning").isEmpty());
+            List<String> officialZipNames = new ArrayList<>();
+            try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(officialMrpackResp.body()))) {
+                ZipEntry ze;
+                while ((ze = zis.getNextEntry()) != null) {
+                    officialZipNames.add(ze.getName());
+                }
+            }
+            assertTrue(officialZipNames.contains("modrinth.index.json"));
+            assertTrue(officialZipNames.contains("overrides/config/chiffon-updater.json"));
+            assertTrue(officialZipNames.stream().noneMatch(n -> n.toLowerCase().startsWith("overrides/mods/")),
+                    "Default modrinth_official export MUST NOT bundle local JAR under overrides/mods/: " + officialZipNames);
 
             // 15. Production deploy-kit preview
             HttpResponse<String> kitResp = postAuthedJson(admin.resolve("/api/workbench/deploy-kit/preview"), cookiePair, csrfToken,

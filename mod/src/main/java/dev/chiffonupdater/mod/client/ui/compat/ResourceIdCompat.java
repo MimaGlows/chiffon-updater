@@ -3,15 +3,34 @@ package dev.chiffonupdater.mod.client.ui.compat;
 import com.mojang.blaze3d.platform.NativeImage;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+//? if >=26.1 {
+/*import net.minecraft.resources.Identifier;
+*///?} else {
 import net.minecraft.resources.ResourceLocation;
+//?}
 
 import java.util.Objects;
 
 /**
- * Version-adaptation wrapper around Minecraft's resource identifier ({@link ResourceLocation} in 1.21.1;
- * {@code Identifier} in 26.x) and {@link DynamicTexture} GPU lifecycle management.
+ * Version-adaptation wrapper around Minecraft's resource identifier ({@code ResourceLocation} in 1.21.1;
+ * {@code Identifier} in 26.x), {@link NativeImage} ABGR pixel writes, and {@link DynamicTexture} GPU lifecycle.
  */
 public final class ResourceIdCompat {
+    //? if >=26.1 {
+    /*public record Id(Identifier nativeId) {
+        public Id {
+            Objects.requireNonNull(nativeId, "nativeId");
+        }
+
+        public String namespace() {
+            return nativeId.getNamespace();
+        }
+
+        public String path() {
+            return nativeId.getPath();
+        }
+    }
+    *///?} else {
     public record Id(ResourceLocation nativeId) {
         public Id {
             Objects.requireNonNull(nativeId, "nativeId");
@@ -25,15 +44,27 @@ public final class ResourceIdCompat {
             return nativeId.getPath();
         }
     }
+    //?}
 
     private ResourceIdCompat() {
     }
 
     public static Id of(String namespace, String path) {
-        return new Id(ResourceLocation.fromNamespaceAndPath(
-                Objects.requireNonNull(namespace, "namespace"),
-                Objects.requireNonNull(path, "path")
-        ));
+        String ns = Objects.requireNonNull(namespace, "namespace");
+        String p = Objects.requireNonNull(path, "path");
+        //? if >=26.1 {
+        /*return new Id(Identifier.fromNamespaceAndPath(ns, p));
+        *///?} else {
+        return new Id(ResourceLocation.fromNamespaceAndPath(ns, p));
+        //?}
+    }
+
+    public static void setPixelAbgr(NativeImage image, int x, int y, int abgr) {
+        //? if >=26.1 {
+        /*image.setPixelABGR(x, y, abgr);
+        *///?} else {
+        image.setPixelRGBA(x, y, abgr);
+        //?}
     }
 
     public static boolean resourceExists(Id id) {
@@ -85,7 +116,11 @@ public final class ResourceIdCompat {
             release();
             this.width = Math.max(1, image.getWidth());
             this.height = Math.max(1, image.getHeight());
+            //? if >=26.1 {
+            /*this.texture = new DynamicTexture(() -> id.nativeId().toString(), image);
+            *///?} else {
             this.texture = new DynamicTexture(image);
+            //?}
             Minecraft mc = Minecraft.getInstance();
             if (mc != null && mc.getTextureManager() != null) {
                 mc.getTextureManager().register(id.nativeId(), this.texture);

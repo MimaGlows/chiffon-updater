@@ -2,6 +2,7 @@ package dev.chiffonupdater.cli;
 
 import dev.chiffonupdater.cli.cmd.BuildCommand;
 import dev.chiffonupdater.cli.cmd.ExportBootstrapCommand;
+import dev.chiffonupdater.cli.cmd.ExportMrpackCommand;
 import dev.chiffonupdater.cli.cmd.KeygenCommand;
 import dev.chiffonupdater.cli.cmd.PruneCommand;
 import dev.chiffonupdater.cli.cmd.PushCommand;
@@ -51,6 +52,7 @@ public final class CliApp {
                 case "build" -> BuildCommand.execute(subArgs, out, err);
                 case "sign" -> SignCommand.execute(subArgs, out);
                 case "export-bootstrap", "export-uri" -> ExportBootstrapCommand.execute(subArgs, out);
+                case "export-mrpack" -> ExportMrpackCommand.execute(subArgs, out, err);
                 case "verify" -> VerifyCommand.execute(subArgs, out);
                 case "verify-launcher" -> VerifyLauncherCommand.execute(subArgs, out);
                 case "status-probe" -> StatusProbeCommand.execute(subArgs, out);
@@ -84,6 +86,7 @@ public final class CliApp {
                   build            Run pre-flight checks and build content-addressed release + release.json
                   sign             Sign release.json or chiffon-launcher.json raw bytes with Key A (.sig)
                   export-bootstrap Generate & offline-sign chiffon.json + .sig and print shareable chiffon:// URI
+                  export-mrpack    Export a .mrpack bootstrap archive referencing the official Modrinth Updater release
                   verify           Verify remote HTTPS or local HTTP release signature chain, CDN auth, and file hashes
                   verify-launcher  Verify offline Key A signature and schema of L0 chiffon-launcher.json
                   status-probe     Probe a Minecraft server via pure-Java TCP SLP for operator diagnostics

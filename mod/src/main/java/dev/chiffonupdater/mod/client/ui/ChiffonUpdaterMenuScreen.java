@@ -1,14 +1,14 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.client.ui.ChiffonMenuRouter;
 import dev.chiffonupdater.core.state.StateStore;
 import dev.chiffonupdater.mod.client.ui.compat.ChiffonBaseScreen;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
-import net.minecraft.Util;
+import dev.chiffonupdater.mod.client.ui.compat.UiLinkCompat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Tooltip;
-import net.minecraft.client.gui.screens.ConfirmLinkScreen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 
@@ -145,48 +145,41 @@ public final class ChiffonUpdaterMenuScreen extends ChiffonBaseScreen {
                 controller.hasOptionalGroups()
         );
         switch (target) {
-            case CHANGELOG_MODAL -> mc.setScreen(new ChangelogModalScreen(this, controller));
-            case SETUP_WIZARD -> mc.setScreen(new ChiffonSetupWizardScreen(this, parentTitleScreen, controller, true));
+            case CHANGELOG_MODAL -> MinecraftScreenCompat.setScreen(mc, new ChangelogModalScreen(this, controller));
+            case SETUP_WIZARD -> MinecraftScreenCompat.setScreen(mc, new ChiffonSetupWizardScreen(this, parentTitleScreen, controller, true));
             case START_REPAIR_AND_LOADING -> {
                 controller.startRepair();
-                mc.setScreen(new UpdaterLoadingScreen(controller, parentTitleScreen));
+                MinecraftScreenCompat.setScreen(mc, new UpdaterLoadingScreen(controller, parentTitleScreen));
             }
-            case OPTIONAL_ITEMS_SCREEN -> mc.setScreen(
+            case OPTIONAL_ITEMS_SCREEN -> MinecraftScreenCompat.setScreen(mc, 
                     OptionalItemsScreen.forConfigManage(this, parentTitleScreen, controller)
             );
-            case OPTIONAL_GROUPS_SCREEN -> mc.setScreen(
+            case OPTIONAL_GROUPS_SCREEN -> MinecraftScreenCompat.setScreen(mc, 
                     OptionalGroupsScreen.forConfigManage(this, parentTitleScreen, controller)
             );
             case OPTIONAL_UNAVAILABLE -> showToast(
                     Component.translatable("chiffon_updater.menu.optional_unavailable").getString(),
                     COLOR_WARN
             );
-            case CONFIG_WARNING_GATE -> mc.setScreen(ConfigWarningScreen.create(this, controller));
+            case CONFIG_WARNING_GATE -> MinecraftScreenCompat.setScreen(mc, ConfigWarningScreen.create(this, controller));
             case OPEN_GITHUB_CONFIRM -> openGitHubConfirm(mc);
         }
     }
 
     private void openGitHubConfirm(Minecraft mc) {
-        mc.setScreen(new ConfirmLinkScreen(confirmed -> {
-            mc.setScreen(this);
-            if (confirmed) {
-                try {
-                    Util.getPlatform().openUri(ChiffonMenuRouter.GITHUB_URL);
-                } catch (Throwable t) {
-                    try {
-                        mc.keyboardHandler.setClipboard(ChiffonMenuRouter.GITHUB_URL);
-                    } catch (Throwable ignored) {
-                    }
-                    showToast(
-                            Component.translatable(
-                                    "chiffon_updater.menu.github_open_failed",
-                                    ChiffonMenuRouter.GITHUB_URL
-                            ).getString(),
-                            COLOR_WARN
-                    );
-                }
+        UiLinkCompat.openLinkWithConfirmAndFallback(mc, this, ChiffonMenuRouter.GITHUB_URL, t -> {
+            try {
+                mc.keyboardHandler.setClipboard(ChiffonMenuRouter.GITHUB_URL);
+            } catch (Throwable ignored) {
             }
-        }, ChiffonMenuRouter.GITHUB_URL, true));
+            showToast(
+                    Component.translatable(
+                            "chiffon_updater.menu.github_open_failed",
+                            ChiffonMenuRouter.GITHUB_URL
+                    ).getString(),
+                    COLOR_WARN
+            );
+        });
     }
 
     private void showToast(String message, int color) {
@@ -204,7 +197,7 @@ public final class ChiffonUpdaterMenuScreen extends ChiffonBaseScreen {
     public void onClose() {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null) {
-            mc.setScreen(parentTitleScreen);
+            MinecraftScreenCompat.setScreen(mc, parentTitleScreen);
         }
     }
 

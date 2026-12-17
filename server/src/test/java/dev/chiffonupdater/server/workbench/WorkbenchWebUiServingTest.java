@@ -98,6 +98,7 @@ class WorkbenchWebUiServingTest {
             "/api/workbench/status/test",
             "/api/workbench/publish",
             "/api/workbench/export/mrpack",
+            "/api/workbench/export/mrpack/preview",
             "/api/workbench/deploy-kit/preview"
     );
 

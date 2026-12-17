@@ -2,10 +2,7 @@ package dev.chiffonupdater.mod.neoforge.mixin;
 
 import dev.chiffonupdater.client.runtime.McefMixinGuardPolicy;
 import dev.chiffonupdater.client.runtime.McefStartupPreflight;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.fml.loading.FMLLoader;
-import net.neoforged.fml.loading.FMLPaths;
-import net.neoforged.fml.loading.LoadingModList;
+import dev.chiffonupdater.mod.neoforge.NeoForgeLoaderCompat;
 import org.objectweb.asm.tree.ClassNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,8 +14,8 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Thin NeoForge Mixin configuration plugin delegating early MCEF preflight &amp; guard activation policy
- * to {@link McefStartupPreflight} and {@link McefMixinGuardPolicy} in {@code :client-common}.
+ * Thin NeoForge Mixin configuration plugin shared across 1.21.1 and 26.x.
+ * Strictly free of any {@code net.minecraft.*} or {@code com.mojang.*} references.
  */
 public final class NeoForgeChiffonMixinConfigPlugin implements IMixinConfigPlugin {
     private static final Logger LOGGER = LoggerFactory.getLogger(NeoForgeChiffonMixinConfigPlugin.class);
@@ -31,16 +28,13 @@ public final class NeoForgeChiffonMixinConfigPlugin implements IMixinConfigPlugi
     public void onLoad(String mixinPackage) {
         this.applyRecoveryGuards = false;
         try {
-            boolean isClient = FMLLoader.getDist() == Dist.CLIENT;
-            if (!isClient) {
+            if (!NeoForgeLoaderCompat.isClientDist()) {
                 return;
             }
-            LoadingModList modList = LoadingModList.get();
-            boolean mcefInstalled = modList != null && modList.getModFileById("mcef") != null;
-            if (!mcefInstalled) {
+            if (!NeoForgeLoaderCompat.isModLoadedInLoadingList("mcef")) {
                 return;
             }
-            Path gameDir = FMLPaths.GAMEDIR.get();
+            Path gameDir = NeoForgeLoaderCompat.gameDir();
             if (gameDir == null) {
                 return;
             }

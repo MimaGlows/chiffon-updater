@@ -4,6 +4,7 @@ import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.TrustedKey;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
+import dev.chiffonupdater.core.mrpack.MrpackModels;
 import dev.chiffonupdater.core.packwiz.ModSide;
 import dev.chiffonupdater.server.HandshakeServer;
 import dev.chiffonupdater.server.ServerConfig;
@@ -174,13 +175,21 @@ class V020PreReleaseServerRegressionTest {
         KeyPair keyA = Ed25519Keys.generateKeyPair();
         KeyPair keyB = Ed25519Keys.generateKeyPair();
 
+        Path dummyUpdaterJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge.jar");
+        try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(dummyUpdaterJar))) {
+            zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
+            zos.write("modLoader=\"javafml\"".getBytes(StandardCharsets.UTF_8));
+            zos.closeEntry();
+        }
+
         WorkspaceModels.WorkspaceState mixed = store.update(ws -> new WorkspaceModels.WorkspaceState(
                 ws.schemaVersion(), ws.updatedAt(), ws.setup(),
                 new WorkspaceModels.PackMetadata("码服整合包Ver5.3", null, "5.3.0", "stable", "1.21.1", "21.1.264", "", Map.of(), Map.of()),
                 ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(), ws.denseDirectories(), ws.ignores(), ws.branding()
         ));
         MrpackBootstrapExporter.ExportedMrpack outMixed = exporter.export(new MrpackBootstrapExporter.ExportContext(
-                mixed, URI.create("http://192.168.3.25:8765"), TrustedKey.of("k-a", keyA.getPublic()), keyB.getPublic(), null
+                mixed, URI.create("http://192.168.3.25:8765"), TrustedKey.of("k-a", keyA.getPublic()), keyB.getPublic(),
+                dummyUpdaterJar, null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
         ));
         assertEquals("Ver5.3-5.3.0.mrpack", outMixed.filename());
 
@@ -190,7 +199,8 @@ class V020PreReleaseServerRegressionTest {
                 ws.mods(), ws.configs(), ws.optionalGroups(), ws.extraItems(), ws.denseDirectories(), ws.ignores(), ws.branding()
         ));
         MrpackBootstrapExporter.ExportedMrpack outPureZh = exporter.export(new MrpackBootstrapExporter.ExportContext(
-                pureZh, URI.create("http://192.168.3.25:8765"), TrustedKey.of("k-a", keyA.getPublic()), keyB.getPublic(), null
+                pureZh, URI.create("http://192.168.3.25:8765"), TrustedKey.of("k-a", keyA.getPublic()), keyB.getPublic(),
+                dummyUpdaterJar, null, MrpackModels.ExportMode.LOCAL_OVERRIDE, null
         ));
         assertEquals("chiffon-modpack-1.0.0.mrpack", outPureZh.filename());
     }

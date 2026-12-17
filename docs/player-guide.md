@@ -124,3 +124,11 @@ Chiffon Updater 是集成在 Minecraft 客户端里的自动更新模组。导�
 - `.chiffon-state.json`：本地版本与托管文件状态缓存
 - `.chiffon-journal.json`：未完成更新的事务日志（**请勿手动删除**，用于崩溃或断电后自动续提交）
 - `.chiffon-staging/`：更新下载暂存区
+
+---
+
+## 免责声明 (Disclaimer)
+
+> **NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.**
+>
+> 本项目并非 Minecraft 官方产品，未获得 Mojang 或 Microsoft 的批准，亦与 Mojang 或 Microsoft 无任何隶属或关联关系。

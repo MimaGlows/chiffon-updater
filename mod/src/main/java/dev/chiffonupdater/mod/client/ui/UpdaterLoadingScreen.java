@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.client.runtime.UpdaterFileLogger;
@@ -30,7 +31,8 @@ import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
+import dev.chiffonupdater.mod.client.ui.compat.UiWidgetCompat;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -164,7 +166,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
         passcodeEditBox.setMaxLength(128);
         passcodeEditBox.setValue(prevValue);
         passcodeEditBox.setHint(Component.translatable("chiffon_updater.passcode.placeholder"));
-        passcodeEditBox.setFormatter((text, firstCharIndex) -> {
+        UiWidgetCompat.setEditBoxFormatter(passcodeEditBox, (text, firstCharIndex) -> {
             if (!maskPasscode) {
                 return FormattedCharSequence.forward(text, Style.EMPTY);
             }
@@ -268,7 +270,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
                 settingsW,
                 18,
                 Component.translatable("chiffon_updater.button.download_settings"),
-                btn -> Minecraft.getInstance().setScreen(new DownloadSettingsScreen(this, controller))
+                btn -> MinecraftScreenCompat.setScreen(new DownloadSettingsScreen(this, controller))
         );
         addRenderableWidget(downloadSettingsButton);
 
@@ -285,18 +287,18 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
 
         if (state.gateStatus() == UpdateSessionController.GateStatus.MAINTENANCE) {
             releaseBrandingTexture();
-            mc.setScreen(new MaintenanceModeScreen(controller, parentTitleScreen, backgroundRenderer));
+            MinecraftScreenCompat.setScreen(mc, new MaintenanceModeScreen(controller, parentTitleScreen, backgroundRenderer));
             return;
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.ENVIRONMENT_MISMATCH
                 && state.environmentCheckResult() != null) {
             releaseBrandingTexture();
-            mc.setScreen(new EnvironmentMismatchScreen(controller, parentTitleScreen, backgroundRenderer));
+            MinecraftScreenCompat.setScreen(mc, new EnvironmentMismatchScreen(controller, parentTitleScreen, backgroundRenderer));
             return;
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.SOURCE_TRUST_CONFIRMATION
                 && controller.pendingSourceTrustPrompt() != null) {
-            mc.setScreen(new SourceTrustConfirmScreen(
+            MinecraftScreenCompat.setScreen(mc, new SourceTrustConfirmScreen(
                     this,
                     controller,
                     backgroundRenderer,
@@ -306,7 +308,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.AGREEMENT_REQUIRED
                 && controller.hasAgreement()) {
-            mc.setScreen(new ChiffonAgreementScreen(
+            MinecraftScreenCompat.setScreen(mc, new ChiffonAgreementScreen(
                     this,
                     controller,
                     backgroundRenderer,
@@ -319,14 +321,14 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
         if (state.gateStatus() == UpdateSessionController.GateStatus.OPTIONAL_GROUPS_PROMPT
                 && controller.hasOptionalGroups()) {
             if (controller.hasOptionalItems()) {
-                mc.setScreen(OptionalItemsScreen.forStartupGate(
+                MinecraftScreenCompat.setScreen(mc, OptionalItemsScreen.forStartupGate(
                         this,
                         parentTitleScreen,
                         controller,
                         backgroundRenderer
                 ));
             } else {
-                mc.setScreen(OptionalGroupsScreen.forStartupGate(
+                MinecraftScreenCompat.setScreen(mc, OptionalGroupsScreen.forStartupGate(
                         this,
                         parentTitleScreen,
                         controller,
@@ -337,7 +339,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.LEGACY_MIGRATION_PROMPT
                 && !controller.pendingLegacyDetection().isEmpty()) {
-            mc.setScreen(new LegacyModMigrationScreen(
+            MinecraftScreenCompat.setScreen(mc, new LegacyModMigrationScreen(
                     this,
                     controller,
                     backgroundRenderer,
@@ -348,7 +350,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
         if (state.gateStatus() == UpdateSessionController.GateStatus.UP_TO_DATE) {
             // Leaving update loading screen (handing off to TitleScreen/FancyMenu): close ONLY our MCEF instance & textures
             closeOwnedResources();
-            mc.setScreen(parentTitleScreen);
+            MinecraftScreenCompat.setScreen(mc, parentTitleScreen);
             return;
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.RESTARTING) {
@@ -356,7 +358,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
         }
         if (state.gateStatus() == UpdateSessionController.GateStatus.ERROR && state.errorReport() != null) {
             releaseBrandingTexture();
-            mc.setScreen(new UpdaterErrorScreen(controller, parentTitleScreen, backgroundRenderer));
+            MinecraftScreenCompat.setScreen(mc, new UpdaterErrorScreen(controller, parentTitleScreen, backgroundRenderer));
             return;
         }
 
@@ -394,7 +396,7 @@ public final class UpdaterLoadingScreen extends ChiffonBaseScreen {
     @Override
     protected boolean onKeyPressed(UiKeyEvent event) {
         int keyCode = event.keyCode();
-        if (passcodeModalActive && (keyCode == GLFW.GLFW_KEY_ENTER || keyCode == GLFW.GLFW_KEY_KP_ENTER)) {
+        if (passcodeModalActive && (keyCode == InputConstants.KEY_RETURN || keyCode == InputConstants.KEY_NUMPADENTER)) {
             if (confirmPasscodeButton != null && confirmPasscodeButton.active) {
                 submitCurrentPasscode();
                 return true;

@@ -22,6 +22,7 @@ import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.markdown.MarkdownAnnouncementParser;
 import dev.chiffonupdater.core.modrinth.ModrinthApiClient;
+import dev.chiffonupdater.core.mrpack.ModrinthOfficialUpdaterResolver;
 import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.PackVersion;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
@@ -213,7 +214,13 @@ public final class HandshakeServer implements AutoCloseable {
                 : null;
         this.runtimePublicBaseUrl = config.publicBaseUrl();
         this.workspaceStore = new WorkspaceStore(config.dataDir(), this.clock);
-        this.mrpackExporter = new MrpackBootstrapExporter(this.workspaceStore);
+        this.mrpackExporter = new MrpackBootstrapExporter(
+                this.workspaceStore,
+                new ModrinthOfficialUpdaterResolver(
+                        config.dataDir().resolve("mrpack-official-cache.json"),
+                        ModrinthOfficialUpdaterResolver.DEFAULT_CACHE_TTL
+                )
+        );
         this.workspacePublisher = new WorkspacePublisher(this.workspaceStore, new WorkbenchBridge(), this.clock);
         this.statusProxyService = new ServerStatusProxyService(
                 new MinecraftSlpClient(this.clock),
@@ -226,6 +233,10 @@ public final class HandshakeServer implements AutoCloseable {
 
     public ServerStatusProxyService statusProxyService() {
         return statusProxyService;
+    }
+
+    public MrpackBootstrapExporter mrpackExporter() {
+        return mrpackExporter;
     }
 
     public MaintenanceStatus currentMaintenanceStatus() {

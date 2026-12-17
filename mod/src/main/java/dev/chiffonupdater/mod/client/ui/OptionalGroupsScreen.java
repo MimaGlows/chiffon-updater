@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.client.ui.UiFlowHelpers;
 import dev.chiffonupdater.core.config.UserPreferences;
@@ -16,7 +17,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import java.util.function.BooleanSupplier;
 
@@ -257,7 +258,7 @@ public final class OptionalGroupsScreen extends ChiffonBaseScreen {
     @Override
     public void onClose() {
         if (mode == Mode.CONFIG_MANAGE) {
-            Minecraft.getInstance().setScreen(parentScreen);
+            MinecraftScreenCompat.setScreen(parentScreen);
         }
     }
 
@@ -265,7 +266,7 @@ public final class OptionalGroupsScreen extends ChiffonBaseScreen {
     protected boolean onKeyPressed(UiKeyEvent event) {
         // P2-2: One-key Enter pass-through on recommended defaults in startup gate
         if (mode == Mode.STARTUP_GATE
-                && (event.keyCode() == GLFW.GLFW_KEY_ENTER || event.keyCode() == GLFW.GLFW_KEY_KP_ENTER)) {
+                && (event.keyCode() == InputConstants.KEY_RETURN || event.keyCode() == InputConstants.KEY_NUMPADENTER)) {
             confirmGateAndContinue();
             return true;
         }
@@ -497,7 +498,7 @@ public final class OptionalGroupsScreen extends ChiffonBaseScreen {
 
     private void confirmGateAndContinue() {
         controller.confirmOptionalGroupsGate(buildSelectionMap());
-        Minecraft.getInstance().setScreen(parentScreen);
+        MinecraftScreenCompat.setScreen(parentScreen);
     }
 
     private void saveOnlyAndNotify() {
@@ -524,7 +525,7 @@ public final class OptionalGroupsScreen extends ChiffonBaseScreen {
             TitleScreen title = returnTitleScreen != null
                     ? returnTitleScreen
                     : (parentScreen instanceof TitleScreen ts ? ts : new TitleScreen());
-            Minecraft.getInstance().setScreen(new UpdaterLoadingScreen(controller, title));
+            MinecraftScreenCompat.setScreen(new UpdaterLoadingScreen(controller, title));
         } catch (IOException e) {
             controller.logDiagnosticInfo("Failed to save & sync optional groups: " + e.getMessage());
             showBanner(Component.translatable("chiffon_updater.error.save_preferences_failed").getString(), 0xFFFF6B6B);

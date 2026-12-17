@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+      - 'feat/**'
+      - 'release/**'
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_OPTS: -Xmx3g
+
+jobs:
+  pure-java:
+    name: Pure Java 21 Foundation & Zero-Dep Core POM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Pure Java Toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up JDK 25 (Gradle 9.7 Daemon)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run pure Java tests and generate chiffon-core POM
+        run: |
+          ./gradlew --no-daemon --no-watch-fs \
+            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
+            testPureJava \
+            :core:generatePomFileForChiffonCorePublication \
+            --warning-mode=all
+
+      - name: Assert chiffon-core POM has zero external dependencies
+        run: |
+          POM_FILE="core/build/publications/chiffonCore/pom-default.xml"
+          test -f "$POM_FILE"
+          if grep -q "<dependencies>" "$POM_FILE"; then
+            echo "ERROR: chiffon-core Maven POM must declare ZERO <dependencies>:"
+            cat "$POM_FILE"
+            exit 1
+          fi
+          echo "Verified: chiffon-core POM declares zero external dependencies."
+
+  mod-matrix:
+    name: 6-Target Dual-Loader Mod Matrix (1.21.1 / 26.1.2 / 26.3)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (MC 1.21.1 & Pure Java Toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up JDK 25 (Gradle 9.7 Daemon & MC 26.x Toolchain)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Run 6-target Mod unit tests and JAR boundary assertions
+        run: |
+          ./gradlew --no-daemon --no-watch-fs \
+            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
+            :mod:1.21.1-neoforge:test \
+            :mod:1.21.1-fabric:test \
+            :mod:26.1.2-neoforge:test \
+            :mod:26.1.2-fabric:test \
+            :mod:26.3-neoforge:test \
+            :mod:26.3-fabric:test \
+            checkModJars \
+            --warning-mode=all

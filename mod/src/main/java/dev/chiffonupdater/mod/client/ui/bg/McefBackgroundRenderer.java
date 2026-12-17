@@ -86,6 +86,10 @@ public final class McefBackgroundRenderer implements WebBackgroundBridge {
         if (started || failed) {
             return !failed;
         }
+        if (!ImmediateTextureQuadRenderer.isSupported()) {
+            fail("MCEF immediate-mode GL quad rendering is disabled on Minecraft 26.x; gracefully falling back to slideshow");
+            return false;
+        }
         this.minFrameIntervalMs = Math.max(16L, 1000L / Math.max(5, fpsLimit));
         try {
             Class<?> mcefClass = Class.forName(MCEF_CLASS);
@@ -150,7 +154,10 @@ public final class McefBackgroundRenderer implements WebBackgroundBridge {
             }
 
             firstFrameReady = true;
-            ImmediateTextureQuadRenderer.drawFullScreenTextureQuad(canvas, texId, screenWidth, screenHeight);
+            if (!ImmediateTextureQuadRenderer.drawFullScreenTextureQuad(canvas, texId, screenWidth, screenHeight)) {
+                fail("MCEF immediate-mode GL quad renderer unavailable on this Minecraft version; falling back to slideshow");
+                return false;
+            }
             return true;
         } catch (Throwable t) {
             fail("MCEF render failed, falling back to slideshow: " + t.getMessage());

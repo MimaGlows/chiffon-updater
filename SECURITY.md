@@ -6,7 +6,8 @@
 
 | 版本分支 | 目标平台 | 安全维护状态 |
 |---|---|---|
-| `v0.3.x` (`v0.3.1`) | 纯 Java 21 共享基座 / 全时代工作台 + NeoForge `1.21.1` 客户端 | ✅ 积极维护 |
+| `v0.3.5` (`v0.3.5-rc.1`) | 纯 Java 21 共享基座 / 全时代工作台 + `1.21.1` / `26.1.2` / `26.3` × NeoForge & Fabric 6 目标客户端 | ✅ 积极维护 |
+| `v0.3.0` – `v0.3.1` | 纯 Java 21 共享基座 / 全时代工作台 + NeoForge `1.21.1` 客户端 | ⚠️ 建议升级至 `v0.3.5` |
 | `v0.2.x` (`v0.2.2`) | Minecraft `1.21.1` + NeoForge `21.1.0+` / Java `21` | ⚠️ 仅向下兼容清单与安全修复 |
 | `v0.1.x` 及其他历史分支 | — | ❌ 不受支持 |
 
@@ -36,3 +37,31 @@
 2. **严禁将密钥与服务端配置纳入版本控制或玩家包**：切勿将 `*.priv`、`*.pem`、`*.key`、`chiffon-updater-server.json` 或 `chiffon-server/` 数据目录提交至 Git 仓库，也严禁放入玩家整合包目录。
 3. **`chiffon-server` 必须单副本运行并持久化保护数据卷**：`chiffon-server` 会在数据目录中持久化 Key B 私钥（`key-b.priv`）、管理员口令哈希（`admin-token.json`）及握手状态（`handshake-state.json` / `runtime-state.json`）。请始终以**单副本**挂载持久化加密/受限权限数据卷（文件权限建议 `0600`），避免多副本竞争导致 Key B 分裂或状态损坏，并仅在 `127.0.0.1` 回环监听后通过 Nginx/Caddy 等反代对外暴露 HTTPS。
 4. **客户端存档包专属通道与隐私边界**：可选「存档」仅限客户端下载单人存档包，严禁将服务器运行存档目录混入分发；通用 `index.toml` 永久禁止写入 `saves/`，所有存档 ZIP 均经独立安全通道校验（校验 `level.dat`、拦截 Zip Slip / POSIX 符号链接 / 可执行文件），且发布前请服主自行确认存档内建筑与玩家数据的隐私及内容授权。
+
+---
+
+## `.mrpack` Modrinth 官方引用防投毒模型
+
+自 `v0.3.5` 起，无论是单机工作台还是 `:cli export-mrpack`，导出 `.mrpack` 玩家引导包默认强制采用 **`modrinth_official`（Modrinth 官方引用模式）**：
+
+1. **不可配置官方锚点**：`ChiffonOfficialReleaseSpec.MODRINTH_PROJECT_ID` 硬编码于 `:core` 源码中，不接受任何配置文件、环境变量、HTTP 参数或 CLI 参数覆盖。
+2. **防镜像投毒校验**：直连 `api.modrinth.com` 失败时可回退至内置白名单公共镜像（如 `mod.mcimirror.top`）拉取版本元数据，但所有响应在写入 `modrinth.index.json` 前均须通过强校验：
+   - 必须同时具备合法 128 位 `SHA-512` 与 40 位 `SHA-1` 哈希；
+   - `downloads[0]` 强制规范化并锁定为 `https://cdn.modrinth.com/data/<MODRINTH_PROJECT_ID>/versions/<versionId>/...`（拒绝任意第三方域名、非 HTTPS、路径穿越及编码分隔符）；
+   - 默认模式下 `overrides/mods/` 严禁包含任何本地 `chiffon-updater*.jar` / `chiffon_updater*.jar`。
+3. **显式本地降级边界（`local_override` / `--allow-local-updater-jar`）**：仅用于离线环境或 Modrinth 审核前的本地预发自测。该模式下本地 JAR 会写入 `overrides/mods/`，玩家启动器**无法**通过 Modrinth 官方源校验更新器本体完整性，切勿在公网正式发包中常规启用。
+
+---
+
+## 核验官方构建来源证明（GitHub Artifact Attestations）
+
+自 `v0.3.5-rc.1` 起，官方 GitHub Release 的全部发行产物（6 份 Mod JAR、`chiffon-server.jar`、`chiffon-updater-tools.jar` 与 `SHA256SUMS.txt`）均通过 GitHub Actions OIDC 与 Sigstore 签发 **GitHub Artifact Attestations**。玩家与服主可使用 [GitHub CLI (`gh`)](https://cli.github.com/) 一键核验下载的文件确由本仓库官方流水线无篡改构建：
+
+```bash
+# 核验任意客户端 Mod JAR
+gh attestation verify chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar -R <owner>/<repo>
+
+# 核验服务端或 CLI 工具 JAR
+gh attestation verify chiffon-server.jar -R <owner>/<repo>
+gh attestation verify chiffon-updater-tools.jar -R <owner>/<repo>
+```

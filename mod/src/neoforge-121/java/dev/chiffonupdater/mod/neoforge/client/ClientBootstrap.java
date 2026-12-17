@@ -28,8 +28,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import java.util.List;
 
 /**
- * Registers all NeoForge client-only event hooks for the startup update gate and main-menu icon entry.
- * Never loaded on {@code Dist.DEDICATED_SERVER}.
+ * NeoForge 1.21.1 client-only event hooks for the startup update gate and main-menu icon entry.
  */
 public final class ClientBootstrap {
     private final UpdateSessionController controller;
@@ -82,7 +81,6 @@ public final class ClientBootstrap {
         if (!(event.getScreen() instanceof TitleScreen titleScreen) || !controller.isGateCleared()) {
             return;
         }
-        // REQ-MENU-001: Inject ONLY a single square Chiffon brand icon button at top-right safe area
         int[] bounds = ChiffonMenuRouter.computeTitleIconBounds(
                 titleScreen.width,
                 titleScreen.height,
@@ -97,7 +95,6 @@ public final class ClientBootstrap {
         event.addListener(iconButton);
         List<AbstractWidget> injected = List.of(iconButton);
 
-        // Diagnose any overlapping widgets registered by other UI mods (e.g. FancyMenu overlays)
         for (GuiEventListener existing : event.getListenersList()) {
             if (!(existing instanceof AbstractWidget widget) || injected.contains(widget)) {
                 continue;
@@ -118,10 +115,6 @@ public final class ClientBootstrap {
         this.activeTitleButtons = injected;
     }
 
-    /**
-     * Ensures our injected TitleScreen icon button receives left-clicks even when an earlier overlay widget
-     * (e.g. FancyMenu customization overlay) partially intersects the top-right corner (UI-002 / REQ-MENU-001).
-     */
     private void onMouseButtonPressedPre(ScreenEvent.MouseButtonPressed.Pre event) {
         if (event.getButton() != 0 || !controller.isGateCleared()) {
             return;

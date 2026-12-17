@@ -11,8 +11,6 @@ import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.loading.FMLPaths;
-import net.neoforged.fml.loading.LoadingModList;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -20,10 +18,7 @@ import java.nio.file.Path;
 import java.util.function.BooleanSupplier;
 
 /**
- * NeoForge client-only mod entry point ({@code dist = Dist.CLIENT}).
- *
- * <p>Dedicated-Server Safe: NeoForge ignores this entry point on dedicated servers, and all
- * Minecraft client UI/rendering classes remain strictly isolated under client packages.
+ * NeoForge client-only mod entry point ({@code dist = Dist.CLIENT}), shared across 1.21.1 and 26.x.
  */
 @Mod(value = ChiffonUpdaterMod.MOD_ID, dist = Dist.CLIENT)
 public final class ChiffonUpdaterMod {
@@ -32,11 +27,12 @@ public final class ChiffonUpdaterMod {
 
     public ChiffonUpdaterMod(IEventBus modEventBus, ModContainer modContainer) {
         UpdaterFileLogger.installPlatformLogger(new Slf4jClientLogger("ChiffonUpdater"));
+        Path gameDir = NeoForgeLoaderCompat.gameDir();
         executeStartupSequence(
-                FMLPaths.GAMEDIR.get(),
-                () -> EarlyCommitLockGuard.guardClientStartup(FMLPaths.GAMEDIR.get()),
+                gameDir,
+                () -> EarlyCommitLockGuard.guardClientStartup(gameDir),
                 LauncherBypassPolicy::isManagedByLauncher,
-                () -> McefStartupPreflight.ensureExecuted(FMLPaths.GAMEDIR.get(), ChiffonUpdaterMod::isMcefInstalledInLoadingModList),
+                () -> McefStartupPreflight.ensureExecuted(gameDir, () -> NeoForgeLoaderCompat.isModLoadedInLoadingList("mcef")),
                 () -> ClientBootstrap.init(modContainer)
         );
     }
@@ -65,14 +61,5 @@ public final class ChiffonUpdaterMod {
         }
         mcefPreflight.run();
         clientBootstrapInit.run();
-    }
-
-    private static boolean isMcefInstalledInLoadingModList() {
-        try {
-            LoadingModList list = LoadingModList.get();
-            return list != null && list.getModFileById("mcef") != null;
-        } catch (Throwable ignored) {
-            return false;
-        }
     }
 }

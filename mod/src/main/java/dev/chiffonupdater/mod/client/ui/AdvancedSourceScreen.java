@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.core.config.ConfigValidationException;
 import dev.chiffonupdater.core.config.EffectiveConfigResolver;
@@ -332,7 +333,7 @@ public final class AdvancedSourceScreen extends ChiffonBaseScreen {
             syncWidgetStates();
             return;
         }
-        Minecraft.getInstance().setScreen(parentScreen);
+        MinecraftScreenCompat.setScreen(parentScreen);
     }
 
     @Override

@@ -3,27 +3,28 @@ package dev.chiffonupdater.mod.neoforge.client.port;
 import dev.chiffonupdater.client.port.PlatformEnvironment;
 import dev.chiffonupdater.core.ChiffonCore;
 import dev.chiffonupdater.core.mod.ModLoaderType;
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftVersionCompat;
 import dev.chiffonupdater.mod.neoforge.ChiffonUpdaterMod;
-import net.minecraft.SharedConstants;
+import dev.chiffonupdater.mod.neoforge.NeoForgeLoaderCompat;
 import net.minecraft.client.Minecraft;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.ModList;
-import net.neoforged.fml.loading.FMLPaths;
 
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Optional;
 
 /**
- * NeoForge {@link PlatformEnvironment} implementation bridging FML paths, mod list,
- * Minecraft runtime version, locale, and client lifecycle operations.
+ * NeoForge {@link PlatformEnvironment} implementation shared across 1.21.1 and 26.x.
+ * Delegates version-sensitive {@code WorldVersion} lookup to Stonecutter-preprocessed {@link MinecraftVersionCompat}
+ * and FML path lookup to {@link NeoForgeLoaderCompat}.
  */
 public final class NeoForgePlatformEnvironment implements PlatformEnvironment {
     private final Path gameDir;
     private final String modVersion;
 
     public NeoForgePlatformEnvironment(ModContainer modContainer) {
-        this.gameDir = FMLPaths.GAMEDIR.get().toAbsolutePath().normalize();
+        this.gameDir = NeoForgeLoaderCompat.gameDir().toAbsolutePath().normalize();
         String ver = (modContainer != null && modContainer.getModInfo() != null && modContainer.getModInfo().getVersion() != null)
                 ? modContainer.getModInfo().getVersion().toString()
                 : resolveModVersionFromModList();
@@ -53,13 +54,7 @@ public final class NeoForgePlatformEnvironment implements PlatformEnvironment {
 
     @Override
     public String minecraftVersion() {
-        try {
-            if (SharedConstants.getCurrentVersion() != null) {
-                return SharedConstants.getCurrentVersion().getName();
-            }
-        } catch (Throwable ignored) {
-        }
-        return "";
+        return MinecraftVersionCompat.currentVersionName();
     }
 
     @Override

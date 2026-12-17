@@ -1,3 +1,5 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id 'java-library'
     id 'net.neoforged.moddev'
@@ -17,6 +19,15 @@ def rootProp = { String key -> rootProject.providers.gradleProperty(key).get().t
 
 def mcVersion = targetProp('minecraft_version')
 def modJavaVersion = Integer.parseInt(targetProp('mod_java_version'))
+def targetEra = targetProp('target_era')
+def packFormat = Integer.parseInt(targetProp('pack_format'))
+def packMinMajor = targetEra == '26' ? Integer.parseInt(targetProp('pack_min_format_major')) : null
+def packMinMinor = targetEra == '26' ? Integer.parseInt(targetProp('pack_min_format_minor')) : null
+def packMaxMajor = targetEra == '26' ? Integer.parseInt(targetProp('pack_max_format_major')) : null
+def packMaxMinor = targetEra == '26' ? Integer.parseInt(targetProp('pack_max_format_minor')) : null
+def packFormatFields = targetEra == '26'
+        ? "\"pack_format\": ${packFormat},\n    \"min_format\": [${packMinMajor}, ${packMinMinor}],\n    \"max_format\": [${packMaxMajor}, ${packMaxMinor}]"
+        : "\"pack_format\": ${packFormat}"
 def modId = rootProp('mod_id')
 def modRootDir = rootProject.layout.projectDirectory.dir('mod')
 
@@ -37,6 +48,7 @@ base {
 sourceSets {
     main {
         java.srcDir(modRootDir.dir('src/neoforge/java'))
+        java.srcDir(modRootDir.dir("src/neoforge-${targetEra}/java"))
         resources.srcDir(modRootDir.dir('src/neoforge/resources'))
     }
     test {
@@ -75,8 +87,10 @@ configurations {
 dependencies {
     implementation project(':core')
     implementation project(':client-common')
-    additionalRuntimeClasspath project(':core')
-    additionalRuntimeClasspath project(':client-common')
+    if (targetEra == '121') {
+        additionalRuntimeClasspath project(':core')
+        additionalRuntimeClasspath project(':client-common')
+    }
     jarJar(project(':core'))
     jarJar(project(':client-common'))
 
@@ -93,6 +107,7 @@ def replaceProperties = [
     neoforge_version_range : targetProp('neoforge_version_range'),
     loader_version_range   : targetProp('loader_version_range'),
     mixin_compat_level     : "JAVA_${modJavaVersion}",
+    pack_format_fields     : packFormatFields,
     mod_id                 : modId,
     mod_name               : rootProp('mod_name'),
     mod_license            : rootProp('mod_license'),
@@ -105,7 +120,7 @@ tasks.named('processResources', ProcessResources) {
     dependsOn ':helper:helperJar'
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     inputs.properties(replaceProperties)
-    filesMatching(['META-INF/neoforge.mods.toml', 'chiffon_updater.mixins.json']) {
+    filesMatching(['META-INF/neoforge.mods.toml', 'chiffon_updater.mixins.json', 'pack.mcmeta']) {
         expand(replaceProperties)
     }
     from(embeddedHelperFiles) {
@@ -131,12 +146,31 @@ tasks.named('jar', Jar) {
                 throw new GradleException("NeoForge Mod JAR missing jarJar-embedded client-common JAR")
             }
             if (!entries.contains('META-INF/neoforge.mods.toml')
-                    || !entries.contains('chiffon_updater.mixins.json')) {
-                throw new GradleException("NeoForge Mod JAR missing neoforge.mods.toml or chiffon_updater.mixins.json")
+                    || !entries.contains('chiffon_updater.mixins.json')
+                    || !entries.contains('pack.mcmeta')) {
+                throw new GradleException("NeoForge Mod JAR missing neoforge.mods.toml, chiffon_updater.mixins.json, or pack.mcmeta")
             }
             if (!entries.contains('assets/chiffon_updater/lang/zh_cn.json')
                     || !entries.contains('assets/chiffon_updater/lang/en_us.json')) {
                 throw new GradleException("NeoForge Mod JAR missing merged unified lang JSON resources")
+            }
+            // Validate pack.mcmeta is strict valid JSON with target pack_format (and min/max format on 26.x)
+            def mcmetaEntry = jf.getJarEntry('pack.mcmeta')
+            def mcmeta = new JsonSlurper().parse(jf.getInputStream(mcmetaEntry), 'UTF-8') as Map
+            def packObj = mcmeta.pack as Map
+            if (packObj == null || packObj.pack_format != packFormat) {
+                throw new GradleException("NeoForge Mod JAR pack.mcmeta expected pack_format=${packFormat}, got: ${packObj}")
+            }
+            if (targetEra == '26') {
+                if (packObj.min_format != [packMinMajor, packMinMinor] || packObj.max_format != [packMaxMajor, packMaxMinor]) {
+                    throw new GradleException("NeoForge 26.x pack.mcmeta min_format/max_format mismatch: ${packObj}")
+                }
+            }
+            // Validate mixin compatibilityLevel matches target Java version
+            def mixinEntry = jf.getJarEntry('chiffon_updater.mixins.json')
+            def mixinJson = new JsonSlurper().parse(jf.getInputStream(mixinEntry), 'UTF-8') as Map
+            if (mixinJson.compatibilityLevel != "JAVA_${modJavaVersion}") {
+                throw new GradleException("NeoForge mixins.json expected compatibilityLevel=JAVA_${modJavaVersion}, got: ${mixinJson.compatibilityLevel}")
             }
             def forbidden = entries.findAll {
                 it.startsWith('dev/chiffonupdater/cli/')

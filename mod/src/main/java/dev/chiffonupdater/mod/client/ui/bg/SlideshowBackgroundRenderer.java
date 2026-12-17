@@ -8,7 +8,7 @@ import dev.chiffonupdater.core.ChiffonCore;
 import dev.chiffonupdater.core.config.BackgroundConfig;
 import dev.chiffonupdater.mod.client.ui.compat.ResourceIdCompat;
 import dev.chiffonupdater.mod.client.ui.compat.UiCanvasAdapter;
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -198,11 +198,11 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
         if (!supportsInteractiveSlideshow()) {
             return false;
         }
-        if (keyCode == GLFW.GLFW_KEY_RIGHT) {
+        if (keyCode == InputConstants.KEY_RIGHT) {
             motion.triggerNext(scheduler.nanoTime());
             return true;
         }
-        if (keyCode == GLFW.GLFW_KEY_LEFT) {
+        if (keyCode == InputConstants.KEY_LEFT) {
             motion.triggerPrev(scheduler.nanoTime());
             return true;
         }
@@ -478,7 +478,7 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
                     int r = (argb >>> 16) & 0xFF;
                     int g = (argb >>> 8) & 0xFF;
                     int b = argb & 0xFF;
-                    converted.setPixelRGBA(x, y, (a << 24) | (b << 16) | (g << 8) | r);
+                    ResourceIdCompat.setPixelAbgr(converted, x, y, (a << 24) | (b << 16) | (g << 8) | r);
                 }
             }
             return converted;
@@ -499,9 +499,9 @@ public final class SlideshowBackgroundRenderer implements BackgroundRenderer {
                     int gr = Math.min(255, r + 5);
                     int gg = Math.min(255, g + 5);
                     int gb = Math.min(255, b + 6);
-                    img.setPixelRGBA(x, y, (0xFF << 24) | (gb << 16) | (gg << 8) | gr);
+                    ResourceIdCompat.setPixelAbgr(img, x, y, (0xFF << 24) | (gb << 16) | (gg << 8) | gr);
                 } else {
-                    img.setPixelRGBA(x, y, abgr);
+                    ResourceIdCompat.setPixelAbgr(img, x, y, abgr);
                 }
             }
         }

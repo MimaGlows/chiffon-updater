@@ -105,19 +105,26 @@ class ClientCommonArchitectureBoundaryTest {
         assertTrue(zhGateSub.contains("Chiffon Updater") && !zhGateSub.contains("chiffon_updater"), zhGateSub);
         assertTrue(enGateSub.contains("Chiffon Updater") && !enGateSub.contains("chiffon_updater"), enGateSub);
 
-        // Scan :client-common and Stonecutter :mod shared/neoforge/fabric sources to verify zero missing or dead keys
-        Path clientCommonSrc = Path.of("src/main/java").toAbsolutePath().normalize();
-        Path modSharedSrc = Path.of("../mod/src/main/java").toAbsolutePath().normalize();
-        Path modNeoForgeSrc = Path.of("../mod/src/neoforge/java").toAbsolutePath().normalize();
-        Path modFabricSrc = Path.of("../mod/src/fabric/java").toAbsolutePath().normalize();
-        assertTrue(Files.isDirectory(clientCommonSrc), "Expected client-common src/main/java at " + clientCommonSrc);
-        assertTrue(Files.isDirectory(modSharedSrc), "Expected mod shared src/main/java at " + modSharedSrc);
-        assertTrue(Files.isDirectory(modNeoForgeSrc), "Expected mod neoforge src at " + modNeoForgeSrc);
-        assertTrue(Files.isDirectory(modFabricSrc), "Expected mod fabric src at " + modFabricSrc);
+        // Scan :client-common and all Stonecutter :mod shared + era-layered neoforge/fabric sources
+        List<Path> scanRoots = List.of(
+                Path.of("src/main/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/main/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/neoforge/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/neoforge-121/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/neoforge-26/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/fabric/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/fabric-121/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/fabric-26/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/fabric-261/java").toAbsolutePath().normalize(),
+                Path.of("../mod/src/fabric-263/java").toAbsolutePath().normalize()
+        );
+        for (Path root : scanRoots) {
+            assertTrue(Files.isDirectory(root), "Expected source root directory at " + root);
+        }
 
         Pattern keyPattern = Pattern.compile("chiffon_updater\\.[a-z0-9_.]+");
         Set<String> referencedInCode = new HashSet<>();
-        for (Path root : List.of(clientCommonSrc, modSharedSrc, modNeoForgeSrc, modFabricSrc)) {
+        for (Path root : scanRoots) {
             try (var stream = Files.walk(root)) {
                 for (Path p : stream.filter(Files::isRegularFile).filter(f -> f.toString().endsWith(".java")).toList()) {
                     String src = Files.readString(p, StandardCharsets.UTF_8);

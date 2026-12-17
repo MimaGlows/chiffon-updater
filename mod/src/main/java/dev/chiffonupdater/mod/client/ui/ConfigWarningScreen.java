@@ -1,5 +1,6 @@
 package dev.chiffonupdater.mod.client.ui;
 
+import dev.chiffonupdater.mod.client.ui.compat.MinecraftScreenCompat;
 import dev.chiffonupdater.client.runtime.UpdateSessionController;
 import dev.chiffonupdater.client.ui.ChiffonMenuRouter;
 import dev.chiffonupdater.mod.client.ui.compat.ChiffonBaseScreen;
@@ -103,9 +104,9 @@ public final class ConfigWarningScreen extends ChiffonBaseScreen {
         }
         ChiffonMenuRouter.ConfigGateOutcome outcome = ChiffonMenuRouter.resolveConfigWarning(decision);
         if (outcome == ChiffonMenuRouter.ConfigGateOutcome.OPEN_CONFIG_SCREEN) {
-            mc.setScreen(new ChiffonConfigScreen(parentScreen, controller));
+            MinecraftScreenCompat.setScreen(mc, new ChiffonConfigScreen(parentScreen, controller));
         } else {
-            mc.setScreen(parentScreen);
+            MinecraftScreenCompat.setScreen(mc, parentScreen);
         }
     }
 

@@ -42,11 +42,14 @@ class NeoForgeChiffonMixinConfigPluginTest {
     void earlyMixinPluginAndPreflightContainZeroMinecraftOrMojangReferences() throws Exception {
         Path repoRoot = locateRepoRoot();
         Path pluginSrc = repoRoot.resolve("mod/src/neoforge/java/dev/chiffonupdater/mod/neoforge/mixin/NeoForgeChiffonMixinConfigPlugin.java");
+        Path compat121Src = repoRoot.resolve("mod/src/neoforge-121/java/dev/chiffonupdater/mod/neoforge/NeoForgeLoaderCompat.java");
+        Path compat26Src = repoRoot.resolve("mod/src/neoforge-26/java/dev/chiffonupdater/mod/neoforge/NeoForgeLoaderCompat.java");
         Path preflightSrc = repoRoot.resolve("client-common/src/main/java/dev/chiffonupdater/client/runtime/McefStartupPreflight.java");
-        assertTrue(Files.isRegularFile(pluginSrc), "Expected source file at " + pluginSrc.toAbsolutePath());
-        assertTrue(Files.isRegularFile(preflightSrc), "Expected source file at " + preflightSrc.toAbsolutePath());
+        for (Path p : List.of(pluginSrc, compat121Src, compat26Src, preflightSrc)) {
+            assertTrue(Files.isRegularFile(p), "Expected source file at " + p.toAbsolutePath());
+        }
 
-        for (Path src : List.of(pluginSrc, preflightSrc)) {
+        for (Path src : List.of(pluginSrc, compat121Src, compat26Src, preflightSrc)) {
             String text = Files.readString(src, StandardCharsets.UTF_8);
             for (String line : text.split("\\R")) {
                 String trimmed = line.trim();
