@@ -1,3 +1,5 @@
+import org.gradle.process.CommandLineArgumentProvider
+
 plugins {
     id 'java'
 }
@@ -56,26 +58,26 @@ tasks.register('helperJar', Jar) {
     }
 }
 
-configurations {
-    helperJarElements {
-        canBeConsumed = true
-        canBeResolved = false
-    }
-}
+configurations.consumable('helperJarElements')
 
 artifacts {
-    helperJarElements(tasks.named('helperJar'))
+    add('helperJarElements', tasks.named('helperJar'))
 }
 
 tasks.named('assemble') {
     dependsOn tasks.named('helperJar')
 }
 
+def helperJarFile = tasks.named('helperJar').flatMap { it.archiveFile }
+
 tasks.named('test') {
     dependsOn tasks.named('helperJar')
-    doFirst {
-        systemProperty 'chiffon.helper.noUi', 'true'
-        environment 'CHIFFON_HELPER_NO_UI', 'true'
-        systemProperty 'chiffon.helper.jar', tasks.named('helperJar').get().archiveFile.get().asFile.absolutePath
-    }
+    systemProperty 'chiffon.helper.noUi', 'true'
+    environment 'CHIFFON_HELPER_NO_UI', 'true'
+    jvmArgumentProviders.add(new CommandLineArgumentProvider() {
+        @Override
+        Iterable<String> asArguments() {
+            return ["-Dchiffon.helper.jar=${helperJarFile.get().asFile.absolutePath}".toString()]
+        }
+    })
 }

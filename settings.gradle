@@ -2,17 +2,52 @@ pluginManagement {
     repositories {
         gradlePluginPortal()
         maven {
+            name = 'Fabric'
+            url = 'https://maven.fabricmc.net/'
+        }
+        maven {
             name = 'NeoForged'
             url = 'https://maven.neoforged.net/releases'
         }
+        maven {
+            name = 'Kikugie Releases'
+            url = 'https://maven.kikugie.dev/releases'
+        }
         mavenCentral()
     }
+    plugins {
+        id 'net.neoforged.moddev' version '2.0.150'
+        id 'net.fabricmc.fabric-loom-remap' version '1.17.11'
+        id 'net.fabricmc.fabric-loom' version '1.17.11'
+    }
+}
+
+plugins {
+    id 'dev.kikugie.stonecutter' version '0.10.1'
 }
 
 rootProject.name = 'chiffon-updater'
 
 include 'core'
+include 'client-common'
 include 'helper'
 include 'server'
 include 'cli'
-include 'neoforge'
+include 'mod'
+
+stonecutter {
+    kotlinController = false
+    create('mod') {
+        // M2A active targets (1.21.1 dual-loader)
+        version('1.21.1-neoforge', '1.21.1').buildscript('build.neoforge.gradle')
+        version('1.21.1-fabric', '1.21.1').buildscript('build.fabric.gradle')
+
+        // M2B planned targets (unobfuscated Minecraft 26.x + Java 25):
+        // version('26.1.2-neoforge', '26.1.2').buildscript('build.neoforge.gradle')
+        // version('26.1.2-fabric', '26.1.2').buildscript('build.fabric-unobf.gradle')
+        // version('26.3-neoforge', '26.3').buildscript('build.neoforge.gradle')
+        // version('26.3-fabric', '26.3').buildscript('build.fabric-unobf.gradle')
+
+        vcsVersion = '1.21.1-neoforge'
+    }
+}

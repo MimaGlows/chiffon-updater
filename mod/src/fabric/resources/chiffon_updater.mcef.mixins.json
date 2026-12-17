@@ -1,0 +1,9 @@
+{
+  "required": false,
+  "minVersion": "0.8",
+  "package": "dev.chiffonupdater.mod.mixin",
+  "compatibilityLevel": "${mixin_compat_level}",
+  "plugin": "dev.chiffonupdater.mod.fabric.mixin.FabricChiffonMixinConfigPlugin",
+  "mixins": [],
+  "client": []
+}

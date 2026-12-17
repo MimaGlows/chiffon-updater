@@ -1,0 +1,17 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "dev.chiffonupdater.mod.fabric.mixin",
+  "compatibilityLevel": "${mixin_compat_level}",
+  "client": [
+    "MinecraftScreenGateMixin",
+    "TitleScreenInitMixin",
+    "ScreenClickInterceptMixin",
+    "ScreenRenderOverlayMixin",
+    "ScreenAccessor",
+    "PackRepositoryMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

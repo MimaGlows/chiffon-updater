@@ -1,78 +1,139 @@
+import groovy.io.FileType
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.FileSystemOperations
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
+
+import javax.inject.Inject
+import java.security.MessageDigest
+
+def rootProjectGroup = providers.gradleProperty('project_group').get()
+def rootProjectVersion = providers.gradleProperty('project_version').get()
+
 allprojects {
-    group = property('project_group')
-    version = property('project_version')
+    group = rootProjectGroup
+    version = rootProjectVersion
 }
 
-subprojects {
+// Pure Java 21 foundation modules: strictly locked to Java 21 bytecode (--release 21)
+// so :core and shared modules remain consumable on both Java 21 (MC 1.21.1) and Java 25 (MC 26.x).
+def pureJavaBaseModules = [':core', ':helper', ':server', ':cli', ':client-common'] as Set
+
+subprojects { sub ->
     repositories {
         mavenCentral()
     }
 
     plugins.withType(JavaPlugin).configureEach {
-        java {
-            toolchain {
-                languageVersion = JavaLanguageVersion.of(21)
-            }
-        }
-
         tasks.withType(JavaCompile).configureEach {
             options.encoding = 'UTF-8'
-            options.release = 21
         }
 
         tasks.withType(Test).configureEach {
             useJUnitPlatform()
         }
+
+        if (sub.path in pureJavaBaseModules) {
+            java {
+                toolchain {
+                    languageVersion = JavaLanguageVersion.of(21)
+                }
+            }
+
+            tasks.withType(JavaCompile).configureEach {
+                options.release = 21
+            }
+        }
     }
 }
 
-tasks.register('dist') {
-    group = 'distribution'
-    description = 'Packages clean player and admin release deliverables with SHA256SUMS.txt into build/dist/chiffon-updater-<version>/.'
-    dependsOn ':neoforge:jar', ':cli:toolsJar', ':server:serverJar'
+tasks.register('testPureJava') {
+    group = 'verification'
+    description = 'Runs unit tests for all pure Java 21 modules without initializing Minecraft/Mod toolchains.'
+    dependsOn ':core:test', ':client-common:test', ':helper:test', ':server:test', ':cli:test'
+}
 
-    def distRoot = layout.buildDirectory.dir("dist/chiffon-updater-${project.version}")
-    inputs.file(project(':neoforge').tasks.named('jar').flatMap { it.archiveFile })
-    inputs.file(project(':cli').tasks.named('toolsJar').flatMap { it.archiveFile })
-    inputs.file(project(':server').tasks.named('serverJar').flatMap { it.archiveFile })
-    inputs.files(
-        file('README.md'),
-        file('docs/player-guide.md'),
-        file('docs/server-admin-guide.md'),
-        file('docs/chiffon-updater.example.json'),
-        file('docs/chiffon-updater-server.example.json')
-    )
-    outputs.dir(distRoot)
+tasks.register('checkModJars') {
+    group = 'verification'
+    description = 'Builds and validates all active dual-loader Mod JAR targets.'
+    dependsOn ':mod:1.21.1-neoforge:jar', ':mod:1.21.1-fabric:remapJar'
+}
 
-    doLast {
-        def outDir = distRoot.get().asFile
-        project.delete(outDir)
-        def playerDir = new File(outDir, 'player')
-        def adminDir = new File(outDir, 'admin')
+abstract class PackageDistTask extends DefaultTask {
+    @Inject
+    abstract FileSystemOperations getFs()
+
+    @InputFiles
+    abstract ConfigurableFileCollection getModJars()
+
+    @InputFile
+    abstract RegularFileProperty getToolsJar()
+
+    @InputFile
+    abstract RegularFileProperty getServerJar()
+
+    @InputFile
+    abstract RegularFileProperty getReadmeFile()
+
+    @InputFile
+    abstract RegularFileProperty getPlayerGuideFile()
+
+    @InputFile
+    abstract RegularFileProperty getAdminGuideFile()
+
+    @InputFile
+    abstract RegularFileProperty getPlayerConfigExampleFile()
+
+    @InputFile
+    abstract RegularFileProperty getServerConfigExampleFile()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDir()
+
+    @TaskAction
+    void packageDist() {
+        File outDir = outputDir.get().asFile
+        fs.delete {
+            delete(outDir)
+        }
+        File playerDir = new File(outDir, 'player')
+        File adminDir = new File(outDir, 'admin')
         playerDir.mkdirs()
         adminDir.mkdirs()
 
-        def modJar = project(':neoforge').tasks.named('jar').get().archiveFile.get().asFile
-        def toolsJar = project(':cli').tasks.named('toolsJar').get().archiveFile.get().asFile
-        def serverJar = project(':server').tasks.named('serverJar').get().archiveFile.get().asFile
+        Set<File> resolvedModJars = modJars.files
+        if (resolvedModJars.isEmpty()) {
+            throw new GradleException('dist task requires at least one Mod JAR')
+        }
+        resolvedModJars.each { File jar ->
+            if (!jar.isFile()) {
+                throw new GradleException("Expected Mod JAR file does not exist: ${jar}")
+            }
+        }
 
-        project.copy {
-            from modJar
-            from file('docs/player-guide.md')
-            from file('docs/chiffon-updater.example.json')
-            into playerDir
+        fs.copy {
+            from(modJars)
+            from(playerGuideFile.get().asFile)
+            from(playerConfigExampleFile.get().asFile)
+            into(playerDir)
         }
-        project.copy {
-            from toolsJar
-            from serverJar
-            from file('docs/chiffon-updater-server.example.json')
-            into adminDir
+        fs.copy {
+            from(toolsJar.get().asFile)
+            from(serverJar.get().asFile)
+            from(serverConfigExampleFile.get().asFile)
+            into(adminDir)
         }
-        def adminGuideText = file('docs/server-admin-guide.md').getText('UTF-8')
+        String adminGuideText = adminGuideFile.get().asFile.getText('UTF-8')
                 .replace('(chiffon-updater.example.json)', '(../player/chiffon-updater.example.json)')
         new File(adminDir, 'server-admin-guide.md').setText(adminGuideText, 'UTF-8')
         // Rewrite repo-relative doc links in README.md to match dist/ layout (player/ and admin/)
-        def readmeText = file('README.md').getText('UTF-8')
+        String readmeText = readmeFile.get().asFile.getText('UTF-8')
                 .replace('(docs/server-admin-guide.md)', '(admin/server-admin-guide.md)')
                 .replace('(docs/player-guide.md)', '(player/player-guide.md)')
                 .replace('(docs/chiffon-updater.example.json)', '(player/chiffon-updater.example.json)')
@@ -87,9 +148,9 @@ tasks.register('dist') {
             }
         }
 
-        def md = java.security.MessageDigest.getInstance('SHA-256')
-        def lines = []
-        outDir.eachFileRecurse(groovy.io.FileType.FILES) { File f ->
+        MessageDigest md = MessageDigest.getInstance('SHA-256')
+        List<String> lines = []
+        outDir.eachFileRecurse(FileType.FILES) { File f ->
             if (f.name == 'SHA256SUMS.txt') {
                 return
             }
@@ -101,11 +162,28 @@ tasks.register('dist') {
                     md.update(buf, 0, n)
                 }
             }
-            def hex = md.digest().collect { String.format('%02x', it) }.join('')
-            def rel = outDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+            String hex = md.digest().collect { String.format('%02x', it) }.join('')
+            String rel = outDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
             lines << "${hex}  ${rel}"
         }
         lines.sort()
         new File(outDir, 'SHA256SUMS.txt').setText(lines.join('\n') + '\n', 'UTF-8')
     }
+}
+
+tasks.register('dist', PackageDistTask) {
+    group = 'distribution'
+    description = 'Packages dual-loader player deliverables (NeoForge + Fabric) and admin deliverables with SHA256SUMS.txt into build/dist/chiffon-updater-<version>/.'
+    dependsOn ':mod:1.21.1-neoforge:jar', ':mod:1.21.1-fabric:remapJar', ':cli:toolsJar', ':server:serverJar'
+
+    modJars.from(project(':mod:1.21.1-neoforge').tasks.named('jar').flatMap { it.archiveFile })
+    modJars.from(project(':mod:1.21.1-fabric').tasks.named('remapJar').flatMap { it.archiveFile })
+    toolsJar.set(project(':cli').tasks.named('toolsJar').flatMap { it.archiveFile })
+    serverJar.set(project(':server').tasks.named('serverJar').flatMap { it.archiveFile })
+    readmeFile.set(layout.projectDirectory.file('README.md'))
+    playerGuideFile.set(layout.projectDirectory.file('docs/player-guide.md'))
+    adminGuideFile.set(layout.projectDirectory.file('docs/server-admin-guide.md'))
+    playerConfigExampleFile.set(layout.projectDirectory.file('docs/chiffon-updater.example.json'))
+    serverConfigExampleFile.set(layout.projectDirectory.file('docs/chiffon-updater-server.example.json'))
+    outputDir.set(layout.buildDirectory.dir("dist/chiffon-updater-${rootProjectVersion}"))
 }

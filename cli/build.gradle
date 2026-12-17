@@ -1,3 +1,5 @@
+import org.gradle.process.CommandLineArgumentProvider
+
 plugins {
     id 'application'
 }
@@ -73,11 +75,18 @@ tasks.named('assemble') {
     dependsOn tasks.named('toolsJar')
 }
 
+def toolsJarFile = tasks.named('toolsJar').flatMap { it.archiveFile }
+
 tasks.named('test') {
     dependsOn tasks.named('toolsJar')
-    doFirst {
-        def toolsPath = tasks.named('toolsJar').get().archiveFile.get().asFile.absolutePath
-        systemProperty 'chiffon.cli.jar', toolsPath
-        systemProperty 'chiffon.tools.jar', toolsPath
-    }
+    jvmArgumentProviders.add(new CommandLineArgumentProvider() {
+        @Override
+        Iterable<String> asArguments() {
+            String toolsPath = toolsJarFile.get().asFile.absolutePath
+            return [
+                "-Dchiffon.cli.jar=${toolsPath}".toString(),
+                "-Dchiffon.tools.jar=${toolsPath}".toString()
+            ]
+        }
+    })
 }

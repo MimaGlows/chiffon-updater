@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "id": "${mod_id}",
+  "version": "${mod_version}",
+  "name": "${mod_name}",
+  "description": "${mod_description}",
+  "authors": [
+    "${mod_authors}"
+  ],
+  "license": "${mod_license}",
+  "icon": "assets/chiffon_updater/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "client": [
+      "dev.chiffonupdater.mod.fabric.ChiffonFabricClientEntry"
+    ],
+    "server": [
+      "dev.chiffonupdater.mod.fabric.server.ChiffonFabricDedicatedServerEntry"
+    ],
+    "modmenu": [
+      "dev.chiffonupdater.mod.fabric.compat.ChiffonModMenuIntegration"
+    ]
+  },
+  "mixins": [
+    {
+      "config": "chiffon_updater.client.mixins.json",
+      "environment": "client"
+    },
+    {
+      "config": "chiffon_updater.mcef.mixins.json",
+      "environment": "client"
+    }
+  ],
+  "depends": {
+    "fabricloader": "${fabric_loader_min}",
+    "minecraft": "${minecraft_version_range}",
+    "java": ">=${mod_java_version}"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
+}

@@ -1,0 +1,161 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev'
+}
+
+def localProps = new Properties()
+localProps.load(new StringReader(providers.fileContents(layout.projectDirectory.file('gradle.properties')).asText.get()))
+
+def targetProp = { String key ->
+    String val = localProps.getProperty(key)
+    if (val == null || val.trim().isEmpty()) {
+        throw new GradleException("Missing required property '${key}' in ${layout.projectDirectory.file('gradle.properties').asFile}")
+    }
+    return val.trim()
+}
+def rootProp = { String key -> rootProject.providers.gradleProperty(key).get().trim() }
+
+def mcVersion = targetProp('minecraft_version')
+def modJavaVersion = Integer.parseInt(targetProp('mod_java_version'))
+def modId = rootProp('mod_id')
+def modRootDir = rootProject.layout.projectDirectory.dir('mod')
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(modJavaVersion)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = modJavaVersion
+}
+
+base {
+    archivesName = "chiffon-updater-${mcVersion}-neoforge"
+}
+
+sourceSets {
+    main {
+        java.srcDir(modRootDir.dir('src/neoforge/java'))
+        resources.srcDir(modRootDir.dir('src/neoforge/resources'))
+    }
+    test {
+        java.srcDir(modRootDir.dir('src/neoforge/test/java'))
+    }
+}
+
+neoForge {
+    version = targetProp('neoforge_version')
+
+    runs {
+        client {
+            client()
+        }
+    }
+
+    mods {
+        "${modId}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+def embeddedHelperDeps = configurations.dependencyScope('embeddedHelper')
+def embeddedHelperFiles = configurations.resolvable('embeddedHelperFiles') {
+    extendsFrom(embeddedHelperDeps.get())
+}
+
+configurations {
+    // ModDevGradle wires Minecraft + NeoForge classes into the main source set only, while the
+    // tests exercise client classes (Screen subclasses, Component, ...) at compile and run time.
+    testCompileOnly.extendsFrom(modDevCompileDependencies)
+    testRuntimeOnly.extendsFrom(modDevRuntimeDependencies)
+}
+
+dependencies {
+    implementation project(':core')
+    implementation project(':client-common')
+    additionalRuntimeClasspath project(':core')
+    additionalRuntimeClasspath project(':client-common')
+    jarJar(project(':core'))
+    jarJar(project(':client-common'))
+
+    add(embeddedHelperDeps.name, project(path: ':helper', configuration: 'helperJarElements'))
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    testRuntimeOnly 'org.slf4j:slf4j-api:2.0.9'
+}
+
+def replaceProperties = [
+    minecraft_version_range: targetProp('minecraft_version_range'),
+    neoforge_version_range : targetProp('neoforge_version_range'),
+    loader_version_range   : targetProp('loader_version_range'),
+    mixin_compat_level     : "JAVA_${modJavaVersion}",
+    mod_id                 : modId,
+    mod_name               : rootProp('mod_name'),
+    mod_license            : rootProp('mod_license'),
+    mod_version            : project.version.toString(),
+    mod_authors            : rootProp('mod_authors'),
+    mod_description        : rootProp('mod_description')
+]
+
+tasks.named('processResources', ProcessResources) {
+    dependsOn ':helper:helperJar'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    inputs.properties(replaceProperties)
+    filesMatching(['META-INF/neoforge.mods.toml', 'chiffon_updater.mixins.json']) {
+        expand(replaceProperties)
+    }
+    from(embeddedHelperFiles) {
+        into 'META-INF/chiffon'
+    }
+    from(project(':client-common').layout.projectDirectory.dir('src/main/resources/assets/chiffon_updater/lang')) {
+        into 'assets/chiffon_updater/lang'
+    }
+}
+
+tasks.named('jar', Jar) {
+    doLast {
+        def jarFile = archiveFile.get().asFile
+        new java.util.jar.JarFile(jarFile).withCloseable { jf ->
+            def entries = jf.entries().toList().collect { it.name }
+            if (!entries.contains('META-INF/chiffon/chiffon-helper.jar')) {
+                throw new GradleException("NeoForge Mod JAR missing embedded META-INF/chiffon/chiffon-helper.jar")
+            }
+            if (!entries.any { it.startsWith('META-INF/jarjar/dev.chiffonupdater.core-') && it.endsWith('.jar') }) {
+                throw new GradleException("NeoForge Mod JAR missing jarJar-embedded core JAR")
+            }
+            if (!entries.any { it.startsWith('META-INF/jarjar/dev.chiffonupdater.client-common-') && it.endsWith('.jar') }) {
+                throw new GradleException("NeoForge Mod JAR missing jarJar-embedded client-common JAR")
+            }
+            if (!entries.contains('META-INF/neoforge.mods.toml')
+                    || !entries.contains('chiffon_updater.mixins.json')) {
+                throw new GradleException("NeoForge Mod JAR missing neoforge.mods.toml or chiffon_updater.mixins.json")
+            }
+            if (!entries.contains('assets/chiffon_updater/lang/zh_cn.json')
+                    || !entries.contains('assets/chiffon_updater/lang/en_us.json')) {
+                throw new GradleException("NeoForge Mod JAR missing merged unified lang JSON resources")
+            }
+            def forbidden = entries.findAll {
+                it.startsWith('dev/chiffonupdater/cli/')
+                        || it.startsWith('dev/chiffonupdater/server/')
+                        || it.startsWith('dev/chiffonupdater/mod/fabric/')
+                        || it.startsWith('org/slf4j/')
+                        || it.startsWith('net/fabricmc/')
+                        || it == 'fabric.mod.json'
+                        || it.endsWith('/admin.html')
+                        || it == 'admin.html'
+                        || it.endsWith('/workbench.html')
+                        || it == 'workbench.html'
+                        || it.toLowerCase(Locale.ROOT).contains('cinemamod/mcef')
+                        || it.toLowerCase(Locale.ROOT).contains('mcef-libraries')
+                        || it.toLowerCase(Locale.ROOT).contains('jcef')
+            }
+            if (!forbidden.isEmpty()) {
+                throw new GradleException("NeoForge Mod JAR violates player boundary rules, found: ${forbidden.take(5)}")
+            }
+        }
+    }
+}

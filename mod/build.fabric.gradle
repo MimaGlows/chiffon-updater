@@ -1,0 +1,195 @@
+import groovy.json.JsonSlurper
+
+plugins {
+    id 'java-library'
+    id 'net.fabricmc.fabric-loom-remap'
+}
+
+def localProps = new Properties()
+localProps.load(new StringReader(providers.fileContents(layout.projectDirectory.file('gradle.properties')).asText.get()))
+
+def targetProp = { String key ->
+    String val = localProps.getProperty(key)
+    if (val == null || val.trim().isEmpty()) {
+        throw new GradleException("Missing required property '${key}' in ${layout.projectDirectory.file('gradle.properties').asFile}")
+    }
+    return val.trim()
+}
+def rootProp = { String key -> rootProject.providers.gradleProperty(key).get().trim() }
+
+def mcVersion = targetProp('minecraft_version')
+def modJavaVersion = Integer.parseInt(targetProp('mod_java_version'))
+def modId = rootProp('mod_id')
+def modRootDir = rootProject.layout.projectDirectory.dir('mod')
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(modJavaVersion)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = modJavaVersion
+}
+
+base {
+    archivesName = "chiffon-updater-${mcVersion}-fabric"
+}
+
+repositories {
+    maven {
+        name = 'Fabric'
+        url = 'https://maven.fabricmc.net/'
+    }
+    maven {
+        name = 'TerraformersMC'
+        url = 'https://maven.terraformersmc.com/releases/'
+    }
+    mavenCentral()
+}
+
+sourceSets {
+    main {
+        java.srcDir(modRootDir.dir('src/fabric/java'))
+        resources.srcDir(modRootDir.dir('src/fabric/resources'))
+    }
+    test {
+        java.srcDir(modRootDir.dir('src/fabric/test/java'))
+    }
+}
+
+def embeddedHelperDeps = configurations.dependencyScope('embeddedHelper')
+def embeddedHelperFiles = configurations.resolvable('embeddedHelperFiles') {
+    extendsFrom(embeddedHelperDeps.get())
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mcVersion}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${targetProp('fabric_loader_version')}"
+    // Compile-only soft integration; NEVER declared in fabric.mod.json depends or bundled via include
+    modCompileOnly "com.terraformersmc:modmenu:${targetProp('modmenu_version')}"
+
+    implementation project(':core')
+    implementation project(':client-common')
+    include project(':core')
+    include project(':client-common')
+
+    add(embeddedHelperDeps.name, project(path: ':helper', configuration: 'helperJarElements'))
+
+    testImplementation platform('org.junit:junit-bom:5.11.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+def replaceProperties = [
+    minecraft_version_range: targetProp('minecraft_version_range'),
+    fabric_loader_min      : targetProp('fabric_loader_min'),
+    mod_java_version       : modJavaVersion.toString(),
+    mixin_compat_level     : "JAVA_${modJavaVersion}",
+    mod_id                 : modId,
+    mod_name               : rootProp('mod_name'),
+    mod_license            : rootProp('mod_license'),
+    mod_version            : project.version.toString(),
+    mod_authors            : rootProp('mod_authors'),
+    mod_description        : rootProp('mod_description')
+]
+
+tasks.named('processResources', ProcessResources) {
+    dependsOn ':helper:helperJar'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    inputs.properties(replaceProperties)
+    filesMatching([
+        'fabric.mod.json',
+        'chiffon_updater.client.mixins.json',
+        'chiffon_updater.mcef.mixins.json'
+    ]) {
+        expand(replaceProperties)
+    }
+    from(embeddedHelperFiles) {
+        into 'META-INF/chiffon'
+    }
+    from(project(':client-common').layout.projectDirectory.dir('src/main/resources/assets/chiffon_updater/lang')) {
+        into 'assets/chiffon_updater/lang'
+    }
+}
+
+tasks.named('remapJar') {
+    doLast {
+        def jarFile = archiveFile.get().asFile
+        new java.util.jar.JarFile(jarFile).withCloseable { jf ->
+            def entries = jf.entries().toList().collect { it.name }
+
+            if (!entries.contains('META-INF/chiffon/chiffon-helper.jar')) {
+                throw new GradleException("Fabric Mod JAR missing embedded META-INF/chiffon/chiffon-helper.jar")
+            }
+            if (!entries.any { it.startsWith('META-INF/jars/') && it.contains('core-') && it.endsWith('.jar') }) {
+                throw new GradleException("Fabric Mod JAR missing JiJ-embedded core JAR under META-INF/jars/")
+            }
+            if (!entries.any { it.startsWith('META-INF/jars/') && it.contains('client-common-') && it.endsWith('.jar') }) {
+                throw new GradleException("Fabric Mod JAR missing JiJ-embedded client-common JAR under META-INF/jars/")
+            }
+            if (!entries.contains('fabric.mod.json')
+                    || !entries.contains('chiffon_updater.client.mixins.json')
+                    || !entries.contains('chiffon_updater.mcef.mixins.json')) {
+                throw new GradleException("Fabric Mod JAR missing fabric.mod.json or split mixin configs")
+            }
+            if (!entries.contains('assets/chiffon_updater/lang/zh_cn.json')
+                    || !entries.contains('assets/chiffon_updater/lang/en_us.json')) {
+                throw new GradleException("Fabric Mod JAR missing merged unified lang JSON resources")
+            }
+
+            // Route A hard redline: ZERO Fabric API classes or JiJ sub-modules anywhere in player JAR
+            def forbidden = entries.findAll { name ->
+                def lower = name.toLowerCase(Locale.ROOT)
+                name.startsWith('dev/chiffonupdater/cli/')
+                        || name.startsWith('dev/chiffonupdater/server/')
+                        || name.startsWith('dev/chiffonupdater/mod/neoforge/')
+                        || name.startsWith('org/slf4j/')
+                        || name.startsWith('net/neoforged/')
+                        || name == 'META-INF/neoforge.mods.toml'
+                        || name.startsWith('net/fabricmc/fabric/')
+                        || (name.startsWith('META-INF/jars/') && (lower.contains('fabric-api') || lower.contains('fabric-')))
+                        || name.endsWith('/admin.html')
+                        || name == 'admin.html'
+                        || name.endsWith('/workbench.html')
+                        || name == 'workbench.html'
+                        || lower.contains('cinemamod/mcef')
+                        || lower.contains('mcef-libraries')
+                        || lower.contains('jcef')
+            }
+            if (!forbidden.isEmpty()) {
+                throw new GradleException("Fabric Mod JAR violates Route A / player boundary rules, found: ${forbidden.take(5)}")
+            }
+
+            // Inspect nested META-INF/jars/*.jar entries to guarantee zero transitive Fabric API / SLF4J leakage
+            entries.findAll { it.startsWith('META-INF/jars/') && it.endsWith('.jar') }.each { nestedName ->
+                def nestedEntry = jf.getJarEntry(nestedName)
+                new java.util.zip.ZipInputStream(jf.getInputStream(nestedEntry)).withCloseable { zis ->
+                    java.util.zip.ZipEntry ze
+                    while ((ze = zis.nextEntry) != null) {
+                        String n = ze.name
+                        if (n.startsWith('net/fabricmc/fabric/') || n.startsWith('org/slf4j/')
+                                || n.startsWith('dev/chiffonupdater/cli/') || n.startsWith('dev/chiffonupdater/server/')) {
+                            throw new GradleException("Fabric nested JAR '${nestedName}' contains forbidden entry: ${n}")
+                        }
+                    }
+                }
+            }
+
+            // Validate fabric.mod.json depends contains ZERO fabric-api / fabric-* / modmenu hard dependencies
+            def fmjEntry = jf.getJarEntry('fabric.mod.json')
+            def fmj = new JsonSlurper().parse(jf.getInputStream(fmjEntry), 'UTF-8') as Map
+            def depends = (fmj.depends ?: [:]) as Map
+            def forbiddenDeps = depends.keySet().findAll { depId ->
+                depId == 'fabric-api'
+                        || depId == 'fabric'
+                        || depId == 'modmenu'
+                        || (depId.startsWith('fabric-') && depId != 'fabricloader')
+            }
+            if (!forbiddenDeps.isEmpty()) {
+                throw new GradleException("fabric.mod.json must NOT declare Fabric API or ModMenu hard dependencies, found: ${forbiddenDeps}")
+            }
+        }
+    }
+}

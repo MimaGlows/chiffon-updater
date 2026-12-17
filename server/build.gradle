@@ -1,3 +1,5 @@
+import org.gradle.process.CommandLineArgumentProvider
+
 plugins {
     id 'java-library'
 }
@@ -64,10 +66,14 @@ tasks.named('assemble') {
     dependsOn tasks.named('serverJar')
 }
 
+def serverJarFile = tasks.named('serverJar').flatMap { it.archiveFile }
+
 tasks.named('test') {
     dependsOn tasks.named('serverJar')
-    doFirst {
-        def serverJarPath = tasks.named('serverJar').get().archiveFile.get().asFile.absolutePath
-        systemProperty 'chiffon.server.jar', serverJarPath
-    }
+    jvmArgumentProviders.add(new CommandLineArgumentProvider() {
+        @Override
+        Iterable<String> asArguments() {
+            return ["-Dchiffon.server.jar=${serverJarFile.get().asFile.absolutePath}".toString()]
+        }
+    })
 }

@@ -1,8 +1,8 @@
-.gradle/
+**/.gradle/
 /build/
-*/build/
+**/build/
 /run/
-*/run/
+**/run/
 /out/
 .idea/
 *.iml
@@ -30,7 +30,7 @@ handshake-state.json
 
 # Client local preferences & logs
 chiffon-updater-user.json
-*/logs/
+**/logs/
 *.log.gz
 
 # Local environment & OS artifacts
