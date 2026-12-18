@@ -6,10 +6,12 @@ import dev.chiffonupdater.core.config.UserPreferencesStore;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.Ed25519Signer;
 import dev.chiffonupdater.core.crypto.HashUtil;
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.env.RuntimeEnvironment;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.launcher.LauncherBypassPolicy;
+import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.security.SecurityErrorCode;
 import dev.chiffonupdater.core.security.SecurityPolicyException;
 import dev.chiffonupdater.core.state.LocalState;
@@ -69,6 +71,7 @@ class SourceTrustGateAndBypassTest {
         AtomicInteger contentDownloadAttempts1 = new AtomicInteger();
 
         UpdateSessionController ctrlCancel = new UpdateSessionController(instCancel, "0.3.0");
+        useOfflineReleaseValidation(ctrlCancel);
         ctrlCancel.setRuntimeEnvironmentSupplier(() -> new RuntimeEnvironment("1.21.1", "21.1.264", 21));
         ctrlCancel.setManifestFetcherFactory(hp -> fixture.fetcherCountingContent(contentDownloadAttempts1));
 
@@ -115,6 +118,7 @@ class SourceTrustGateAndBypassTest {
         AtomicInteger contentDownloadAttempts2 = new AtomicInteger();
 
         UpdateSessionController ctrlConfirm = new UpdateSessionController(instConfirm, "0.3.0");
+        useOfflineReleaseValidation(ctrlConfirm);
         ctrlConfirm.setRuntimeEnvironmentSupplier(() -> new RuntimeEnvironment("1.21.1", "21.1.264", 21));
         ctrlConfirm.setManifestFetcherFactory(hp -> fixture.fetcherCountingContent(contentDownloadAttempts2));
 
@@ -143,6 +147,7 @@ class SourceTrustGateAndBypassTest {
 
         // Case 3: Second run on same source + same Key A skips trust & agreement confirmation completely
         UpdateSessionController ctrlSecond = new UpdateSessionController(instConfirm, "0.3.0");
+        useOfflineReleaseValidation(ctrlSecond);
         ctrlSecond.setRuntimeEnvironmentSupplier(() -> new RuntimeEnvironment("1.21.1", "21.1.264", 21));
         ctrlSecond.setManifestFetcherFactory(hp -> fixture.fetcherCountingContent(new AtomicInteger()));
 
@@ -178,6 +183,7 @@ class SourceTrustGateAndBypassTest {
         );
 
         UpdateSessionController ctrl = new UpdateSessionController(instRotated, "0.3.0");
+        useOfflineReleaseValidation(ctrl);
         ctrl.setRuntimeEnvironmentSupplier(() -> new RuntimeEnvironment("1.21.1", "21.1.264", 21));
         ctrl.setManifestFetcherFactory(hp -> fixtureWithNewKey.fetcherCountingContent(new AtomicInteger()));
 
@@ -292,6 +298,15 @@ class SourceTrustGateAndBypassTest {
     }
 
     // ==================== Fixtures & Helpers ====================
+
+    /**
+     * Fixture hostnames (cdn.example.com) are intentionally unregistered, so CI DNS fails.
+     * Use the host policy without real DNS resolution; production keeps the full SSRF/DNS check.
+     */
+    private static void useOfflineReleaseValidation(UpdateSessionController controller) {
+        controller.setReleaseUrlValidator(UrlValidator.fromHostPolicy(
+                new HostPolicy(List.of("cdn.example.com", "cdn.modrinth.com")), true, null));
+    }
 
     private record SignedPackFixture(
             byte[] releaseBytes,

@@ -8,6 +8,7 @@ import dev.chiffonupdater.core.config.UserPreferences;
 import dev.chiffonupdater.core.config.UserPreferencesStore;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.HashUtil;
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.AgreementManifest;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
@@ -112,12 +113,15 @@ class AgreementAndBackgroundPolicyTest {
                 """.formatted(sha, sha);
 
         HostPolicy hostPolicy = new HostPolicy(List.of("cdn.example.com"));
+        // Hermetic validator: fixture hostnames do not exist in CI DNS, and this test is about
+        // manifest field validation rather than network resolution.
+        UrlValidator validator = UrlValidator.fromHostPolicy(hostPolicy, true, null);
         assertThrows(SignatureChainException.class, () ->
-                ReleaseManifestParser.parse(StrictJsonParser.parseObject(badReleaseJson), hostPolicy));
+                ReleaseManifestParser.parse(StrictJsonParser.parseObject(badReleaseJson), validator));
 
         // Valid HTTPS external link parses cleanly
         String goodReleaseJson = badReleaseJson.replace("http://evil.example.com/eula", "https://www.minecraft.net/en-us/eula");
-        ReleaseManifest parsed = ReleaseManifestParser.parse(StrictJsonParser.parseObject(goodReleaseJson), hostPolicy);
+        ReleaseManifest parsed = ReleaseManifestParser.parse(StrictJsonParser.parseObject(goodReleaseJson), validator);
         assertTrue(parsed.agreement().isPresent());
         assertEquals("1.0.0", parsed.agreement().get().version());
         assertEquals(1, parsed.agreement().get().externalLinks().size());

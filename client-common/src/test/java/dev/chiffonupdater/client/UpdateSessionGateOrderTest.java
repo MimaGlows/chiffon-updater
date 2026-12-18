@@ -5,11 +5,13 @@ import dev.chiffonupdater.core.config.VerifyConfig;
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.Ed25519Signer;
 import dev.chiffonupdater.core.crypto.HashUtil;
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.env.RuntimeEnvironment;
 import dev.chiffonupdater.core.handshake.HandshakeClient;
 import dev.chiffonupdater.core.handshake.HandshakeEnvelope;
 import dev.chiffonupdater.core.handshake.HandshakePayload;
 import dev.chiffonupdater.core.handshake.MaintenanceStatus;
+import dev.chiffonupdater.core.security.HostPolicy;
 import dev.chiffonupdater.core.state.StateStore;
 import dev.chiffonupdater.core.tx.JournalStore;
 import dev.chiffonupdater.core.tx.TransactionJournal;
@@ -29,6 +31,7 @@ import java.security.KeyPair;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -117,6 +120,7 @@ class UpdateSessionGateOrderTest {
             AtomicInteger envChecks1 = new AtomicInteger();
 
             UpdateSessionController ctrl1 = new UpdateSessionController(instExpired, "1.0.0");
+            useOfflineReleaseValidation(ctrl1);
             ctrl1.setRuntimeEnvironmentSupplier(() -> {
                 envChecks1.incrementAndGet();
                 return new RuntimeEnvironment("1.20.4", "20.4.0", 17); // Deliberately incompatible to verify Key B runs first
@@ -151,6 +155,7 @@ class UpdateSessionGateOrderTest {
             AtomicInteger envChecks2 = new AtomicInteger();
 
             UpdateSessionController ctrl2 = new UpdateSessionController(instNonce, "1.0.0");
+            useOfflineReleaseValidation(ctrl2);
             ctrl2.setRuntimeEnvironmentSupplier(() -> {
                 envChecks2.incrementAndGet();
                 return new RuntimeEnvironment("1.21.1", "21.1.264", 21);
@@ -203,6 +208,7 @@ class UpdateSessionGateOrderTest {
             AtomicInteger envChecks3 = new AtomicInteger();
 
             UpdateSessionController ctrl3 = new UpdateSessionController(instValid, "1.0.0");
+            useOfflineReleaseValidation(ctrl3);
             ctrl3.setRuntimeEnvironmentSupplier(() -> {
                 envChecks3.incrementAndGet();
                 return new RuntimeEnvironment("1.21.1", "21.1.264", 21);
@@ -304,6 +310,7 @@ class UpdateSessionGateOrderTest {
             HandshakeClient localHsClient = new HandshakeClient(URI::create, Duration.ofSeconds(3));
 
             UpdateSessionController ctrl = new UpdateSessionController(instMaint, "1.0.0");
+            useOfflineReleaseValidation(ctrl);
             ctrl.setRuntimeEnvironmentSupplier(() -> {
                 envChecks.incrementAndGet();
                 return new RuntimeEnvironment("1.20.4", "20.4.0", 17);
@@ -389,6 +396,15 @@ class UpdateSessionGateOrderTest {
                     "Windows handoff must pause at READY_TO_APPLY_EXIT instead of auto-restarting when restart_after_update=false; error="
                             + state.errorReport());
         }
+    }
+
+    /**
+     * Fixture hostnames (cdn.example.com) are intentionally unregistered, so CI DNS fails.
+     * Use the host policy without real DNS resolution; production keeps the full SSRF/DNS check.
+     */
+    private static void useOfflineReleaseValidation(UpdateSessionController controller) {
+        controller.setReleaseUrlValidator(UrlValidator.fromHostPolicy(
+                new HostPolicy(List.of("cdn.example.com")), true, null));
     }
 
     private static void writeBundledConfig(Path instanceRoot, KeyPair keyA, KeyPair keyB) throws IOException {

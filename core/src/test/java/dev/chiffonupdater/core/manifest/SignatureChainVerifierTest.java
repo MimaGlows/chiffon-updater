@@ -5,6 +5,7 @@ import dev.chiffonupdater.core.config.UpdaterConfig;
 import dev.chiffonupdater.core.config.UpdaterConfigLoader;
 import dev.chiffonupdater.core.crypto.Ed25519Signer;
 import dev.chiffonupdater.core.crypto.HashUtil;
+import dev.chiffonupdater.core.download.UrlValidator;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -54,7 +55,7 @@ class SignatureChainVerifierTest {
         byte[] releaseBytes = createReleaseJson(keyA.keyId(), "https://cdn.example.com/pack/pack.toml", packSha256);
         String sigBase64 = Ed25519Signer.signBase64(releaseBytes, keyA.privateKey());
 
-        VerifiedSignatureChain chain = verifier.verifyChain(releaseBytes, sigBase64, packTomlBytes, indexBytes, config);
+        VerifiedSignatureChain chain = verifier.verifyChain(releaseBytes, sigBase64, packTomlBytes, indexBytes, config, testValidator(config));
         assertEquals("5.4.0", chain.release().manifest().version());
         assertTrue(chain.release().verificationResult().valid());
         assertEquals(packSha256, chain.packToml().packSha256());
@@ -76,7 +77,7 @@ class SignatureChainVerifierTest {
         byte[] tamperedBytes = tamperedStr.getBytes(StandardCharsets.UTF_8);
 
         SignatureChainException ex = assertThrows(SignatureChainException.class, () ->
-                verifier.verifyRelease(tamperedBytes, sigBase64, config)
+                verifier.verifyRelease(tamperedBytes, sigBase64, config, testValidator(config))
         );
         assertEquals(SignatureChainException.ChainStage.RELEASE_SIGNATURE, ex.getStage());
         assertEquals(SignatureChainException.ErrorCode.SIGNATURE_VERIFICATION_FAILED, ex.getErrorCode());
@@ -100,7 +101,7 @@ class SignatureChainVerifierTest {
 
         byte[] releaseBytes = createReleaseJson(keyA.keyId(), "https://cdn.example.com/pack/pack.toml", packSha256);
         String sigBase64 = Ed25519Signer.signBase64(releaseBytes, keyA.privateKey());
-        VerifiedRelease verifiedRelease = verifier.verifyRelease(releaseBytes, sigBase64, config);
+        VerifiedRelease verifiedRelease = verifier.verifyRelease(releaseBytes, sigBase64, config, testValidator(config));
 
         // Tamper 1 byte in pack.toml
         byte[] tamperedPack = packTomlBytes.clone();
@@ -131,7 +132,7 @@ class SignatureChainVerifierTest {
         byte[] badHostRelease = createReleaseJson(keyA.keyId(), "https://evil.example.net/pack.toml", "b".repeat(64));
         String badHostSig = Ed25519Signer.signBase64(badHostRelease, keyA.privateKey());
         SignatureChainException hostEx = assertThrows(SignatureChainException.class, () ->
-                verifier.verifyRelease(badHostRelease, badHostSig, config)
+                verifier.verifyRelease(badHostRelease, badHostSig, config, testValidator(config))
         );
         assertEquals(SignatureChainException.ErrorCode.URL_POLICY_VIOLATION, hostEx.getErrorCode());
 
@@ -143,7 +144,7 @@ class SignatureChainVerifierTest {
                 hash = "0123456789abcdef0123456789abcdef01234567"
                 """.getBytes(StandardCharsets.UTF_8);
         byte[] relWeak = createReleaseJson(keyA.keyId(), "https://cdn.example.com/pack.toml", HashUtil.sha256Hex(weakPack));
-        VerifiedRelease verifiedRelWeak = verifier.verifyRelease(relWeak, Ed25519Signer.signBase64(relWeak, keyA.privateKey()), config);
+        VerifiedRelease verifiedRelWeak = verifier.verifyRelease(relWeak, Ed25519Signer.signBase64(relWeak, keyA.privateKey()), config, testValidator(config));
         SignatureChainException weakEx = assertThrows(SignatureChainException.class, () ->
                 verifier.verifyPackToml(verifiedRelWeak, weakPack)
         );
@@ -157,11 +158,15 @@ class SignatureChainVerifierTest {
                 hash = "%s"
                 """.formatted("c".repeat(64)).getBytes(StandardCharsets.UTF_8);
         byte[] relTrav = createReleaseJson(keyA.keyId(), "https://cdn.example.com/pack.toml", HashUtil.sha256Hex(traversalPack));
-        VerifiedRelease verifiedRelTrav = verifier.verifyRelease(relTrav, Ed25519Signer.signBase64(relTrav, keyA.privateKey()), config);
+        VerifiedRelease verifiedRelTrav = verifier.verifyRelease(relTrav, Ed25519Signer.signBase64(relTrav, keyA.privateKey()), config, testValidator(config));
         SignatureChainException travEx = assertThrows(SignatureChainException.class, () ->
                 verifier.verifyPackToml(verifiedRelTrav, traversalPack)
         );
         assertEquals(SignatureChainException.ErrorCode.INVALID_INDEX_PATH, travEx.getErrorCode());
+    }
+
+    private static UrlValidator testValidator(UpdaterConfig config) {
+        return UrlValidator.fromHostPolicy(config.hostPolicy(), true, null);
     }
 
     private static UpdaterConfig createConfig(TestKeyFixtures.EphemeralKey keyA) {

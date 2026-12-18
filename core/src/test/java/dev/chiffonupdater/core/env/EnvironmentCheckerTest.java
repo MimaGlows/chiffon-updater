@@ -1,5 +1,6 @@
 package dev.chiffonupdater.core.env;
 
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.manifest.ReleaseManifest;
 import dev.chiffonupdater.core.manifest.ReleaseManifestParser;
@@ -83,6 +84,7 @@ class EnvironmentCheckerTest {
     @Test
     void releaseManifestParserValidatesEnvironmentAndRejectsHttpUpgradeGuide() {
         HostPolicy policy = new HostPolicy(List.of("cdn.example.com"));
+        UrlValidator validator = UrlValidator.fromHostPolicy(policy, true, null);
         String sha = "a".repeat(64);
 
         String validJson = """
@@ -106,7 +108,7 @@ class EnvironmentCheckerTest {
                 }
                 """.formatted(sha);
 
-        ReleaseManifest manifest = ReleaseManifestParser.parse(StrictJsonParser.parseObject(validJson), policy);
+        ReleaseManifest manifest = ReleaseManifestParser.parse(StrictJsonParser.parseObject(validJson), validator);
         assertTrue(manifest.environment().isPresent());
         EnvironmentSpec env = manifest.environment().get();
         assertEquals(Optional.of("1.21.1"), env.minecraft());
@@ -118,11 +120,11 @@ class EnvironmentCheckerTest {
         // Non-HTTPS upgrade_guide_url must be rejected
         String httpGuideJson = validJson.replace("https://docs.example.com/upgrade", "http://docs.example.com/upgrade");
         assertThrows(SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(httpGuideJson), policy));
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(httpGuideJson), validator));
 
         // neoforge_min > neoforge_max must be rejected
         String badRangeJson = validJson.replace("\"neoforge_max\": \"\"", "\"neoforge_max\": \"21.1.100\"");
         assertThrows(SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badRangeJson), policy));
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badRangeJson), validator));
     }
 }

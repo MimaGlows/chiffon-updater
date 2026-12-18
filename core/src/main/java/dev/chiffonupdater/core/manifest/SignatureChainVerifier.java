@@ -44,11 +44,31 @@ public final class SignatureChainVerifier {
      */
     public VerifiedRelease verifyRelease(byte[] rawReleaseBytes, String signatureBase64, UpdaterConfig config) {
         Objects.requireNonNull(config, "config");
+        return verifyRelease(rawReleaseBytes, signatureBase64, config, config.createUrlValidator());
+    }
+
+    /**
+     * Stage 1 overload using an explicit {@link UrlValidator} while deriving the trusted key ring,
+     * expected channel, and expected pack ID from {@code config}.
+     *
+     * <p>Callers that need deterministic offline validation (for example, unit tests whose fixture
+     * hostnames do not exist in DNS) can supply a validator with an injected DNS resolver; production
+     * callers should keep using {@link #verifyRelease(byte[], String, UpdaterConfig)} so the
+     * SSRF/DNS checks stay enabled.
+     */
+    public VerifiedRelease verifyRelease(
+            byte[] rawReleaseBytes,
+            String signatureBase64,
+            UpdaterConfig config,
+            UrlValidator urlValidator
+    ) {
+        Objects.requireNonNull(config, "config");
+        Objects.requireNonNull(urlValidator, "urlValidator");
         return verifyRelease(
                 rawReleaseBytes,
                 signatureBase64,
                 config.trustedKeyRing(),
-                config.createUrlValidator(),
+                urlValidator,
                 config.channel(),
                 config.packId().orElse(null)
         );
@@ -320,7 +340,30 @@ public final class SignatureChainVerifier {
             byte[] rawIndexTomlBytes,
             UpdaterConfig config
     ) {
-        VerifiedRelease release = verifyRelease(rawReleaseBytes, signatureBase64, config);
+        Objects.requireNonNull(config, "config");
+        return verifyChain(
+                rawReleaseBytes,
+                signatureBase64,
+                rawPackTomlBytes,
+                rawIndexTomlBytes,
+                config,
+                config.createUrlValidator()
+        );
+    }
+
+    /**
+     * End-to-end verification overload accepting an explicit {@link UrlValidator} for the
+     * {@code release.json} URL policy step. See {@link #verifyRelease(byte[], String, UpdaterConfig, UrlValidator)}.
+     */
+    public VerifiedSignatureChain verifyChain(
+            byte[] rawReleaseBytes,
+            String signatureBase64,
+            byte[] rawPackTomlBytes,
+            byte[] rawIndexTomlBytes,
+            UpdaterConfig config,
+            UrlValidator urlValidator
+    ) {
+        VerifiedRelease release = verifyRelease(rawReleaseBytes, signatureBase64, config, urlValidator);
         VerifiedPackToml packToml = verifyPackToml(release, rawPackTomlBytes);
         VerifiedIndexToml indexToml = verifyIndexToml(packToml, rawIndexTomlBytes);
         return new VerifiedSignatureChain(release, packToml, indexToml);

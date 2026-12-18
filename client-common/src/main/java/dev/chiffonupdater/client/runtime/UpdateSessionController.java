@@ -325,6 +325,7 @@ public final class UpdateSessionController {
             hostPolicy -> new ManifestHttpFetcher(hostPolicy)::fetchBytes;
     private volatile boolean customManifestFetcherFactorySet = false;
     private volatile BiFunction<dev.chiffonupdater.core.config.VerifyConfig, VerifiedRelease, HandshakeVerificationResult> handshakeVerifier = null;
+    private volatile UrlValidator releaseUrlValidatorOverride = null;
     private volatile long helperLockWaitTimeoutMs = 30_000L;
     private volatile long helperLockPollMs = 500L;
 
@@ -592,6 +593,17 @@ public final class UpdateSessionController {
             BiFunction<dev.chiffonupdater.core.config.VerifyConfig, VerifiedRelease, HandshakeVerificationResult> verifier
     ) {
         this.handshakeVerifier = verifier;
+    }
+
+    /**
+     * Optional override for the URL validator used while verifying the release manifest.
+     * Headless tests whose fixture hostnames do not exist in DNS can inject a validator built
+     * with {@link UrlValidator#fromHostPolicy(dev.chiffonupdater.core.security.HostPolicy, boolean,
+     * dev.chiffonupdater.core.bootstrap.SsrfGuard.DnsResolver)}. Pass {@code null} to restore the
+     * configuration-derived validator, which is the production default and keeps DNS/SSRF checks on.
+     */
+    public void setReleaseUrlValidator(UrlValidator urlValidator) {
+        this.releaseUrlValidatorOverride = urlValidator;
     }
 
     public void recheckFromMaintenance() {
@@ -1328,7 +1340,10 @@ public final class UpdateSessionController {
             String sigBase64 = new String(rawSigBytes, StandardCharsets.UTF_8).trim();
 
             SignatureChainVerifier verifier = new SignatureChainVerifier();
-            VerifiedRelease verifiedRelease = verifier.verifyRelease(rawReleaseBytes, sigBase64, config);
+            UrlValidator releaseUrlValidator = releaseUrlValidatorOverride != null
+                    ? releaseUrlValidatorOverride
+                    : config.createUrlValidator();
+            VerifiedRelease verifiedRelease = verifier.verifyRelease(rawReleaseBytes, sigBase64, config, releaseUrlValidator);
             activeTrustedFingerprint = verifiedRelease.signingKey().shortFingerprint();
             logger.info("Verified release " + verifiedRelease.manifest().version()
                     + " signed by key_id=" + verifiedRelease.signingKey().keyId()

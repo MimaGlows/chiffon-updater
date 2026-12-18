@@ -2,6 +2,7 @@ package dev.chiffonupdater.core.config;
 
 import dev.chiffonupdater.core.crypto.Ed25519Keys;
 import dev.chiffonupdater.core.crypto.Ed25519Signer;
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.manifest.SignatureChainException;
 import dev.chiffonupdater.core.manifest.SignatureChainVerifier;
 import dev.chiffonupdater.core.manifest.VerifiedRelease;
@@ -170,13 +171,17 @@ class UserPreferencesAndSourceOverrideTest {
                 """.formatted("b".repeat(64)).getBytes(StandardCharsets.UTF_8);
 
         SignatureChainVerifier verifier = new SignatureChainVerifier();
+        UpdaterConfig effectiveConfig = effective.effectiveConfig();
+        // Fixture hostnames are not registered in public DNS; inject a DNS-free validator so the
+        // assertion exercises key selection and manifest parsing instead of network resolution.
+        UrlValidator validator = UrlValidator.fromHostPolicy(effectiveConfig.hostPolicy(), true, null);
         String sigByOrig = Ed25519Signer.signBase64(releaseBytes, origKey.getPrivate());
         assertThrows(SignatureChainException.class, () ->
-                verifier.verifyRelease(releaseBytes, sigByOrig, effective.effectiveConfig())
+                verifier.verifyRelease(releaseBytes, sigByOrig, effectiveConfig, validator)
         );
 
         String sigByThirdParty = Ed25519Signer.signBase64(releaseBytes, thirdPartyKey.getPrivate());
-        VerifiedRelease verified = verifier.verifyRelease(releaseBytes, sigByThirdParty, effective.effectiveConfig());
+        VerifiedRelease verified = verifier.verifyRelease(releaseBytes, sigByThirdParty, effectiveConfig, validator);
         assertEquals("1.0.0", verified.manifest().version());
         assertEquals("tp-key", verified.signingKey().keyId());
     }

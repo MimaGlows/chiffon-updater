@@ -1,5 +1,6 @@
 package dev.chiffonupdater.core.manifest;
 
+import dev.chiffonupdater.core.download.UrlValidator;
 import dev.chiffonupdater.core.json.JsonValue;
 import dev.chiffonupdater.core.json.StrictJsonParser;
 import dev.chiffonupdater.core.security.HostPolicy;
@@ -23,6 +24,8 @@ class ReleaseManifestParserTest {
     private static final String HASH_C = "c".repeat(64);
 
     private static final HostPolicy POLICY = new HostPolicy(List.of("cdn.example.com", "mirror.example.com"));
+    // DNS-free validator: these unit tests must not depend on cdn.example.com resolving.
+    private static final UrlValidator VALIDATOR = UrlValidator.fromHostPolicy(POLICY, true, null);
 
     @Test
     void parsesValidMcefRuntimeAndUpgradesBoundGroupApplyModeToRestart() {
@@ -68,7 +71,7 @@ class ReleaseManifestParserTest {
                 """.formatted(HASH_A, HASH_B, HASH_C, HASH_A);
 
         JsonValue.JsonObject root = StrictJsonParser.parseObject(json.getBytes(StandardCharsets.UTF_8));
-        ReleaseManifest manifest = ReleaseManifestParser.parse(root, POLICY);
+        ReleaseManifest manifest = ReleaseManifestParser.parse(root, VALIDATOR);
 
         assertEquals(1, manifest.mcefRuntime().size());
         McefRuntimeArtifact art = manifest.mcefRuntime().get("win32-x64");
@@ -107,7 +110,7 @@ class ReleaseManifestParserTest {
 
         ReleaseManifest manifest = ReleaseManifestParser.parse(
                 StrictJsonParser.parseObject(json.getBytes(StandardCharsets.UTF_8)),
-                POLICY
+                VALIDATOR
         );
         assertTrue(manifest.mcefRuntime().isEmpty());
     }
@@ -122,7 +125,7 @@ class ReleaseManifestParserTest {
         );
         SignatureChainException httpEx = assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(httpUrlJson.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(httpUrlJson.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
         assertEquals(SignatureChainException.ErrorCode.URL_POLICY_VIOLATION, httpEx.getErrorCode());
 
@@ -134,7 +137,7 @@ class ReleaseManifestParserTest {
         );
         SignatureChainException hostEx = assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badHostJson.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badHostJson.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
         assertEquals(SignatureChainException.ErrorCode.URL_POLICY_VIOLATION, hostEx.getErrorCode());
     }
@@ -150,7 +153,7 @@ class ReleaseManifestParserTest {
         );
         assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badTargetDir.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badTargetDir.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
 
         // 2. target_dir equal to mods/mcef-libraries root (must be platform subdir)
@@ -162,7 +165,7 @@ class ReleaseManifestParserTest {
         );
         assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(rootTargetDir.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(rootTargetDir.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
 
         // 3. empty required_files
@@ -174,7 +177,7 @@ class ReleaseManifestParserTest {
         );
         assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(emptyRequired.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(emptyRequired.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
 
         // 4. invalid 64-hex hash
@@ -186,7 +189,7 @@ class ReleaseManifestParserTest {
         );
         assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badHash.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(badHash.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
 
         // 5. unknown group id
@@ -198,7 +201,7 @@ class ReleaseManifestParserTest {
         );
         SignatureChainException groupEx = assertThrows(
                 SignatureChainException.class,
-                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(unknownGroup.getBytes(StandardCharsets.UTF_8)), POLICY)
+                () -> ReleaseManifestParser.parse(StrictJsonParser.parseObject(unknownGroup.getBytes(StandardCharsets.UTF_8)), VALIDATOR)
         );
         assertFalse(groupEx.getMessage().isBlank());
         assertTrue(groupEx.getMessage().contains("non_existent_group"));

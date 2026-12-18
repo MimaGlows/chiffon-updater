@@ -155,7 +155,7 @@ class OptionalItemsAndMigrationTest {
         assertFalse(pretty.contains("installed_state"), "release.json must NEVER contain installed_state");
 
         HostPolicy hostPolicy = new HostPolicy(List.of("pack.example.com"));
-        ReleaseManifest parsed = ReleaseManifestParser.parse(StrictJsonParser.parseObject(pretty), hostPolicy);
+        ReleaseManifest parsed = ReleaseManifestParser.parse(StrictJsonParser.parseObject(pretty), hostPolicy::validateAllowedUrl);
         assertEquals(3, parsed.optionalCategories().size());
         assertEquals(3, parsed.optionalItems().size());
 
@@ -173,7 +173,7 @@ class OptionalItemsAndMigrationTest {
         // Injecting installedState into optional_items must be rejected by ReleaseManifestParser
         String tampered = pretty.replace("\"default_enabled\": false", "\"default_enabled\": false, \"installedState\": true");
         assertThrows(SignatureChainException.class, () ->
-                ReleaseManifestParser.parse(StrictJsonParser.parseObject(tampered), hostPolicy));
+                ReleaseManifestParser.parse(StrictJsonParser.parseObject(tampered), hostPolicy::validateAllowedUrl));
     }
 
     @Test
