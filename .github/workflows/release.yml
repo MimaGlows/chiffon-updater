@@ -37,7 +37,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-tags: true
+          # Tag pushes already check out the triggering tag. With fetch-tags: true,
+          # actions/checkout@v4 fetches both <commit-sha> and refs/tags/<tag> into the
+          # same local ref and git aborts ("Cannot fetch both ... to refs/tags/..."),
+          # so only fetch tags for branch / workflow_dispatch checkouts.
+          fetch-tags: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       - name: Set up JDK 21 (Pure Java & MC 1.21.1 Toolchain)
         uses: actions/setup-java@v4
