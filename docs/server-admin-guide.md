@@ -90,11 +90,15 @@ java -jar chiffon-updater-tools.jar keygen \
 | `concurrency` | 否 | `4` | 并发下载数，范围 `1~8` |
 | `optional_groups` | 否 | `false` | 是否启用主菜单「可选内容」入口（资源包/光影按需开关） |
 | `theme.accent` | 否 | `#2E70D8` | 加载屏与按钮主色，格式 `#RRGGBB` |
-| `restart_after_update` | 否 | `true` | 更新提交后是否自动重启游戏 |
+| `restart_after_update` | 否 | `true` | 整合包侧的自动重启允许开关（上限）：与玩家本地 `config/chiffon-updater-user.json` 中的 `auto_restart_after_update`（默认 `false`）共同生效；设为 `true` 不会强制覆盖玩家本地默认关闭的偏好，设为 `false` 则可统一禁止自动重启（详见下方说明） |
 | `channel` | 否 | `"stable"` | 发布通道（正则 `[a-z0-9._-]{1,32}`），必须与 `release.json` 一致 |
 | `verify_url` / `verify_public_key` / `verify_required` | 否 | 关闭 | 第二信任锚握手配置（见第 5 节）。**注意：`verify_url` 与 `verify_public_key` 必须成对填写或同时省略，且 `verify_public_key`（Key B）严禁与 `trusted_keys` 中任意 Key A 相同。** |
 
 > 可选自定义背景图：在整合包中放置 `config/chiffon-updater/background.png` 即可随包自动生效，无需改动 Mod。
+
+> **自动重启双层开关与 F-06 凭证保护说明**：
+> * `restart_after_update`（默认 `true`）仅是**整合包侧的允许开关（上限）**，需与玩家本地 `config/chiffon-updater-user.json` 中的 `auto_restart_after_update`（对应游戏内「设置 → 更新后自动重启」，默认 `false`）**同时开启**才会尝试自动重启；服主设为 `true` 不会强制覆盖玩家本地默认关闭的偏好，设为 `false` 则可统一禁止自动重启。
+> * **F-06 会话凭证保护**：当玩家通过主流启动器（Prism Launcher / HMCL / PCL2 等）启动游戏并传入 `--accessToken`、`--uuid`、`--xuid` 或 `--clientId` 等会话凭证参数时（**正版 Microsoft 登录与离线/占位账号通常均会传入**），为避免令牌落盘并防止脱离原启动器进程追踪，即使上述两层开关均已开启，Windows 端仍会强制跳过自动重启并走**「后台提交并安全退出」**流程（仅当启动命令行不含上述会话凭证参数时才会尝试自动重启），由玩家在原启动器重新点击启动。服主在编写给玩家的更新说明时，也应以此「提交并退出」行为为准。
 
 ---
 

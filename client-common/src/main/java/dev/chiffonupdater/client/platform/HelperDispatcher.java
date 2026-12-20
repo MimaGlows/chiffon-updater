@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Extracts {@code META-INF/chiffon/chiffon-helper.jar} from the Mod JAR into an immutable digest-named file under
@@ -30,6 +31,11 @@ public final class HelperDispatcher {
     }
 
     public record DispatchResult(boolean launched, boolean willAutoRelaunch, String detail) {
+    }
+
+    @FunctionalInterface
+    interface ProcessLauncher {
+        void start(List<String> argv, Path workingDirectory) throws IOException;
     }
 
     public static DispatchResult dispatchWindowsCommit(Path instanceRoot, Path journalPath) {
@@ -46,6 +52,31 @@ public final class HelperDispatcher {
             boolean autoRestart,
             PlatformEnvironment platform
     ) {
+        return dispatchWindowsCommit(
+                instanceRoot,
+                journalPath,
+                autoRestart,
+                platform,
+                ProcessRelauncher::captureCurrentCommand,
+                (argv, workingDir) -> {
+                    ProcessBuilder pb = new ProcessBuilder(argv);
+                    pb.directory(workingDir.toFile());
+                    pb.redirectInput(ProcessBuilder.Redirect.from(new File("NUL")));
+                    pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+                    pb.redirectError(ProcessBuilder.Redirect.DISCARD);
+                    pb.start();
+                }
+        );
+    }
+
+    static DispatchResult dispatchWindowsCommit(
+            Path instanceRoot,
+            Path journalPath,
+            boolean autoRestart,
+            PlatformEnvironment platform,
+            Supplier<Optional<List<String>>> commandCapturer,
+            ProcessLauncher processLauncher
+    ) {
         Path normalizedRoot = instanceRoot.toAbsolutePath().normalize();
         Path stagingRoot = normalizedRoot.resolve(TransactionStager.STAGING_ROOT_DIR);
         try {
@@ -58,11 +89,11 @@ public final class HelperDispatcher {
             Path relaunchFile = null;
             boolean suppressedSensitiveRelaunch = false;
             if (autoRestart) {
-                Optional<List<String>> relaunchCmd = ProcessRelauncher.captureCurrentCommand();
+                Optional<List<String>> relaunchCmd = commandCapturer.get();
                 if (relaunchCmd.isPresent()) {
                     if (ProcessRelauncher.containsSensitiveArguments(relaunchCmd.get())) {
-                        // F-06: Never persist Minecraft session credentials (--accessToken/--uuid/--xuid) to disk.
-                        // Commit via helper and ask the player to reopen via their launcher instead.
+                        // F-06: Never persist Minecraft session credentials (--accessToken/--uuid/--xuid/--clientId) to disk.
+                        // Commit via helper in commit-and-exit mode and ask the player to relaunch from their launcher instead.
                         suppressedSensitiveRelaunch = true;
                     } else {
                         String txId = resolveTransactionIdForRelaunch(normalizedRoot);
@@ -85,28 +116,34 @@ public final class HelperDispatcher {
                     autoRestart && !suppressedSensitiveRelaunch
             );
 
-            ProcessBuilder pb = new ProcessBuilder(argv);
-            pb.directory(normalizedRoot.toFile());
-            pb.redirectInput(ProcessBuilder.Redirect.from(new File("NUL")));
-            pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-            pb.redirectError(ProcessBuilder.Redirect.DISCARD);
-            pb.start();
+            processLauncher.start(argv, normalizedRoot);
 
             boolean willRelaunch = autoRestart && relaunchFile != null;
             return new DispatchResult(
                     true,
                     willRelaunch,
-                    willRelaunch
-                            ? "Helper dispatched with relaunch command"
-                            : (suppressedSensitiveRelaunch
-                                    ? "Helper dispatched in commit-and-exit mode (omitted relaunch file to protect session credentials)"
-                                    : (autoRestart
-                                            ? "Helper dispatched without relaunch command (manual restart required after exit)"
-                                            : "Helper dispatched in commit-and-exit mode (auto_restart_after_update=false)"))
+                    formatCommitDispatchDetail(willRelaunch, suppressedSensitiveRelaunch, autoRestart)
             );
         } catch (IOException | SecurityException e) {
             return new DispatchResult(false, false, "Failed to dispatch helper: " + e.getMessage());
         }
+    }
+
+    private static String formatCommitDispatchDetail(
+            boolean willRelaunch,
+            boolean suppressedSensitiveRelaunch,
+            boolean autoRestart
+    ) {
+        if (willRelaunch) {
+            return "Helper dispatched with relaunch command";
+        }
+        if (suppressedSensitiveRelaunch) {
+            return "Helper dispatched in commit-and-exit mode (F-06 session credential protection: skipped auto-restart and omitted relaunch file; update will apply in background after exit, please relaunch from your launcher)";
+        }
+        if (!autoRestart) {
+            return "Helper dispatched in commit-and-exit mode (auto-restart disabled by user/pack config; update will apply in background after exit, please relaunch from your launcher)";
+        }
+        return "Helper dispatched in commit-and-exit mode (launch command unavailable; update will apply in background after exit, please relaunch from your launcher)";
     }
 
     public static Path extractHelperJar(Path stagingRoot) throws IOException {
