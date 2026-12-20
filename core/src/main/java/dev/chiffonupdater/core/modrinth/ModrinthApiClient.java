@@ -137,7 +137,17 @@ public final class ModrinthApiClient {
      */
     public List<ModrinthModels.VersionInfo> getProjectVersions(String projectId, String mcVersion, ModLoaderType loaderType) {
         String loaderSlug = loaderType != null ? loaderType.modrinthLoaderSlug() : null;
-        return getProjectVersions(projectId, mcVersion, loaderSlug);
+        return getProjectVersionsInternal(projectId, mcVersion, loaderSlug, false);
+    }
+
+    /**
+     * Lists versions for a Modrinth project preserving raw metadata verbatim:
+     * {@code files[].url} is NOT rewritten to mirror hosts, and missing {@code version_type}
+     * is NOT defaulted to {@code "release"}. Intended for strict official updater resolution.
+     */
+    public List<ModrinthModels.VersionInfo> getProjectVersionsRaw(String projectId, String mcVersion, ModLoaderType loaderType) {
+        String loaderSlug = loaderType != null ? loaderType.modrinthLoaderSlug() : null;
+        return getProjectVersionsInternal(projectId, mcVersion, loaderSlug, true);
     }
 
     /**
@@ -145,6 +155,19 @@ public final class ModrinthApiClient {
      * optionally filtered by MC version and loader.
      */
     public List<ModrinthModels.VersionInfo> getProjectVersions(String projectId, String mcVersion, String loader) {
+        return getProjectVersionsInternal(projectId, mcVersion, loader, false);
+    }
+
+    public List<ModrinthModels.VersionInfo> getProjectVersionsRaw(String projectId, String mcVersion, String loader) {
+        return getProjectVersionsInternal(projectId, mcVersion, loader, true);
+    }
+
+    private List<ModrinthModels.VersionInfo> getProjectVersionsInternal(
+            String projectId,
+            String mcVersion,
+            String loader,
+            boolean preserveRawMetadata
+    ) {
         if (projectId == null || projectId.isBlank()) {
             throw new IllegalArgumentException("projectId must not be blank");
         }
@@ -177,7 +200,7 @@ public final class ModrinthApiClient {
         List<ModrinthModels.VersionInfo> out = new ArrayList<>(arr.size());
         for (int i = 0; i < arr.size(); i++) {
             if (arr.get(i) instanceof JsonValue.JsonObject vo) {
-                out.add(parseVersionInfo(vo));
+                out.add(parseVersionInfo(vo, preserveRawMetadata));
             }
         }
         return List.copyOf(out);
@@ -461,11 +484,15 @@ public final class ModrinthApiClient {
     }
 
     private ModrinthModels.VersionInfo parseVersionInfo(JsonValue.JsonObject obj) {
+        return parseVersionInfo(obj, false);
+    }
+
+    private ModrinthModels.VersionInfo parseVersionInfo(JsonValue.JsonObject obj, boolean preserveRawMetadata) {
         String id = optStr(obj, "id", "");
         String projectId = optStr(obj, "project_id", "");
         String name = optStr(obj, "name", id);
         String versionNumber = optStr(obj, "version_number", "");
-        String versionType = optStr(obj, "version_type", "release");
+        String versionType = optStr(obj, "version_type", preserveRawMetadata ? "" : "release");
         String datePublished = optStr(obj, "date_published", "");
         List<String> gameVersions = optStringList(obj.get("game_versions"));
         List<String> loaders = optStringList(obj.get("loaders"));
@@ -493,7 +520,7 @@ public final class ModrinthApiClient {
                     if (filename.isBlank() || rawUrl.isBlank()) {
                         continue;
                     }
-                    String rewrittenUrl = config.rewriteDownloadUrl(rawUrl);
+                    String effectiveUrl = preserveRawMetadata ? rawUrl : config.rewriteDownloadUrl(rawUrl);
                     long size = optLong(fObj, "size", -1L);
                     boolean primary = optBool(fObj, "primary", false);
                     String sha512 = null;
@@ -502,7 +529,7 @@ public final class ModrinthApiClient {
                         sha512 = optStr(hObj, "sha512", null);
                         sha1 = optStr(hObj, "sha1", null);
                     }
-                    files.add(new ModrinthModels.VersionFile(filename, rewrittenUrl, size, primary, sha512, sha1));
+                    files.add(new ModrinthModels.VersionFile(filename, effectiveUrl, size, primary, sha512, sha1));
                 }
             }
         }

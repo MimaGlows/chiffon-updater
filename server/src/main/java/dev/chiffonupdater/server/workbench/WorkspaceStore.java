@@ -56,6 +56,7 @@ public final class WorkspaceStore {
     public static final long MAX_SAVE_UPLOAD_BYTES = 512L * 1024 * 1024;
     public static final long MAX_LOGO_UPLOAD_BYTES = 4L * 1024 * 1024;
     public static final long MAX_UPDATER_MOD_UPLOAD_BYTES = 32L * 1024 * 1024;
+    public static final long MAX_UPDATER_MOD_ASSETS_TOTAL_BYTES = 128L * 1024 * 1024;
 
     /**
      * Raised when an admin attempts to mark a {@code both}-side mod as optional without explicit confirmation.
@@ -1364,39 +1365,84 @@ public final class WorkspaceStore {
             throw new IllegalArgumentException("Updater mod file must be a .jar");
         }
         assertRegularNonSymlinkBounded(stagedJarFile, MAX_UPDATER_MOD_UPLOAD_BYTES, "Updater Mod JAR");
-        MrpackBootstrapAssembler.validateChiffonUpdaterJar(stagedJarFile);
 
-        String assetRel = "updater-mod/" + cleanName;
-        synchronized (lock) {
-            Path dest = resolveAssetPath(assetRel);
-            Files.createDirectories(dest.getParent());
-            Files.copy(stagedJarFile, dest, StandardCopyOption.REPLACE_EXISTING);
-            WorkspaceModels.WorkspaceState current = loadLocked();
-            WorkspaceModels.WorkspaceSetup nextSetup = new WorkspaceModels.WorkspaceSetup(
-                    current.setup().publicBaseUrl(),
-                    current.setup().allowOfflineFallback(),
-                    current.setup().modrinthMirrorHost(),
-                    current.setup().modrinthRewriteDownloads(),
-                    assetRel
-            );
-            WorkspaceModels.WorkspaceState stamped = new WorkspaceModels.WorkspaceState(
-                    WorkspaceModels.CURRENT_SCHEMA_VERSION,
-                    Instant.now(clock).toString(),
-                    nextSetup,
-                    current.pack(),
-                    current.mods(),
-                    current.configs(),
-                    current.optionalGroups(),
-                    current.extraItems(),
-                    current.denseDirectories(),
-                    current.ignores(),
-                    current.branding(),
-                    current.launcher(),
-                    current.status(),
-                    current.bundles()
-            );
-            saveLocked(stamped);
-            return assetRel;
+        // Stage into a controlled private temporary file first so validation and immutable atomic publish
+        // operate on the exact same verified bytes (no TOCTOU, no in-place overwrite of active assets).
+        Files.createDirectories(stagingDir);
+        Path controlledTemp = Files.createTempFile(stagingDir, "updater-mod-upload-", ".jar");
+        boolean movedToDest = false;
+        try {
+            Files.copy(stagedJarFile, controlledTemp, StandardCopyOption.REPLACE_EXISTING);
+            assertRegularNonSymlinkBounded(controlledTemp, MAX_UPDATER_MOD_UPLOAD_BYTES, "Updater Mod JAR");
+            MrpackBootstrapAssembler.validateChiffonUpdaterJar(controlledTemp);
+            String sha256 = HashUtil.sha256Hex(controlledTemp);
+            String immutableFilename = sha256.substring(0, 12) + "-" + UUID.randomUUID().toString().substring(0, 8) + "-" + cleanName;
+            String assetRel = "updater-mod/" + immutableFilename;
+
+            synchronized (lock) {
+                Path dest = resolveAssetPath(assetRel);
+                Path updaterModDir = dest.getParent();
+                Files.createDirectories(updaterModDir);
+
+                long incomingSize = Files.size(controlledTemp);
+                if (incomingSize > MAX_UPDATER_MOD_ASSETS_TOTAL_BYTES) {
+                    throw new IllegalArgumentException("Updater Mod JAR exceeds total updater-mod asset budget");
+                }
+
+                // Publish atomically to a brand-new immutable path (never REPLACE_EXISTING on active file).
+                AtomicFileOps.moveAtomicallyWithFallback(controlledTemp, dest);
+                movedToDest = true;
+
+                WorkspaceModels.WorkspaceState current = loadLocked();
+                WorkspaceModels.WorkspaceSetup nextSetup = new WorkspaceModels.WorkspaceSetup(
+                        current.setup().publicBaseUrl(),
+                        current.setup().allowOfflineFallback(),
+                        current.setup().modrinthMirrorHost(),
+                        current.setup().modrinthRewriteDownloads(),
+                        assetRel
+                );
+                WorkspaceModels.WorkspaceState stamped = new WorkspaceModels.WorkspaceState(
+                        WorkspaceModels.CURRENT_SCHEMA_VERSION,
+                        Instant.now(clock).toString(),
+                        nextSetup,
+                        current.pack(),
+                        current.mods(),
+                        current.configs(),
+                        current.optionalGroups(),
+                        current.extraItems(),
+                        current.denseDirectories(),
+                        current.ignores(),
+                        current.branding(),
+                        current.launcher(),
+                        current.status(),
+                        current.bundles()
+                );
+                saveLocked(stamped);
+
+                // Clean up unreferenced historical JARs and enforce total asset directory budget.
+                cleanupUnreferencedUpdaterModAssetsQuietly(updaterModDir, dest);
+                return assetRel;
+            }
+        } finally {
+            if (!movedToDest) {
+                AtomicFileOps.deleteQuietly(controlledTemp);
+            }
+        }
+    }
+
+    private static void cleanupUnreferencedUpdaterModAssetsQuietly(Path updaterModDir, Path activeFile) {
+        if (updaterModDir == null || !Files.isDirectory(updaterModDir, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Path normalizedActive = activeFile.toAbsolutePath().normalize();
+        try (var stream = Files.list(updaterModDir)) {
+            for (Path candidate : stream.toList()) {
+                Path norm = candidate.toAbsolutePath().normalize();
+                if (!norm.equals(normalizedActive) && Files.isRegularFile(norm, LinkOption.NOFOLLOW_LINKS)) {
+                    AtomicFileOps.deleteQuietly(norm);
+                }
+            }
+        } catch (IOException ignored) {
         }
     }
 

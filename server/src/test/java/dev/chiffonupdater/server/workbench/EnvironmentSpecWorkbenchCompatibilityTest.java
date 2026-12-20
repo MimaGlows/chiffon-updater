@@ -268,7 +268,7 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
 
         Path fabricJar = tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar");
         writeJar(fabricJar, Map.of("fabric.mod.json",
-                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\"}".getBytes(StandardCharsets.UTF_8)));
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.1\"}".getBytes(StandardCharsets.UTF_8)));
         String storedRel = store.storeUpdaterModJarFromFile(fabricJar, fabricJar.getFileName().toString());
         assertTrue(storedRel.startsWith("updater-mod/"), storedRel);
 

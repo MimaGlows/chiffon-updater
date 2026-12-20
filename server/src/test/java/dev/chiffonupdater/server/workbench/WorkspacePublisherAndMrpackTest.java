@@ -74,7 +74,7 @@ class WorkspacePublisherAndMrpackTest {
         Path staticDir = tempDir.resolve("standalone-static");
         Path keyAStore = dataDir.resolve("key-a.enc.json");
         Path updaterModJar = tempDir.resolve("chiffon-updater-0.2.0.jar");
-        createSimpleZip(updaterModJar, "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.2.0\"\n");
+        createSimpleZip(updaterModJar, "META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.2.0\"\n");
 
         char[] password = "StrongPublishPass123!".toCharArray();
         EncryptedKeyStore.KeyStoreMetadata keyAMeta = EncryptedKeyStore.generateAndSave(

@@ -355,6 +355,200 @@ public final class TransactionCommitter {
     }
 
     /**
+     * Returns {@code true} if this transaction has already entered commit/rollback OR still has
+     * non-empty backup artifacts inside {@code <staging>/rollback}. When {@code true}, callers MUST NOT
+     * recursively discard the staging directory or journal even if staged artifacts are missing/corrupt.
+     */
+    public boolean hasCommittedOrRollbackState(Path instanceRoot, TransactionJournal journal) {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        Objects.requireNonNull(journal, "journal");
+        if (journal.commitPhase() != TransactionJournal.CommitPhase.STAGED) {
+            return true;
+        }
+        Path normalizedRoot = instanceRoot.toAbsolutePath().normalize();
+        try {
+            Path rollbackDir = resolveStagingChild(normalizedRoot, journal.stagingRelativeDir() + "/rollback");
+            return hasAnyEntries(rollbackDir);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Outcome of attempting crash recovery when staging is missing/corrupted after commit had already
+     * started or while {@code rollback/} backups remain on disk.
+     */
+    public record InterruptedRecoveryResult(
+            boolean backupsRestored,
+            boolean journalPreservedForRetry,
+            CommitFailure failure
+    ) {
+    }
+
+    /**
+     * Attempts to restore any surviving backups from {@code <staging>/rollback} (and {@code backup_moves})
+     * when startup recovery finds an interrupted commit whose staged files are missing or corrupted.
+     *
+     * <p>If any backup fails to restore, persists {@link TransactionJournal.CommitPhase#ROLLBACK_FAILED}
+     * and preserves BOTH {@code .chiffon-journal.json} and {@code rollback/} intact for subsequent retry.
+     * Never deletes un-restored backups.
+     */
+    public InterruptedRecoveryResult recoverOrPreserveInterruptedCommit(
+            Path instanceRoot,
+            TransactionJournal journal,
+            CommitFailure stagingFailure
+    ) throws IOException {
+        Objects.requireNonNull(instanceRoot, "instanceRoot");
+        Objects.requireNonNull(journal, "journal");
+        Path normalizedRoot = instanceRoot.toAbsolutePath().normalize();
+        CommitFailure baseFailure = stagingFailure != null
+                ? stagingFailure
+                : CommitErrorClassifier.stagingMissing(journal.stagingRelativeDir(), "Interrupted commit has incomplete staging");
+
+        List<String> rollbackErrors = new ArrayList<>();
+        int restoredCount = 0;
+        Path rollbackDir;
+        try {
+            rollbackDir = resolveStagingChild(normalizedRoot, journal.stagingRelativeDir() + "/rollback");
+        } catch (RuntimeException e) {
+            CommitFailure failure = CommitErrorClassifier.classify(e, journal.stagingRelativeDir());
+            return new InterruptedRecoveryResult(false, true, failure);
+        }
+
+        try (CommitLogWriter log = CommitLogWriter.open(normalizedRoot)) {
+            log.logEvent("INTERRUPTED_RECOVERY_START", "tx=" + journal.transactionId()
+                    + " phase=" + journal.commitPhase()
+                    + " detail=" + baseFailure.technicalDetail());
+
+            TransactionJournal rollingBack = journal.withCommitPhase(TransactionJournal.CommitPhase.ROLLING_BACK, null);
+            saveJournalQuietly(normalizedRoot, rollingBack, log);
+
+            List<JournalOperation> ops = journal.operations();
+            for (int idx = ops.size() - 1; idx >= 0; idx--) {
+                JournalOperation op = ops.get(idx);
+                try {
+                    if (op.type() == JournalOperation.Type.REPLACE_DIR) {
+                        Path backup = pathPolicy.resolveInsideTrustedDir(rollbackDir, "dir-" + idx);
+                        if (Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
+                            Path targetDir = pathPolicy.resolveManagedDirectory(normalizedRoot, op.targetRelativePath());
+                            if (Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+                                AtomicFileOps.deleteRecursivelyQuietly(targetDir);
+                            }
+                            AtomicFileOps.moveDirectoryAtomicallyWithFallback(backup, targetDir);
+                            restoredCount++;
+                            log.logEvent("INTERRUPTED_ROLLBACK", "opIndex=" + idx + " target=" + op.targetRelativePath() + " status=RESTORED");
+                        }
+                    } else if (op.type() == JournalOperation.Type.REPLACE_MCEF_DIR) {
+                        Path backup = pathPolicy.resolveInsideTrustedDir(rollbackDir, "mcef-" + idx);
+                        if (Files.isDirectory(backup, LinkOption.NOFOLLOW_LINKS)) {
+                            Path targetDir = pathPolicy.resolveMcefRuntimeDirectory(normalizedRoot, op.targetRelativePath());
+                            if (Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS)) {
+                                AtomicFileOps.deleteRecursivelyQuietly(targetDir);
+                            }
+                            AtomicFileOps.moveDirectoryAtomicallyWithFallback(backup, targetDir);
+                            restoredCount++;
+                            log.logEvent("INTERRUPTED_ROLLBACK", "opIndex=" + idx + " target=" + op.targetRelativePath() + " status=RESTORED");
+                        }
+                    } else if (op.type() == JournalOperation.Type.REPLACE
+                            || op.type() == JournalOperation.Type.DELETE
+                            || op.type() == JournalOperation.Type.REPLACE_EXECUTABLE
+                            || op.type() == JournalOperation.Type.UPDATE_MCEF_PROPERTIES) {
+                        Path backup = pathPolicy.resolveInsideTrustedDir(rollbackDir, Integer.toString(idx));
+                        if (Files.exists(backup, LinkOption.NOFOLLOW_LINKS)) {
+                            Path target;
+                            if (op.type() == JournalOperation.Type.REPLACE_EXECUTABLE) {
+                                FfmpegBinaryAllowance allowance = new FfmpegBinaryAllowance(op.targetRelativePath(), op.expectedHash());
+                                target = pathPolicy.resolveFfmpegBinary(normalizedRoot, op.targetRelativePath(), allowance, op.expectedHash());
+                            } else if (op.type() == JournalOperation.Type.UPDATE_MCEF_PROPERTIES) {
+                                target = pathPolicy.resolveMcefPropertiesFile(normalizedRoot);
+                            } else {
+                                target = pathPolicy.resolveManagedFile(normalizedRoot, op.targetRelativePath());
+                            }
+                            AtomicFileOps.moveAtomicallyVerifiedWithFallback(backup, target);
+                            restoredCount++;
+                            log.logEvent("INTERRUPTED_ROLLBACK", "opIndex=" + idx + " target=" + op.targetRelativePath() + " status=RESTORED");
+                        }
+                    }
+                } catch (Throwable err) {
+                    String errMsg = "op[" + idx + "] " + op.targetRelativePath() + ": " + err.getMessage();
+                    rollbackErrors.add(errMsg);
+                    log.logEvent("INTERRUPTED_ROLLBACK", "opIndex=" + idx + " target=" + op.targetRelativePath()
+                            + " status=FAILED detail=" + err.getMessage());
+                }
+            }
+
+            RollbackOutcome backupMoveOutcome = rollbackBackupMoves(normalizedRoot, journal.backupMoves(), log);
+            rollbackErrors.addAll(backupMoveOutcome.errors());
+
+            boolean leftoverBackups = hasAnyEntries(rollbackDir);
+            if (!rollbackErrors.isEmpty() || leftoverBackups) {
+                String detail = !rollbackErrors.isEmpty()
+                        ? String.join("; ", rollbackErrors)
+                        : "Unmapped backup artifacts remain in " + rollbackDir;
+                TransactionJournal failedJournal = journal.withCommitPhase(TransactionJournal.CommitPhase.ROLLBACK_FAILED, detail);
+                JournalStore.save(normalizedRoot, failedJournal);
+                log.logEvent("INTERRUPTED_RECOVERY_END", "status=ROLLBACK_FAILED restored=" + restoredCount + " detail=" + detail);
+                CommitFailure preservedFailure = new CommitFailure(
+                        baseFailure.category(),
+                        baseFailure.offendingPath(),
+                        baseFailure.messageZhCn() + "（回滚恢复未完成，已保留 journal 与 rollback 备份供重试）",
+                        baseFailure.messageEnUs() + " (rollback recovery incomplete; journal and rollback backups preserved for retry)",
+                        baseFailure.technicalDetail() + " | rollback_failed=" + detail
+                );
+                return new InterruptedRecoveryResult(false, true, preservedFailure);
+            }
+
+            // All rollback backups have been cleanly restored and rollback/ is empty.
+            // Quarantine the journal snapshot for audit instead of silently deleting evidence.
+            deleteDirectoryIfEmptyQuietly(rollbackDir);
+            quarantineInterruptedJournal(normalizedRoot, journal, log);
+            log.logEvent("INTERRUPTED_RECOVERY_END", "status=RESTORED_AND_QUARANTINED restored=" + restoredCount);
+            CommitFailure recoveredFailure = new CommitFailure(
+                    baseFailure.category(),
+                    baseFailure.offendingPath(),
+                    baseFailure.messageZhCn() + "（已从 rollback 备份恢复原有文件并隔离留档）",
+                    baseFailure.messageEnUs() + " (restored previous files from rollback backup and quarantined journal)",
+                    baseFailure.technicalDetail()
+            );
+            return new InterruptedRecoveryResult(true, false, recoveredFailure);
+        }
+    }
+
+    private void quarantineInterruptedJournal(Path normalizedRoot, TransactionJournal journal, CommitLogWriter log) {
+        try {
+            String safeTxId = journal.transactionId().replaceAll("[^A-Za-z0-9._-]", "_");
+            Path quarantineDir = pathPolicy.resolveInsideTrustedDir(
+                    normalizedRoot,
+                    BackupMove.BACKUP_ROOT_DIR + "/interrupted-" + safeTxId
+            );
+            Files.createDirectories(quarantineDir);
+            Path journalSrc = JournalStore.journalFilePath(normalizedRoot);
+            if (Files.isRegularFile(journalSrc, LinkOption.NOFOLLOW_LINKS)) {
+                Files.copy(journalSrc, quarantineDir.resolve(JournalStore.JOURNAL_FILENAME), StandardCopyOption.REPLACE_EXISTING);
+            }
+            JournalStore.delete(normalizedRoot);
+            log.logEvent("INTERRUPTED_QUARANTINE", "dir=" + quarantineDir);
+        } catch (IOException e) {
+            try {
+                log.logEvent("INTERRUPTED_QUARANTINE", "status=WARN detail=" + e.getMessage());
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private static boolean hasAnyEntries(Path dir) {
+        if (dir == null || !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        try (var stream = Files.list(dir)) {
+            return stream.findAny().isPresent();
+        } catch (IOException e) {
+            // Fail-closed: if we cannot list rollback/, assume backups may exist.
+            return true;
+        }
+    }
+
+    /**
      * Loads {@code .chiffon-journal.json} from {@code instanceRoot} and commits it.
      */
     public CommitResult commitFromJournalFile(Path instanceRoot, ProgressTracker progress) throws IOException {
@@ -375,55 +569,62 @@ public final class TransactionCommitter {
         int total = ops.size();
 
         // Increment attempt count in journal before executing so crash diagnostics know how many times commit ran
-        TransactionJournal activeJournal = journal.withIncrementedAttempts();
-        JournalStore.save(normalizedRoot, activeJournal);
+        TransactionJournal[] activeJournalRef = { journal.withIncrementedAttempts() };
+        JournalStore.save(normalizedRoot, activeJournalRef[0]);
 
         if (progress != null) {
             progress.resetTransferCounters(total, -1L);
-            progress.setPhase(SyncPhase.COMMITTING, "Committing update " + activeJournal.targetVersion());
+            progress.setPhase(SyncPhase.COMMITTING, "Committing update " + activeJournalRef[0].targetVersion());
         }
 
-        Map<String, ManagedFileRecord> newManagedFiles = new LinkedHashMap<>(activeJournal.retainedManagedFiles());
-        Optional<InstalledFfmpegRecord> newFfmpeg = activeJournal.retainedFfmpeg();
-        Optional<InstalledMcefRuntimeRecord> newMcefRuntime = activeJournal.retainedMcefRuntime();
+        Map<String, ManagedFileRecord> newManagedFiles = new LinkedHashMap<>(activeJournalRef[0].retainedManagedFiles());
+        Optional<InstalledFfmpegRecord> newFfmpeg = activeJournalRef[0].retainedFfmpeg();
+        Optional<InstalledMcefRuntimeRecord> newMcefRuntime = activeJournalRef[0].retainedMcefRuntime();
 
         int committedCount = 0;
         List<BackupMove> executedBackupMoves = new ArrayList<>();
         List<ExecutedOp> executedOps = new ArrayList<>();
 
         try (CommitLogWriter log = CommitLogWriter.open(normalizedRoot)) {
-            log.logTransactionStart(activeJournal);
+            log.logTransactionStart(activeJournalRef[0]);
 
             Path stagingDir;
             Path rollbackDir;
             try {
-                stagingDir = resolveStagingChild(normalizedRoot, activeJournal.stagingRelativeDir());
-                rollbackDir = resolveStagingChild(normalizedRoot, activeJournal.stagingRelativeDir() + "/rollback");
+                stagingDir = resolveStagingChild(normalizedRoot, activeJournalRef[0].stagingRelativeDir());
+                rollbackDir = resolveStagingChild(normalizedRoot, activeJournalRef[0].stagingRelativeDir() + "/rollback");
             } catch (Throwable error) {
-                CommitFailure failure = CommitErrorClassifier.classify(error, activeJournal.stagingRelativeDir());
-                log.logEvent("STAGING_CHECK", "staging=" + activeJournal.stagingRelativeDir()
+                CommitFailure failure = CommitErrorClassifier.classify(error, activeJournalRef[0].stagingRelativeDir());
+                log.logEvent("STAGING_CHECK", "staging=" + activeJournalRef[0].stagingRelativeDir()
                         + " status=FAILED detail=" + failure.category() + ": " + failure.technicalDetail());
-                log.logTransactionEnd(activeJournal, "FAILED", failure.messageZhCn());
+                log.logTransactionEnd(activeJournalRef[0], "FAILED", failure.messageZhCn());
                 return CommitResult.failure(0, total, failure);
             }
 
             // Pre-commit staging integrity gate: verify ALL staged artifacts exist and match their hashes
             // BEFORE moving any backup or mutating any live target file (prevents partial-commit rollbacks).
-            StagingVerificationResult preCheck = verifyStagingIntegrity(normalizedRoot, activeJournal);
+            StagingVerificationResult preCheck = verifyStagingIntegrity(normalizedRoot, activeJournalRef[0]);
             if (!preCheck.valid()) {
                 CommitFailure failure = preCheck.firstFailure();
                 log.logEvent("PRE_COMMIT_VERIFY", "checked=" + preCheck.totalChecked()
                         + " invalid=" + preCheck.invalidCount()
                         + " path=" + failure.offendingPath()
                         + " status=FAILED detail=" + failure.category() + ": " + failure.technicalDetail());
-                log.logTransactionEnd(activeJournal, "FAILED", failure.messageZhCn());
+                log.logTransactionEnd(activeJournalRef[0], "FAILED", failure.messageZhCn());
                 return CommitResult.failure(0, total, failure);
             }
             log.logEvent("PRE_COMMIT_VERIFY", "checked=" + preCheck.totalChecked() + " status=OK");
 
+            // Persist COMMITTING phase before touching any live file or moving any backup so a crash
+            // cannot be mistaken for an untouched pre-commit staging directory.
+            if (activeJournalRef[0].commitPhase() != TransactionJournal.CommitPhase.COMMITTING) {
+                activeJournalRef[0] = activeJournalRef[0].withCommitPhase(TransactionJournal.CommitPhase.COMMITTING, null);
+                JournalStore.save(normalizedRoot, activeJournalRef[0]);
+            }
+
             // Stage 11: Execute pre-commit legacy mod isolation backup_moves BEFORE committing new files.
             // If any backup move or subsequent operation fails, all executed backup_moves are rolled back to mods/.
-            List<BackupMove> backupMoves = activeJournal.backupMoves();
+            List<BackupMove> backupMoves = activeJournalRef[0].backupMoves();
             for (int b = 0; b < backupMoves.size(); b++) {
                 BackupMove move = backupMoves.get(b);
                 try {
@@ -446,9 +647,11 @@ public final class TransactionCommitter {
                     CommitFailure failure = CommitErrorClassifier.classify(error, move.sourceRelativePath());
                     log.logEvent("BACKUP_MOVE", "[" + (b + 1) + "/" + backupMoves.size() + "] source="
                             + move.sourceRelativePath() + " status=FAILED detail=" + failure.category() + ": " + failure.technicalDetail());
-                    rollbackBackupMoves(normalizedRoot, executedBackupMoves, log);
-                    log.logTransactionEnd(activeJournal, "FAILED", failure.messageZhCn());
-                    return CommitResult.failure(committedCount, total, failure);
+                    CommitFailure finalFailure = rollbackAndPersistState(
+                            normalizedRoot, activeJournalRef, executedOps, executedBackupMoves, rollbackDir, failure, log
+                    );
+                    log.logTransactionEnd(activeJournalRef[0], "FAILED", finalFailure.messageZhCn());
+                    return CommitResult.failure(committedCount, total, finalFailure);
                 }
             }
 
@@ -482,6 +685,7 @@ public final class TransactionCommitter {
                         case REPLACE_DIR -> commitReplaceDir(
                                 normalizedRoot,
                                 rollbackDir,
+                                activeJournalRef,
                                 op,
                                 executedOps,
                                 newManagedFiles,
@@ -528,17 +732,19 @@ public final class TransactionCommitter {
                 } catch (CommitAbortException abort) {
                     CommitFailure failure = abort.failure();
                     log.logOperation(i, total, op, "FAILED", failure.category() + ": " + failure.technicalDetail());
-                    rollbackExecutedOps(executedOps, rollbackDir, log);
-                    rollbackBackupMoves(normalizedRoot, executedBackupMoves, log);
-                    log.logTransactionEnd(activeJournal, "FAILED", failure.messageZhCn());
-                    return CommitResult.failure(committedCount, total, failure);
+                    CommitFailure finalFailure = rollbackAndPersistState(
+                            normalizedRoot, activeJournalRef, executedOps, executedBackupMoves, rollbackDir, failure, log
+                    );
+                    log.logTransactionEnd(activeJournalRef[0], "FAILED", finalFailure.messageZhCn());
+                    return CommitResult.failure(committedCount, total, finalFailure);
                 } catch (Throwable error) {
                     CommitFailure failure = CommitErrorClassifier.classify(error, op.targetRelativePath());
                     log.logOperation(i, total, op, "FAILED", failure.category() + ": " + failure.technicalDetail());
-                    rollbackExecutedOps(executedOps, rollbackDir, log);
-                    rollbackBackupMoves(normalizedRoot, executedBackupMoves, log);
-                    log.logTransactionEnd(activeJournal, "FAILED", failure.messageZhCn());
-                    return CommitResult.failure(committedCount, total, failure);
+                    CommitFailure finalFailure = rollbackAndPersistState(
+                            normalizedRoot, activeJournalRef, executedOps, executedBackupMoves, rollbackDir, failure, log
+                    );
+                    log.logTransactionEnd(activeJournalRef[0], "FAILED", finalFailure.messageZhCn());
+                    return CommitResult.failure(committedCount, total, finalFailure);
                 }
             }
 
@@ -549,21 +755,21 @@ public final class TransactionCommitter {
                 LocalState previousState = StateStore.load(normalizedRoot).state();
                 Optional<SameVersionLoopRecord> nextSameVersionLoop = computeNextSameVersionLoop(
                         previousState,
-                        activeJournal.targetVersion(),
+                        activeJournalRef[0].targetVersion(),
                         ops,
                         Instant.now()
                 );
 
-                String nextSourceId = activeJournal.sourceId() != null ? activeJournal.sourceId() : previousState.sourceId();
+                String nextSourceId = activeJournalRef[0].sourceId() != null ? activeJournalRef[0].sourceId() : previousState.sourceId();
                 String preservedAgreement = Objects.equals(nextSourceId, previousState.sourceId())
                         ? previousState.acceptedAgreementSha256()
                         : null;
                 updatedState = new LocalState(
                         LocalState.CURRENT_SCHEMA_VERSION,
-                        activeJournal.targetVersion(),
-                        activeJournal.platform(),
-                        activeJournal.indexHash(),
-                        activeJournal.keyId(),
+                        activeJournalRef[0].targetVersion(),
+                        activeJournalRef[0].platform(),
+                        activeJournalRef[0].indexHash(),
+                        activeJournalRef[0].keyId(),
                         newManagedFiles,
                         newFfmpeg,
                         Optional.empty(), // Clear restart_attempts on successful commit
@@ -576,10 +782,11 @@ public final class TransactionCommitter {
             } catch (Throwable error) {
                 CommitFailure failure = CommitErrorClassifier.classify(error, StateStore.STATE_FILENAME);
                 log.logEvent("STATE_SAVE", "status=FAILED detail=" + failure.category() + ": " + failure.technicalDetail());
-                rollbackExecutedOps(executedOps, rollbackDir, log);
-                rollbackBackupMoves(normalizedRoot, executedBackupMoves, log);
-                log.logTransactionEnd(activeJournal, "FAILED", failure.messageZhCn());
-                return CommitResult.failure(committedCount, total, failure);
+                CommitFailure finalFailure = rollbackAndPersistState(
+                        normalizedRoot, activeJournalRef, executedOps, executedBackupMoves, rollbackDir, failure, log
+                );
+                log.logTransactionEnd(activeJournalRef[0], "FAILED", finalFailure.messageZhCn());
+                return CommitResult.failure(committedCount, total, finalFailure);
             }
 
             JournalStore.delete(normalizedRoot);
@@ -587,7 +794,7 @@ public final class TransactionCommitter {
             AtomicFileOps.deleteRecursivelyQuietly(rollbackDir);
             AtomicFileOps.deleteRecursivelyQuietly(stagingDir);
 
-            log.logTransactionEnd(activeJournal, "SUCCEEDED", "committed=" + committedCount + "/" + total);
+            log.logTransactionEnd(activeJournalRef[0], "SUCCEEDED", "committed=" + committedCount + "/" + total);
             return CommitResult.success(committedCount, total, updatedState);
         }
     }
@@ -754,6 +961,7 @@ public final class TransactionCommitter {
     private void commitReplaceDir(
             Path instanceRoot,
             Path rollbackDir,
+            TransactionJournal[] activeJournalRef,
             JournalOperation op,
             List<ExecutedOp> executedOps,
             Map<String, ManagedFileRecord> newManagedFiles,
@@ -766,9 +974,13 @@ public final class TransactionCommitter {
         Path manifestPath = resolveStagingChild(instanceRoot, op.manifestRelativePath());
         ExtractDirManifest manifest = ExtractDirManifest.loadAndVerify(manifestPath, op.expectedHash());
         String dirPrefix = manifest.extractDir() + "/";
+        Path rollbackBackup = pathPolicy.resolveInsideTrustedDir(rollbackDir, "dir-" + idx);
+        Set<String> newPaths = new HashSet<>(manifest.entries().size());
+        for (ExtractDirManifest.FileEntry entry : manifest.entries()) {
+            newPaths.add(entry.targetRelativePath());
+        }
 
         if (Files.isDirectory(stagedDir, LinkOption.NOFOLLOW_LINKS)) {
-            Path rollbackBackup = pathPolicy.resolveInsideTrustedDir(rollbackDir, "dir-" + idx);
             boolean existedBefore = Files.exists(targetDir, LinkOption.NOFOLLOW_LINKS);
             ExecutedOp record;
             if (existedBefore) {
@@ -782,19 +994,17 @@ public final class TransactionCommitter {
                 record = new ExecutedOp(idx, op, targetDir, stagedDir, null, false, false, false);
             }
 
+            // Phase 1: move staged directory into place.
             AtomicFileOps.moveDirectoryAtomicallyWithFallback(stagedDir, targetDir);
             record.stagedMovedToTarget = true;
             if (!record.existedBefore) {
                 executedOps.add(record);
             }
 
-            // Preserve user-added and user-modified files from previous directory (FR-9.5 / FR-9.6)
+            // Phase 2: idempotently preserve untracked/user-modified files from rollback backup
+            // and persist completion in .chiffon-journal.json BEFORE any backup cleanup can occur (FR-9.5 / FR-9.6).
             if (record.existedBefore && record.rollbackBackup != null
                     && Files.isDirectory(record.rollbackBackup, LinkOption.NOFOLLOW_LINKS)) {
-                Set<String> newPaths = new HashSet<>(manifest.entries().size());
-                for (ExtractDirManifest.FileEntry entry : manifest.entries()) {
-                    newPaths.add(entry.targetRelativePath());
-                }
                 int preservedUserFiles = preserveUntrackedOrModifiedFilesFromBackup(
                         record.rollbackBackup,
                         targetDir,
@@ -805,10 +1015,57 @@ public final class TransactionCommitter {
                 if (preservedUserFiles > 0) {
                     record.userFilesMerged = true;
                 }
+                activeJournalRef[0] = activeJournalRef[0].withMergedDirOp(idx);
+                JournalStore.save(instanceRoot, activeJournalRef[0]);
             }
             log.logOperation(idx, total, op, "COMMITTED_DIR", "files=" + manifest.entries().size());
         } else if (Files.isDirectory(targetDir, LinkOption.NOFOLLOW_LINKS)) {
-            log.logOperation(idx, total, op, "ALREADY_COMMITTED_DIR", "files=" + manifest.entries().size());
+            // Crash-resume check: verify all manifest entries are actually present with expected hashes.
+            for (ExtractDirManifest.FileEntry entry : manifest.entries()) {
+                String subRel = entry.targetRelativePath().substring(dirPrefix.length());
+                Path targetFile = pathPolicy.resolveInsideTrustedDir(targetDir, subRel);
+                if (!Files.isRegularFile(targetFile, LinkOption.NOFOLLOW_LINKS)) {
+                    throw new CommitAbortException(CommitErrorClassifier.stagingMissing(
+                            entry.targetRelativePath(),
+                            "Staged directory missing at " + stagedDir + " and target file missing at " + targetFile
+                    ));
+                }
+                String actual = HashUtil.sha256Hex(targetFile);
+                if (!HashUtil.constantTimeEqualsHex(entry.sha256(), actual)) {
+                    throw new CommitAbortException(CommitErrorClassifier.stagingMissing(
+                            entry.targetRelativePath(),
+                            "Staged directory missing at " + stagedDir + " and target hash does not match"
+                    ));
+                }
+            }
+
+            // Phase 2 recovery: NEVER skip user-file merge merely because release files match in targetDir.
+            // If rollbackBackup still exists and Phase 2 merge was not yet durably persisted, run it idempotently now.
+            if (Files.isDirectory(rollbackBackup, LinkOption.NOFOLLOW_LINKS)) {
+                ExecutedOp resumedRecord = new ExecutedOp(idx, op, targetDir, stagedDir, rollbackBackup, true, true, false);
+                resumedRecord.userFilesMerged = activeJournalRef[0].mergedDirOpIndices().contains(idx);
+                executedOps.add(resumedRecord);
+                if (!activeJournalRef[0].mergedDirOpIndices().contains(idx)) {
+                    int preservedUserFiles = preserveUntrackedOrModifiedFilesFromBackup(
+                            rollbackBackup,
+                            targetDir,
+                            dirPrefix,
+                            newPaths,
+                            manifest
+                    );
+                    if (preservedUserFiles > 0) {
+                        resumedRecord.userFilesMerged = true;
+                    }
+                    activeJournalRef[0] = activeJournalRef[0].withMergedDirOp(idx);
+                    JournalStore.save(instanceRoot, activeJournalRef[0]);
+                    log.logOperation(idx, total, op, "RESUMED_DIR_USER_FILES_MERGED",
+                            "files=" + manifest.entries().size() + " preserved=" + preservedUserFiles);
+                } else {
+                    log.logOperation(idx, total, op, "ALREADY_COMMITTED_DIR", "files=" + manifest.entries().size());
+                }
+            } else {
+                log.logOperation(idx, total, op, "ALREADY_COMMITTED_DIR", "files=" + manifest.entries().size());
+            }
         } else {
             throw new CommitAbortException(CommitErrorClassifier.stagingMissing(
                     op.targetRelativePath(),
@@ -1234,11 +1491,74 @@ public final class TransactionCommitter {
         ));
     }
 
-    private void rollbackExecutedOps(
+    private record RollbackOutcome(boolean succeeded, List<String> errors) {
+    }
+
+    private CommitFailure rollbackAndPersistState(
+            Path instanceRoot,
+            TransactionJournal[] activeJournalRef,
             List<ExecutedOp> executedOps,
+            List<BackupMove> executedBackupMoves,
             Path rollbackDir,
+            CommitFailure failure,
             CommitLogWriter log
     ) {
+        activeJournalRef[0] = activeJournalRef[0].withCommitPhase(TransactionJournal.CommitPhase.ROLLING_BACK, null);
+        saveJournalQuietly(instanceRoot, activeJournalRef[0], log);
+
+        RollbackOutcome opsOutcome = rollbackExecutedOps(executedOps, rollbackDir, activeJournalRef[0], log);
+        RollbackOutcome backupOutcome = rollbackBackupMoves(instanceRoot, executedBackupMoves, log);
+
+        List<String> allErrors = new ArrayList<>();
+        allErrors.addAll(opsOutcome.errors());
+        allErrors.addAll(backupOutcome.errors());
+        if (!allErrors.isEmpty() || hasAnyEntries(rollbackDir)) {
+            String detail = !allErrors.isEmpty()
+                    ? String.join("; ", allErrors)
+                    : "Rollback backup artifacts still remain in " + rollbackDir;
+            activeJournalRef[0] = activeJournalRef[0].withCommitPhase(TransactionJournal.CommitPhase.ROLLBACK_FAILED, detail);
+            saveJournalQuietly(instanceRoot, activeJournalRef[0], log);
+            try {
+                log.logEvent("ROLLBACK_FAILED_STATE", "tx=" + activeJournalRef[0].transactionId()
+                        + " detail=" + detail);
+            } catch (IOException ignored) {
+            }
+            return new CommitFailure(
+                    failure.category(),
+                    failure.offendingPath(),
+                    failure.messageZhCn() + "（回滚失败，已保留 journal 与 rollback 备份供重试）",
+                    failure.messageEnUs() + " (rollback failed; journal and rollback backups preserved for retry)",
+                    failure.technicalDetail() + " | rollback_failed=" + detail,
+                    failure.offendingPaths(),
+                    failure.totalOffendingCount()
+            );
+        }
+
+        deleteDirectoryIfEmptyQuietly(rollbackDir);
+        // Clean rollback completed and no rollback backups remain; reset phase to STAGED so clean retry works.
+        activeJournalRef[0] = activeJournalRef[0].withCommitPhase(TransactionJournal.CommitPhase.STAGED, null);
+        saveJournalQuietly(instanceRoot, activeJournalRef[0], log);
+        return failure;
+    }
+
+    private static void saveJournalQuietly(Path instanceRoot, TransactionJournal journal, CommitLogWriter log) {
+        try {
+            JournalStore.save(instanceRoot, journal);
+        } catch (IOException e) {
+            try {
+                log.logEvent("JOURNAL_SAVE_WARN", "phase=" + journal.commitPhase() + " detail=" + e.getMessage());
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private RollbackOutcome rollbackExecutedOps(
+            List<ExecutedOp> executedOps,
+            Path rollbackDir,
+            TransactionJournal activeJournal,
+            CommitLogWriter log
+    ) {
+        List<String> errors = new ArrayList<>();
         if (executedOps != null && !executedOps.isEmpty()) {
             for (int r = executedOps.size() - 1; r >= 0; r--) {
                 ExecutedOp exec = executedOps.get(r);
@@ -1279,9 +1599,11 @@ public final class TransactionCommitter {
                                 && Files.exists(exec.secondaryRollbackBackup, LinkOption.NOFOLLOW_LINKS)) {
                             AtomicFileOps.moveAtomicallyVerifiedWithFallback(exec.secondaryRollbackBackup, exec.secondaryTarget);
                         }
+                        boolean mergedUserFiles = exec.userFilesMerged
+                                || (activeJournal != null && activeJournal.mergedDirOpIndices().contains(exec.opIndex));
                         if (exec.stagedMovedToTarget && Files.exists(exec.target, LinkOption.NOFOLLOW_LINKS)) {
                             boolean restoredToStaging = false;
-                            if (!exec.userFilesMerged && exec.staged != null && !Files.exists(exec.staged, LinkOption.NOFOLLOW_LINKS)) {
+                            if (!mergedUserFiles && exec.staged != null && !Files.exists(exec.staged, LinkOption.NOFOLLOW_LINKS)) {
                                 try {
                                     AtomicFileOps.moveDirectoryAtomicallyWithFallback(exec.target, exec.staged);
                                     restoredToStaging = true;
@@ -1367,6 +1689,7 @@ public final class TransactionCommitter {
                                 + " status=DELETED_NEW");
                     }
                 } catch (Throwable rollbackErr) {
+                    errors.add("op[" + exec.opIndex + "] " + exec.op.targetRelativePath() + ": " + rollbackErr.getMessage());
                     try {
                         log.logEvent("OP_ROLLBACK", "opIndex=" + exec.opIndex
                                 + " type=" + exec.op.type()
@@ -1377,16 +1700,17 @@ public final class TransactionCommitter {
                 }
             }
         }
-        deleteDirectoryIfEmptyQuietly(rollbackDir);
+        return new RollbackOutcome(errors.isEmpty(), errors);
     }
 
-    private void rollbackBackupMoves(
+    private RollbackOutcome rollbackBackupMoves(
             Path instanceRoot,
             List<BackupMove> executedBackupMoves,
             CommitLogWriter log
     ) {
+        List<String> errors = new ArrayList<>();
         if (executedBackupMoves == null || executedBackupMoves.isEmpty()) {
-            return;
+            return new RollbackOutcome(true, errors);
         }
         java.util.Set<Path> touchedBackupDirs = new java.util.LinkedHashSet<>();
         for (int i = executedBackupMoves.size() - 1; i >= 0; i--) {
@@ -1404,6 +1728,7 @@ public final class TransactionCommitter {
                             + " from=" + move.targetRelativePath() + " status=RESTORED");
                 }
             } catch (Throwable rollbackErr) {
+                errors.add("backup_move " + move.sourceRelativePath() + ": " + rollbackErr.getMessage());
                 try {
                     log.logEvent("BACKUP_ROLLBACK", "target=" + move.sourceRelativePath()
                             + " status=FAILED detail=" + rollbackErr.getMessage());
@@ -1416,6 +1741,7 @@ public final class TransactionCommitter {
             deleteDirectoryIfEmptyQuietly(dir);
         }
         deleteDirectoryIfEmptyQuietly(instanceRoot.resolve(BackupMove.BACKUP_ROOT_DIR));
+        return new RollbackOutcome(errors.isEmpty(), errors);
     }
 
     private static void deleteDirectoryIfEmptyQuietly(Path dir) {

@@ -38,6 +38,7 @@ function mrpackErrorText(code) {
     case 'network_error':
       return '无法访问 Modrinth 官方 API 或镜像源，请检查服务器网络后重试。';
     case 'local_jar_missing':
+    case 'local_updater_jar_missing':
       return '已勾选本地离线降级模式，但尚未上传本地 chiffon-updater-*.jar。'
         + '请先上传与当前加载器匹配的 JAR。';
     case 'local_jar_incompatible':
@@ -331,17 +332,36 @@ export async function renderPublishPage(container, ctx) {
   // ==================== 2. Player One-Click Bootstrap (.mrpack + chiffon URI) ====================
   let mrpackLocalOverride = false;
   let lastMrpackPreview = null;
+  let mrpackPreviewSeq = 0;
+  let mrpackPreviewLoading = false;
+  let mrpackDownloading = false;
 
   const mrpackStatusBadgeMount = el('div', { className: 'row' });
   const mrpackPreviewMount = el('div', { className: 'stack-sm' });
   const mrpackExportHintMount = el('div', { className: 'muted-sm' });
   const localOverrideWrap = el('div', { className: 'subcard stack-sm hidden' });
 
+  function currentMrpackModeParam() {
+    return mrpackLocalOverride ? 'local_override' : 'modrinth_official';
+  }
+
+  function syncMrpackExportButton() {
+    const modeParam = currentMrpackModeParam();
+    const ready = !mrpackPreviewLoading
+      && !mrpackDownloading
+      && Boolean(lastMrpackPreview)
+      && lastMrpackPreview.mode === modeParam
+      && Boolean(lastMrpackPreview.export_ready);
+    downloadMrpackBtn.disabled = !ready;
+  }
+
   const localOverrideChk = el('input', {
     type: 'checkbox',
     checked: false,
     onChange: async () => {
       mrpackLocalOverride = localOverrideChk.checked;
+      lastMrpackPreview = null;
+      syncMrpackExportButton();
       if (mrpackLocalOverride) {
         localOverrideWrap.classList.remove('hidden');
       } else {
@@ -430,10 +450,11 @@ export async function renderPublishPage(container, ctx) {
     disabled: true,
     text: '一键导出玩家引导包 (.mrpack)',
     onClick: async () => {
-      const modeParam = mrpackLocalOverride ? 'local_override' : 'modrinth_official';
+      const modeParam = currentMrpackModeParam();
       const url = '/api/workbench/export/mrpack?mode=' + encodeURIComponent(modeParam);
+      mrpackDownloading = true;
+      syncMrpackExportButton();
       try {
-        downloadMrpackBtn.disabled = true;
         const resp = await window.fetch(url, { method: 'GET', credentials: 'same-origin' });
         if (!resp.ok) {
           let errCode = null;
@@ -453,12 +474,21 @@ export async function renderPublishPage(container, ctx) {
         const disp = resp.headers.get('Content-Disposition') || '';
         const match = /filename="([^"]+)"/.exec(disp);
         const filename = (match && match[1]) ? match[1] : 'chiffon-modpack.mrpack';
-        const objectUrl = window.URL.createObjectURL(blob);
-        const anchor = el('a', { href: objectUrl, download: filename, className: 'hidden' });
-        document.body.appendChild(anchor);
-        anchor.click();
-        document.body.removeChild(anchor);
-        window.URL.revokeObjectURL(objectUrl);
+        let objectUrl = null;
+        let anchor = null;
+        try {
+          objectUrl = window.URL.createObjectURL(blob);
+          anchor = el('a', { href: objectUrl, download: filename, className: 'hidden' });
+          document.body.appendChild(anchor);
+          anchor.click();
+        } finally {
+          if (anchor && anchor.parentNode) {
+            anchor.parentNode.removeChild(anchor);
+          }
+          if (objectUrl !== null) {
+            window.URL.revokeObjectURL(objectUrl);
+          }
+        }
         if (resp.headers.get('X-Chiffon-Export-Mode') === 'local_override') {
           showToast('已导出本地降级引导包（含本地 JAR，未通过 Modrinth 官方源校验）', 'warn');
         } else {
@@ -467,7 +497,8 @@ export async function renderPublishPage(container, ctx) {
       } catch (e) {
         showToast(e.message || '导出引导包请求失败', 'err');
       } finally {
-        downloadMrpackBtn.disabled = !(lastMrpackPreview && lastMrpackPreview.export_ready);
+        mrpackDownloading = false;
+        syncMrpackExportButton();
       }
     }
   });
@@ -476,8 +507,8 @@ export async function renderPublishPage(container, ctx) {
     lastMrpackPreview = preview;
     clearEl(mrpackStatusBadgeMount);
     clearEl(mrpackPreviewMount);
-    const exportReady = Boolean(preview && preview.export_ready);
-    downloadMrpackBtn.disabled = !exportReady;
+    syncMrpackExportButton();
+    const exportReady = Boolean(preview && preview.mode === currentMrpackModeParam() && preview.export_ready);
     clearEl(mrpackExportHintMount);
     mrpackExportHintMount.appendChild(el('div', {
       className: 'muted-sm',
@@ -567,22 +598,40 @@ export async function renderPublishPage(container, ctx) {
   }
 
   async function refreshMrpackPreview() {
-    const modeParam = mrpackLocalOverride ? 'local_override' : 'modrinth_official';
+    const reqId = ++mrpackPreviewSeq;
+    const modeParam = currentMrpackModeParam();
+    lastMrpackPreview = null;
+    mrpackPreviewLoading = true;
+    syncMrpackExportButton();
+    refreshPreviewBtn.disabled = true;
+    renderMrpackPreview(null);
     try {
-      refreshPreviewBtn.disabled = true;
       const preview = await apiRequest('/api/workbench/export/mrpack/preview?mode=' + encodeURIComponent(modeParam), { method: 'GET' });
+      if (reqId !== mrpackPreviewSeq) {
+        return;
+      }
+      mrpackPreviewLoading = false;
       renderMrpackPreview(preview);
     } catch (e) {
+      if (reqId !== mrpackPreviewSeq) {
+        return;
+      }
+      lastMrpackPreview = null;
+      mrpackPreviewLoading = false;
       clearEl(mrpackPreviewMount);
       mrpackPreviewMount.appendChild(el('div', { className: 'callout danger-callout', text: '预览官方版本失败：' + e.message }));
-      downloadMrpackBtn.disabled = true;
+      syncMrpackExportButton();
       clearEl(mrpackExportHintMount);
       mrpackExportHintMount.appendChild(el('div', {
         className: 'muted-sm',
         text: '预览失败，导出按钮已禁用；请检查服务端或稍后重试。'
       }));
     } finally {
-      refreshPreviewBtn.disabled = false;
+      if (reqId === mrpackPreviewSeq) {
+        mrpackPreviewLoading = false;
+        refreshPreviewBtn.disabled = false;
+        syncMrpackExportButton();
+      }
     }
   }
 

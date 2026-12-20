@@ -229,6 +229,9 @@ public final class SyncEngine {
 
         TransactionCommitter.StagingVerificationResult stagingCheck = committer.verifyStagingIntegrity(instanceRoot, pending);
         if (!stagingCheck.valid()) {
+            if (committer.hasCommittedOrRollbackState(instanceRoot, pending)) {
+                return Optional.of(handleInterruptedCommitWithBrokenStaging(instanceRoot, pending, stagingCheck.firstFailure()));
+            }
             discardIncompletePendingJournal(instanceRoot, pending);
             return Optional.empty();
         }
@@ -277,11 +280,20 @@ public final class SyncEngine {
             }
 
             // Verify all staged artifacts before reusing journal (P0-2):
-            // if staging is missing or corrupted, discard the broken journal and fall through to clean plan -> stage
-            // so only missing/changed files are re-downloaded instead of looping on broken staging.
+            // if commit already started or rollback/ backups exist, NEVER delete staging/rollback/journal;
+            // attempt rollback recovery or preserve for retry instead.
             TransactionCommitter.StagingVerificationResult stagingCheck = committer.verifyStagingIntegrity(instanceRoot, pending);
             if (!stagingCheck.valid()) {
-                discardIncompletePendingJournal(instanceRoot, pending);
+                if (committer.hasCommittedOrRollbackState(instanceRoot, pending)) {
+                    SyncResult recovery = handleInterruptedCommitWithBrokenStaging(instanceRoot, pending, stagingCheck.firstFailure());
+                    if (recovery.pendingJournalPath() != null || recovery.status() == SyncResult.Status.CIRCUIT_BROKEN) {
+                        return recovery;
+                    }
+                    // Backups were cleanly restored and the interrupted journal was quarantined;
+                    // continue with a fresh plan -> stage.
+                } else {
+                    discardIncompletePendingJournal(instanceRoot, pending);
+                }
             } else {
                 // Same version -> resume directly without re-downloading (FR-5.4)
                 // Different version -> finish old transaction first before opening a new one (FR-5.3)
@@ -990,7 +1002,40 @@ public final class SyncEngine {
         return Optional.of(artifact);
     }
 
+    private SyncResult handleInterruptedCommitWithBrokenStaging(
+            Path instanceRoot,
+            TransactionJournal pending,
+            CommitFailure stagingFailure
+    ) throws IOException {
+        TransactionCommitter.InterruptedRecoveryResult recovery =
+                committer.recoverOrPreserveInterruptedCommit(instanceRoot, pending, stagingFailure);
+        RestartLoopGuard.RestartDecision decision = RestartLoopGuard.recordFailure(
+                instanceRoot,
+                pending.targetVersion(),
+                recovery.failure(),
+                Instant.now()
+        );
+        LocalState updatedState = StateStore.load(instanceRoot).state();
+        Path remainingJournal = recovery.journalPreservedForRetry() && JournalStore.exists(instanceRoot)
+                ? JournalStore.journalFilePath(instanceRoot)
+                : null;
+        return new SyncResult(
+                decision.circuitBroken() ? SyncResult.Status.CIRCUIT_BROKEN : SyncResult.Status.COMMIT_FAILED_RETRYABLE,
+                pending.targetVersion(),
+                null,
+                updatedState,
+                remainingJournal,
+                recovery.failure(),
+                decision,
+                true
+        );
+    }
+
     private void discardIncompletePendingJournal(Path instanceRoot, TransactionJournal pending) throws IOException {
+        // Defense-in-depth: NEVER discard staging/journal once commit has started or rollback/ backups exist.
+        if (committer.hasCommittedOrRollbackState(instanceRoot, pending)) {
+            throw new IOException("Refusing to discard pending journal with active commit/rollback state: " + pending.transactionId());
+        }
         Path normalizedRoot = instanceRoot.toAbsolutePath().normalize();
         JournalStore.delete(normalizedRoot);
         try {

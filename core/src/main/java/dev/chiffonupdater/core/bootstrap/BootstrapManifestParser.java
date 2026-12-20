@@ -429,15 +429,7 @@ public final class BootstrapManifestParser {
     ) {
         try {
             if (allowLoopbackHttpForTesting && rawUrl.regionMatches(true, 0, "http://", 0, 7)) {
-                URI equiv = HostPolicy.validateHttpsUrl("https://" + rawUrl.substring(7));
-                String host = equiv.getHost().toLowerCase(Locale.ROOT);
-                if (!"127.0.0.1".equals(host) && !"localhost".equals(host)) {
-                    throw new BootstrapException(
-                            BootstrapErrorCode.INSECURE_SCHEME,
-                            "Field '" + fieldPath + "' must use https://"
-                    );
-                }
-                return URI.create(rawUrl);
+                return HostPolicy.validateLoopbackHttpUrl(rawUrl);
             }
             return HostPolicy.validateHttpOrHttpsUrl(rawUrl, signedHttpOrigin);
         } catch (SecurityPolicyException e) {

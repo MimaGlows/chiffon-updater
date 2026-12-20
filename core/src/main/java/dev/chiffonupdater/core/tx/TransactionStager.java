@@ -125,15 +125,17 @@ public final class TransactionStager {
             throw new IOException("Cannot stage a new transaction while an unfinished .chiffon-journal.json exists (FR-5.3)");
         }
 
+        String transactionId = UUID.randomUUID().toString();
         String sanitizedVersion = sanitizeVersionSegment(plan.targetVersion());
-        String stagingRelDir = STAGING_ROOT_DIR + "/" + sanitizedVersion;
+        String stagingRelDir = STAGING_ROOT_DIR + "/" + sanitizedVersion + "-" + transactionId;
         Path stagingDir = pathPolicy.resolveInsideTrustedDir(normalizedRoot, stagingRelDir);
         Path stagingFilesDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "files");
         Path stagingArchivesDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "archives");
         Path stagingFfmpegDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "ffmpeg");
         Path stagingMcefDir = pathPolicy.resolveInsideTrustedDir(stagingDir, "mcef");
 
-        // Clean stale non-resumable leftovers for this version while keeping valid .chiffon-resume-*.part files (FR-9.4, A7)
+        // Each transaction owns an isolated staging directory keyed by transactionId so concurrent
+        // cleanups never delete another transaction's artifacts.
         cleanNonResumableStagingFiles(stagingDir);
         Files.createDirectories(stagingFilesDir);
         verifySameFileStore(normalizedRoot, stagingDir);
@@ -671,7 +673,7 @@ public final class TransactionStager {
             }
             TransactionJournal journal = new TransactionJournal(
                     TransactionJournal.CURRENT_SCHEMA_VERSION,
-                    UUID.randomUUID().toString(),
+                    transactionId,
                     plan.targetVersion(),
                     plan.platform().manifestKey(),
                     plan.indexHash(),

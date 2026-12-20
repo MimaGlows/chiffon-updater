@@ -20,10 +20,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -105,6 +108,7 @@ public final class SyncPlanner {
         boolean ffmpegChanged = false;
 
         Set<String> desiredDirectPaths = new HashSet<>();
+        Map<String, String> desiredDirectByFoldedPath = new HashMap<>();
         Set<String> activeExtractDirs = new HashSet<>();
 
         for (PackFileSpec spec : desiredFiles) {
@@ -139,6 +143,13 @@ public final class SyncPlanner {
                 continue;
             }
 
+            String foldedDirect = Normalizer.normalize(spec.relativePath(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+            String conflictingDirect = desiredDirectByFoldedPath.putIfAbsent(foldedDirect, spec.relativePath());
+            if (conflictingDirect != null) {
+                throw new IllegalArgumentException(
+                        "Conflicting manifest target paths map to the same disk path: '"
+                                + conflictingDirect + "' and '" + spec.relativePath() + "'");
+            }
             desiredDirectPaths.add(spec.relativePath());
             Path localFile = pathPolicy.resolveManagedFile(instanceRoot, spec.relativePath());
             ManagedFileRecord cached = state.managedFiles().get(spec.relativePath());

@@ -3,6 +3,8 @@ package dev.chiffonupdater.client.port;
 import dev.chiffonupdater.core.env.RuntimeEnvironment;
 import dev.chiffonupdater.core.mod.ModLoaderType;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Path;
 import java.util.Objects;
 import java.util.Optional;
@@ -42,6 +44,15 @@ public interface PlatformEnvironment {
     boolean isModLoaded(String modId);
 
     Optional<Path> locateSelfModJar();
+
+    /**
+     * Optional loader-provided fallback to open a resource embedded inside the outer mod container JAR
+     * (e.g. {@code META-INF/chiffon/chiffon-helper.jar} when {@code client-common} is nested under
+     * {@code META-INF/jars/} and direct classpath resource lookup returns {@code null}).
+     */
+    default Optional<InputStream> openEmbeddedModResource(String resourcePath) throws IOException {
+        return Optional.empty();
+    }
 
     String currentLocale();
 

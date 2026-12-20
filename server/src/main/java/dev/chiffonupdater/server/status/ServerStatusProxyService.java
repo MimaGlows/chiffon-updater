@@ -9,19 +9,26 @@ import dev.chiffonupdater.core.status.SlpStatusResult;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 /**
@@ -44,6 +51,9 @@ public final class ServerStatusProxyService implements AutoCloseable {
     public static final int DEFAULT_CACHE_TTL_SECONDS = 20;
     public static final int MIN_CACHE_TTL_SECONDS = 5;
     public static final int MAX_CACHE_TTL_SECONDS = 120;
+    public static final int DEFAULT_MAX_CONCURRENT_SYNC_WAITS = 3;
+    public static final int MAX_PROBE_QUEUE_SIZE = 32;
+    public static final int MAX_CACHE_ENTRIES = 128;
     private static final int PROBE_POOL_THREADS = 4;
 
     public record EffectiveStatusSettings(
@@ -102,9 +112,17 @@ public final class ServerStatusProxyService implements AutoCloseable {
     }
 
     private record CachedProbe(
+            long generation,
             String hostPortKey,
             SlpStatusResult result,
             long probedEpochMillis
+    ) {
+    }
+
+    private record InFlightKey(
+            long generation,
+            String targetId,
+            String hostPortKey
     ) {
     }
 
@@ -114,8 +132,10 @@ public final class ServerStatusProxyService implements AutoCloseable {
     private final Supplier<EffectiveStatusSettings> settingsSupplier;
     private final Supplier<MaintenanceStatus> maintenanceSupplier;
     private final ConcurrentHashMap<String, CachedProbe> cache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CompletableFuture<SlpStatusResult>> inFlight = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<InFlightKey, CompletableFuture<SlpStatusResult>> inFlight = new ConcurrentHashMap<>();
     private final ExecutorService probeExecutor;
+    private final Semaphore syncWaitPermits;
+    private final AtomicLong configGeneration = new AtomicLong(1L);
 
     public ServerStatusProxyService(
             MinecraftSlpClient slpClient,
@@ -124,17 +144,37 @@ public final class ServerStatusProxyService implements AutoCloseable {
             Supplier<EffectiveStatusSettings> settingsSupplier,
             Supplier<MaintenanceStatus> maintenanceSupplier
     ) {
+        this(slpClient, defaultProbeConfig, clock, settingsSupplier, maintenanceSupplier, DEFAULT_MAX_CONCURRENT_SYNC_WAITS);
+    }
+
+    public ServerStatusProxyService(
+            MinecraftSlpClient slpClient,
+            SlpProbeConfig defaultProbeConfig,
+            Clock clock,
+            Supplier<EffectiveStatusSettings> settingsSupplier,
+            Supplier<MaintenanceStatus> maintenanceSupplier,
+            int maxConcurrentSyncWaits
+    ) {
         this.slpClient = Objects.requireNonNull(slpClient, "slpClient");
         this.defaultProbeConfig = defaultProbeConfig != null ? defaultProbeConfig : SlpProbeConfig.defaults();
         this.clock = Objects.requireNonNull(clock, "clock");
         this.settingsSupplier = Objects.requireNonNull(settingsSupplier, "settingsSupplier");
         this.maintenanceSupplier = Objects.requireNonNull(maintenanceSupplier, "maintenanceSupplier");
+        this.syncWaitPermits = new Semaphore(Math.max(1, maxConcurrentSyncWaits));
         AtomicInteger tid = new AtomicInteger(1);
-        this.probeExecutor = Executors.newFixedThreadPool(PROBE_POOL_THREADS, r -> {
-            Thread t = new Thread(r, "chiffon-slp-probe-" + tid.getAndIncrement());
-            t.setDaemon(true);
-            return t;
-        });
+        this.probeExecutor = new ThreadPoolExecutor(
+                PROBE_POOL_THREADS,
+                PROBE_POOL_THREADS,
+                0L,
+                TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<>(MAX_PROBE_QUEUE_SIZE),
+                r -> {
+                    Thread t = new Thread(r, "chiffon-slp-probe-" + tid.getAndIncrement());
+                    t.setDaemon(true);
+                    return t;
+                },
+                new ThreadPoolExecutor.AbortPolicy()
+        );
     }
 
     public static int clampTtlSeconds(int raw) {
@@ -191,10 +231,101 @@ public final class ServerStatusProxyService implements AutoCloseable {
             return new StatusQueryResponse(200, buildEmptyResponse(ttlSeconds, now));
         }
 
-        // Launch or join Single-Flight probes concurrently for all requested whitelisted targets
-        List<CompletableFuture<SlpStatusResult>> futures = new ArrayList<>(enabledTargets.size());
+        long generation = configGeneration.get();
+        long nowMs = now.toEpochMilli();
+        long ttlMs = ttlSeconds * 1000L;
+        evictRemovedAndOverflowCacheEntries(settings, nowMs, ttlMs);
+
+        // Fast path: if every requested target has a fresh cached snapshot, serve immediately without consuming a sync-wait permit.
+        List<SlpStatusResult> resolvedResults = new ArrayList<>(enabledTargets.size());
+        boolean allFreshCacheHits = true;
         for (StatusTargetConfig target : enabledTargets) {
-            futures.add(probeWithCacheAndSingleFlight(target, ttlSeconds));
+            CachedProbe hit = findFreshCacheHit(target, generation, nowMs, ttlMs);
+            if (hit != null) {
+                resolvedResults.add(hit.result());
+            } else {
+                allFreshCacheHits = false;
+                break;
+            }
+        }
+
+        if (!allFreshCacheHits) {
+            resolvedResults.clear();
+            // Enforce independent concurrency quota for blocking SLP sync waits so slow probes never starve
+            // the shared 8-thread public HTTP server pool. Allow a brief bounded wait (150ms) so fast healthy
+            // Single-Flight bursts coalesce into 200 cache hits, while slow/stalled probes fail fast with stale/503.
+            boolean acquired;
+            try {
+                acquired = syncWaitPermits.tryAcquire(150L, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                acquired = false;
+            }
+            if (!acquired) {
+                // Saturated: return stale snapshot if available for all requested targets; otherwise fail fast with 503.
+                List<SlpStatusResult> staleResults = new ArrayList<>(enabledTargets.size());
+                boolean allHaveStale = true;
+                for (StatusTargetConfig target : enabledTargets) {
+                    CachedProbe stale = findMatchingSnapshot(target, generation);
+                    if (stale != null) {
+                        staleResults.add(stale.result());
+                    } else {
+                        allHaveStale = false;
+                        break;
+                    }
+                }
+                if (allHaveStale) {
+                    resolvedResults.addAll(staleResults);
+                } else {
+                    Map<String, JsonValue> busy = new LinkedHashMap<>();
+                    busy.put("schema_version", JsonValue.JsonNumber.of(CURRENT_SCHEMA_VERSION));
+                    busy.put("advisory_only", JsonValue.JsonBoolean.TRUE);
+                    busy.put("error", new JsonValue.JsonString("status_probe_busy"));
+                    busy.put("message", new JsonValue.JsonString("Status probe concurrency quota reached; retry shortly"));
+                    return new StatusQueryResponse(503, new JsonValue.JsonObject(busy));
+                }
+            } else {
+                try {
+                    // Re-check fresh cache after acquiring permit in case an earlier Single-Flight probe just finished.
+                    long postWaitNowMs = clock.millis();
+                    boolean postWaitAllFresh = true;
+                    for (StatusTargetConfig target : enabledTargets) {
+                        CachedProbe hit = findFreshCacheHit(target, generation, postWaitNowMs, ttlMs);
+                        if (hit != null) {
+                            resolvedResults.add(hit.result());
+                        } else {
+                            postWaitAllFresh = false;
+                            break;
+                        }
+                    }
+                    if (!postWaitAllFresh) {
+                        resolvedResults.clear();
+                        List<CompletableFuture<SlpStatusResult>> futures = new ArrayList<>(enabledTargets.size());
+                        for (StatusTargetConfig target : enabledTargets) {
+                            futures.add(probeWithCacheAndSingleFlight(target, ttlSeconds, generation));
+                        }
+                        // Single request-level total deadline shared across all targets in this query.
+                        long totalBudgetMs = (long) defaultProbeConfig.connectTimeoutMs() + defaultProbeConfig.readTimeoutMs() + 1_500L;
+                        long deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(totalBudgetMs);
+                        for (int i = 0; i < enabledTargets.size(); i++) {
+                            long remainingNanos = deadlineNanos - System.nanoTime();
+                            long remainingMs = Math.max(0L, TimeUnit.NANOSECONDS.toMillis(remainingNanos));
+                            CompletableFuture<SlpStatusResult> fut = futures.get(i);
+                            SlpStatusResult res;
+                            if (remainingMs <= 0L) {
+                                res = fut.isDone()
+                                        ? awaitSafely(fut, 1L, now)
+                                        : SlpStatusResult.unreachable(SlpStatusResult.ErrorCode.READ_TIMEOUT, now);
+                            } else {
+                                res = awaitSafely(fut, remainingMs, now);
+                            }
+                            resolvedResults.add(res);
+                        }
+                    }
+                } finally {
+                    syncWaitPermits.release();
+                }
+            }
         }
 
         List<SanitizedTargetStatus> sanitizedTargets = new ArrayList<>(enabledTargets.size());
@@ -209,10 +340,9 @@ public final class ServerStatusProxyService implements AutoCloseable {
         String primaryVersion = "";
         long primaryLatency = -1L;
 
-        long waitBudgetMs = (long) defaultProbeConfig.connectTimeoutMs() + defaultProbeConfig.readTimeoutMs() + 1_500L;
         for (int i = 0; i < enabledTargets.size(); i++) {
             StatusTargetConfig target = enabledTargets.get(i);
-            SlpStatusResult res = awaitSafely(futures.get(i), waitBudgetMs, now);
+            SlpStatusResult res = resolvedResults.get(i);
             String targetState = res.reachable() ? "ONLINE" : "OFFLINE";
             SanitizedTargetStatus view = new SanitizedTargetStatus(
                     target.id(),
@@ -306,27 +436,92 @@ public final class ServerStatusProxyService implements AutoCloseable {
     }
 
     public void invalidateCache() {
+        configGeneration.incrementAndGet();
         cache.clear();
+        inFlight.clear();
+    }
+
+    public long currentConfigGeneration() {
+        return configGeneration.get();
+    }
+
+    private static String normalizedHostPortKey(StatusTargetConfig target) {
+        String normHost = target.host() == null ? "" : target.host().trim().toLowerCase(Locale.ROOT);
+        return normHost + ":" + target.port();
+    }
+
+    private CachedProbe findFreshCacheHit(StatusTargetConfig target, long generation, long nowMs, long ttlMs) {
+        CachedProbe cached = cache.get(target.id());
+        if (cached != null
+                && cached.generation() == generation
+                && cached.hostPortKey().equals(normalizedHostPortKey(target))
+                && (nowMs - cached.probedEpochMillis()) < ttlMs) {
+            return cached;
+        }
+        return null;
+    }
+
+    private CachedProbe findMatchingSnapshot(StatusTargetConfig target, long generation) {
+        CachedProbe cached = cache.get(target.id());
+        if (cached != null
+                && cached.generation() == generation
+                && cached.hostPortKey().equals(normalizedHostPortKey(target))) {
+            return cached;
+        }
+        return null;
+    }
+
+    private void evictRemovedAndOverflowCacheEntries(EffectiveStatusSettings settings, long nowMs, long ttlMs) {
+        if (cache.isEmpty()) {
+            return;
+        }
+        Set<String> configuredIds = new HashSet<>();
+        if (settings != null && settings.targets() != null) {
+            for (StatusTargetConfig t : settings.targets()) {
+                configuredIds.add(t.id());
+            }
+        }
+        long currentGen = configGeneration.get();
+        long maxStaleRetentionMs = Math.max(ttlMs * 4L, 60_000L);
+        cache.entrySet().removeIf(e -> {
+            CachedProbe p = e.getValue();
+            return !configuredIds.contains(e.getKey())
+                    || p.generation() != currentGen
+                    || (nowMs - p.probedEpochMillis()) > maxStaleRetentionMs;
+        });
+        enforceCacheHardLimit();
+    }
+
+    private void enforceCacheHardLimit() {
+        if (cache.size() <= MAX_CACHE_ENTRIES) {
+            return;
+        }
+        List<Map.Entry<String, CachedProbe>> entries = new ArrayList<>(cache.entrySet());
+        entries.sort(Comparator.comparingLong(e -> e.getValue().probedEpochMillis()));
+        int toRemove = cache.size() - MAX_CACHE_ENTRIES;
+        for (int i = 0; i < toRemove && i < entries.size(); i++) {
+            cache.remove(entries.get(i).getKey(), entries.get(i).getValue());
+        }
     }
 
     private CompletableFuture<SlpStatusResult> probeWithCacheAndSingleFlight(
             StatusTargetConfig target,
-            int ttlSeconds
+            int ttlSeconds,
+            long capturedGeneration
     ) {
         long nowMs = clock.millis();
         long ttlMs = ttlSeconds * 1000L;
-        String hostPortKey = target.host() + ":" + target.port();
+        String hostPortKey = normalizedHostPortKey(target);
 
-        CachedProbe cached = cache.get(target.id());
-        if (cached != null
-                && cached.hostPortKey().equals(hostPortKey)
-                && (nowMs - cached.probedEpochMillis()) < ttlMs) {
+        CachedProbe cached = findFreshCacheHit(target, capturedGeneration, nowMs, ttlMs);
+        if (cached != null) {
             return CompletableFuture.completedFuture(cached.result());
         }
 
-        // Single-Flight coalescing: only the thread winning putIfAbsent triggers a real TCP SLP probe
+        // Single-Flight coalescing keyed by (configGeneration, targetId, normalized host:port)
+        InFlightKey key = new InFlightKey(capturedGeneration, target.id(), hostPortKey);
         CompletableFuture<SlpStatusResult> candidate = new CompletableFuture<>();
-        CompletableFuture<SlpStatusResult> existing = inFlight.putIfAbsent(target.id(), candidate);
+        CompletableFuture<SlpStatusResult> existing = inFlight.putIfAbsent(key, candidate);
         if (existing != null) {
             return existing;
         }
@@ -335,17 +530,21 @@ public final class ServerStatusProxyService implements AutoCloseable {
             probeExecutor.execute(() -> {
                 try {
                     SlpStatusResult fresh = slpClient.probe(target.host(), target.port(), defaultProbeConfig);
-                    cache.put(target.id(), new CachedProbe(hostPortKey, fresh, clock.millis()));
+                    // Discard stale-generation backfill if configuration changed while probe was in flight.
+                    if (configGeneration.get() == capturedGeneration) {
+                        cache.put(target.id(), new CachedProbe(capturedGeneration, hostPortKey, fresh, clock.millis()));
+                        enforceCacheHardLimit();
+                    }
                     candidate.complete(fresh);
                 } catch (Throwable t) {
                     SlpStatusResult fail = SlpStatusResult.unreachable(SlpStatusResult.ErrorCode.IO_ERROR, clock.instant());
                     candidate.complete(fail);
                 } finally {
-                    inFlight.remove(target.id(), candidate);
+                    inFlight.remove(key, candidate);
                 }
             });
         } catch (RuntimeException rejected) {
-            inFlight.remove(target.id(), candidate);
+            inFlight.remove(key, candidate);
             SlpStatusResult fail = SlpStatusResult.unreachable(SlpStatusResult.ErrorCode.IO_ERROR, clock.instant());
             candidate.complete(fail);
         }

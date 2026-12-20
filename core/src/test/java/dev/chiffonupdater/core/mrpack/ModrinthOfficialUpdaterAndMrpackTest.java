@@ -568,7 +568,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
     private static void createSimpleZip(Path jarPath) throws IOException {
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(jarPath))) {
             zos.putNextEntry(new ZipEntry("fabric.mod.json"));
-            zos.write("{\"schemaVersion\":1,\"id\":\"chiffon_updater\"}".getBytes(StandardCharsets.UTF_8));
+            zos.write("{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.1\"}".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
     }
@@ -587,14 +587,14 @@ class ModrinthOfficialUpdaterAndMrpackTest {
     private static Path createFabricJar(Path jarPath) throws IOException {
         return createJar(jarPath, Map.of(
                 "fabric.mod.json",
-                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\"}".getBytes(StandardCharsets.UTF_8)
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.1\"}".getBytes(StandardCharsets.UTF_8)
         ));
     }
 
     private static Path createNeoForgeJar(Path jarPath) throws IOException {
         return createJar(jarPath, Map.of(
                 "META-INF/neoforge.mods.toml",
-                "[[mods]]\nmodId = \"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8)
+                "modLoader = \"javafml\"\nloaderVersion = \"[4,)\"\n[[mods]]\nmodId = \"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8)
         ));
     }
 

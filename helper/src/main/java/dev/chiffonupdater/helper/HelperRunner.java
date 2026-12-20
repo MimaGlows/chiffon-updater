@@ -76,31 +76,20 @@ public final class HelperRunner {
         Objects.requireNonNull(args, "args");
         Path instanceRoot = args.instanceRoot();
 
-        // Pre-read --relaunch file into memory BEFORE any staging cleanup can remove it,
-        // and delete the file on disk immediately so command arguments never linger on failure (F-06).
-        RelaunchCommand preloadedRelaunch = null;
-        String relaunchLoadError = null;
-        if (args.relaunchCommandFile() != null) {
-            try {
-                preloadedRelaunch = RelaunchCommand.readFromFile(args.relaunchCommandFile());
-            } catch (IOException e) {
-                relaunchLoadError = e.getMessage();
-            } finally {
-                AtomicFileOps.deleteQuietly(args.relaunchCommandFile());
-            }
-        }
-
         appendLogQuietly(instanceRoot, "HELPER_START",
                 "pid=" + (args.pid() != null ? args.pid() : "none")
                         + " journal=" + args.journalPath()
                         + " relaunch=" + (args.relaunchCommandFile() != null ? args.relaunchCommandFile() : "none"));
 
         // C1: Acquire single-instance exclusive FileLock on <instance>/.chiffon-staging/update.lock
-        // so concurrent helper invocations (e.g. player double-launching the game) cannot race on rollback/mods.
+        // BEFORE reading/deleting the relaunch command file so a contended duplicate helper never
+        // deletes the active helper's relaunch arguments, and explicitly release update.lock BEFORE
+        // spawning the relaunched JVM so Windows EarlyCommitLockGuard never collides with our lock.
         Path stagingRoot = instanceRoot.resolve(TransactionStager.STAGING_ROOT_DIR);
         Path lockFile = stagingRoot.resolve(LOCK_FILENAME);
         FileChannel lockChannel = null;
         FileLock instanceLock = null;
+        LockedExecution lockedExecution = null;
         try {
             Files.createDirectories(stagingRoot);
             lockChannel = FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
@@ -118,7 +107,22 @@ public final class HelperRunner {
                         null, null, null, false, false, null, null, msg
                 );
             }
-            return executeWithLockHeld(args, instanceRoot, stagingRoot, preloadedRelaunch, relaunchLoadError);
+
+            // Pre-read --relaunch file into memory ONLY after holding the commit lock, and delete on disk
+            // immediately so command arguments never linger on failure (F-06).
+            RelaunchCommand preloadedRelaunch = null;
+            String relaunchLoadError = null;
+            if (args.relaunchCommandFile() != null) {
+                try {
+                    preloadedRelaunch = RelaunchCommand.readFromFile(args.relaunchCommandFile());
+                } catch (IOException e) {
+                    relaunchLoadError = e.getMessage();
+                } finally {
+                    AtomicFileOps.deleteQuietly(args.relaunchCommandFile());
+                }
+            }
+
+            lockedExecution = executeWithLockHeld(args, instanceRoot, stagingRoot, preloadedRelaunch, relaunchLoadError);
         } catch (IOException e) {
             String msg = "Failed to acquire helper commit lock " + lockFile + ": " + e.getMessage();
             appendLogQuietly(instanceRoot, "HELPER_LOCK_ERROR", msg);
@@ -143,9 +147,33 @@ public final class HelperRunner {
             progressUi.close();
             // Deliberately do NOT delete update.lock (0-byte persistent lockfile avoids POSIX unlink-lockfile race).
         }
+
+        // Launch the game AFTER update.lock has been explicitly released and closed!
+        HelperExecutionResult baseResult = lockedExecution.result();
+        if (!lockedExecution.shouldRelaunch()) {
+            return baseResult;
+        }
+        RelaunchOutcome relaunch = maybeRelaunch(
+                instanceRoot,
+                args,
+                lockedExecution.preloadedRelaunch(),
+                lockedExecution.relaunchLoadError()
+        );
+        return new HelperExecutionResult(
+                baseResult.exitCode(),
+                baseResult.status(),
+                baseResult.targetVersion(),
+                baseResult.commitResult(),
+                baseResult.restartDecision(),
+                relaunch.attempted(),
+                relaunch.succeeded(),
+                relaunch.pid(),
+                relaunch.error(),
+                baseResult.message()
+        );
     }
 
-    private HelperExecutionResult executeWithLockHeld(
+    private LockedExecution executeWithLockHeld(
             HelperArgs args,
             Path instanceRoot,
             Path stagingRoot,
@@ -158,21 +186,21 @@ public final class HelperRunner {
         if (!args.journalPath().equals(expectedJournalPath)) {
             String msg = "Journal path must point to " + JournalStore.JOURNAL_FILENAME + ": " + args.journalPath();
             appendLogQuietly(instanceRoot, "HELPER_JOURNAL_ERROR", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_JOURNAL_ERROR,
                     HelperExecutionResult.Status.JOURNAL_ERROR,
                     null, null, null, false, false, null, null, msg
-            );
+            ));
         }
 
         if (!Files.exists(args.journalPath())) {
             String msg = "Pending journal does not exist: " + args.journalPath();
             appendLogQuietly(instanceRoot, "HELPER_JOURNAL_MISSING", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_JOURNAL_MISSING,
                     HelperExecutionResult.Status.JOURNAL_MISSING,
                     null, null, null, false, false, null, null, msg
-            );
+            ));
         }
 
         TransactionJournal journal;
@@ -181,21 +209,21 @@ public final class HelperRunner {
             if (loaded.isEmpty()) {
                 String msg = "Pending journal disappeared before load: " + args.journalPath();
                 appendLogQuietly(instanceRoot, "HELPER_JOURNAL_MISSING", msg);
-                return new HelperExecutionResult(
+                return LockedExecution.noRelaunch(new HelperExecutionResult(
                         HelperExecutionResult.EXIT_JOURNAL_MISSING,
                         HelperExecutionResult.Status.JOURNAL_MISSING,
                         null, null, null, false, false, null, null, msg
-                );
+                ));
             }
             journal = loaded.get();
         } catch (IOException e) {
             String msg = "Failed to parse transaction journal: " + e.getMessage();
             appendLogQuietly(instanceRoot, "HELPER_JOURNAL_ERROR", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_JOURNAL_ERROR,
                     HelperExecutionResult.Status.JOURNAL_ERROR,
                     null, null, null, false, false, null, null, msg
-            );
+            ));
         }
 
         // 2. Check existing restart loop guard state BEFORE committing or relaunching (FR-5.8~5.11, A36)
@@ -209,7 +237,7 @@ public final class HelperRunner {
                     + " (attempts=" + existingDecision.attempts() + "/" + existingDecision.maxAttempts()
                     + ", path=" + offending + "); skipping commit and relaunch";
             appendLogQuietly(instanceRoot, "HELPER_CIRCUIT_BROKEN_SKIPPED", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_CIRCUIT_BROKEN,
                     HelperExecutionResult.Status.CIRCUIT_BROKEN,
                     journal.targetVersion(),
@@ -217,7 +245,7 @@ public final class HelperRunner {
                     existingDecision,
                     false, false, null, null,
                     msg
-            );
+            ));
         }
 
         // 3. Wait for target game process (--pid) to fully exit (FR-7.9, FR-7.11, A34)
@@ -234,32 +262,32 @@ public final class HelperRunner {
             Thread.currentThread().interrupt();
             String msg = "Interrupted while waiting for PID " + args.pid() + " to exit";
             appendLogQuietly(instanceRoot, "PID_WAIT_INTERRUPTED", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_PID_WAIT_TIMEOUT,
                     HelperExecutionResult.Status.PID_WAIT_TIMEOUT,
                     journal.targetVersion(),
                     null, existingDecision, false, false, null, null, msg
-            );
+            ));
         }
 
         if (waitOutcome.status() == ProcessExitWaiter.Status.SELF_PID_ERROR) {
             appendLogQuietly(instanceRoot, "HELPER_PID_INVALID", waitOutcome.detail());
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_USAGE_ERROR,
                     HelperExecutionResult.Status.USAGE_ERROR,
                     journal.targetVersion(),
                     null, existingDecision, false, false, null, null, waitOutcome.detail()
-            );
+            ));
         }
         if (waitOutcome.status() == ProcessExitWaiter.Status.TIMED_OUT) {
             appendLogQuietly(instanceRoot, "PID_WAIT_TIMEOUT",
                     waitOutcome.detail() + "; preserving journal for next startup recovery");
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_PID_WAIT_TIMEOUT,
                     HelperExecutionResult.Status.PID_WAIT_TIMEOUT,
                     journal.targetVersion(),
                     null, existingDecision, false, false, null, null, waitOutcome.detail()
-            );
+            ));
         }
         appendLogQuietly(instanceRoot, "PID_WAIT_EXIT",
                 "status=" + waitOutcome.status() + " elapsedMs=" + waitOutcome.elapsedMs() + " detail=" + waitOutcome.detail());
@@ -284,22 +312,22 @@ public final class HelperRunner {
             String msg = "Invalid transaction journal data during commit: " + e.getMessage();
             appendLogQuietly(instanceRoot, "HELPER_JOURNAL_ERROR", msg);
             progressUi.onCommitFinished(journal.targetVersion(), false, false, msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_JOURNAL_ERROR,
                     HelperExecutionResult.Status.JOURNAL_ERROR,
                     journal.targetVersion(),
                     null, existingDecision, false, false, null, null, msg
-            );
+            ));
         } catch (IOException e) {
             String msg = "Fatal I/O error during commit: " + e.getMessage();
             appendLogQuietly(instanceRoot, "HELPER_FATAL_ERROR", msg);
             progressUi.onCommitFinished(journal.targetVersion(), false, false, msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_JOURNAL_ERROR,
                     HelperExecutionResult.Status.FATAL_ERROR,
                     journal.targetVersion(),
                     null, existingDecision, false, false, null, null, msg
-            );
+            ));
         }
 
         // 5. Branch on commit outcome
@@ -315,8 +343,7 @@ public final class HelperRunner {
             boolean willRelaunch = args.relaunchCommandFile() != null && preloadedRelaunch != null && relaunchLoadError == null;
             progressUi.onCommitFinished(journal.targetVersion(), true, willRelaunch, "OK");
 
-            RelaunchOutcome relaunch = maybeRelaunch(instanceRoot, args, preloadedRelaunch, relaunchLoadError);
-            return new HelperExecutionResult(
+            HelperExecutionResult base = new HelperExecutionResult(
                     HelperExecutionResult.EXIT_OK,
                     HelperExecutionResult.Status.SUCCEEDED,
                     journal.targetVersion(),
@@ -328,12 +355,10 @@ public final class HelperRunner {
                             RestartLoopGuard.MAX_CONSECUTIVE_ATTEMPTS,
                             null
                     ),
-                    relaunch.attempted(),
-                    relaunch.succeeded(),
-                    relaunch.pid(),
-                    relaunch.error(),
+                    false, false, null, null,
                     "Committed " + journal.targetVersion()
             );
+            return new LockedExecution(base, args.relaunchCommandFile() != null, preloadedRelaunch, relaunchLoadError);
         }
 
         // Commit failed: record restart attempt count in .chiffon-state.json while preserving journal & staging
@@ -349,12 +374,12 @@ public final class HelperRunner {
         } catch (IOException e) {
             String msg = "Commit failed (" + failure.messageEnUs() + ") and failed to persist restart_attempts: " + e.getMessage();
             appendLogQuietly(instanceRoot, "HELPER_STATE_SAVE_ERROR", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_JOURNAL_ERROR,
                     HelperExecutionResult.Status.FATAL_ERROR,
                     journal.targetVersion(),
                     commitResult, null, false, false, null, null, msg
-            );
+            ));
         }
 
         appendLogQuietly(instanceRoot, "HELPER_COMMIT_FAILED",
@@ -374,7 +399,7 @@ public final class HelperRunner {
                     + "; offendingPath=" + failure.offendingPath()
                     + "; reason=" + failure.messageZhCn();
             appendLogQuietly(instanceRoot, "HELPER_CIRCUIT_BROKEN", msg);
-            return new HelperExecutionResult(
+            return LockedExecution.noRelaunch(new HelperExecutionResult(
                     HelperExecutionResult.EXIT_CIRCUIT_BROKEN,
                     HelperExecutionResult.Status.CIRCUIT_BROKEN,
                     journal.targetVersion(),
@@ -382,23 +407,20 @@ public final class HelperRunner {
                     decision,
                     false, false, null, null,
                     msg
-            );
+            ));
         }
 
-        // Retryable failure (attempts < 2): preserve journal & staging, relaunch game if requested so next startup recovers
-        RelaunchOutcome relaunch = maybeRelaunch(instanceRoot, args, preloadedRelaunch, relaunchLoadError);
-        return new HelperExecutionResult(
+        // Retryable failure (attempts < 2): preserve journal & staging, relaunch game AFTER releasing update.lock
+        HelperExecutionResult base = new HelperExecutionResult(
                 HelperExecutionResult.EXIT_COMMIT_FAILED_RETRYABLE,
                 HelperExecutionResult.Status.COMMIT_FAILED_RETRYABLE,
                 journal.targetVersion(),
                 commitResult,
                 decision,
-                relaunch.attempted(),
-                relaunch.succeeded(),
-                relaunch.pid(),
-                relaunch.error(),
+                false, false, null, null,
                 failure.messageZhCn()
         );
+        return new LockedExecution(base, args.relaunchCommandFile() != null, preloadedRelaunch, relaunchLoadError);
     }
 
     private RelaunchOutcome maybeRelaunch(
@@ -449,6 +471,17 @@ public final class HelperRunner {
                 AtomicFileOps.deleteRecursivelyQuietly(child);
             });
         } catch (IOException ignored) {
+        }
+    }
+
+    private record LockedExecution(
+            HelperExecutionResult result,
+            boolean shouldRelaunch,
+            RelaunchCommand preloadedRelaunch,
+            String relaunchLoadError
+    ) {
+        static LockedExecution noRelaunch(HelperExecutionResult result) {
+            return new LockedExecution(result, false, null, null);
         }
     }
 

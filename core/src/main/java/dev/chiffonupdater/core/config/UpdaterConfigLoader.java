@@ -740,18 +740,7 @@ public final class UpdaterConfigLoader {
     }
 
     private static URI validateLoopbackHttpUrl(String rawUrl) {
-        // Validate structure via HostPolicy by temporarily swapping scheme to https://,
-        // then verify the host is strictly loopback (127.0.0.1 or localhost).
-        URI httpsEquivalent = HostPolicy.validateHttpsUrl("https://" + rawUrl.substring(7));
-        String host = httpsEquivalent.getHost().toLowerCase(Locale.ROOT);
-        if (!"127.0.0.1".equals(host) && !"localhost".equals(host)) {
-            throw new SecurityPolicyException(
-                    SecurityErrorCode.INSECURE_SCHEME,
-                    rawUrl,
-                    "Only HTTPS URLs are permitted for non-loopback hosts, got scheme 'http'"
-            );
-        }
-        return URI.create(rawUrl);
+        return HostPolicy.validateLoopbackHttpUrl(rawUrl);
     }
 
     private static BackgroundConfig validateBackgroundConfig(

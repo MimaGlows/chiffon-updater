@@ -61,14 +61,13 @@ public final class ChiffonOfficialReleaseSpec {
     }
 
     static boolean isValidConfiguredProjectId(String candidate) {
-        if (candidate == null || candidate.isBlank()) {
+        if (candidate == null || candidate.isEmpty()) {
             return false;
         }
-        String trimmed = candidate.trim();
-        if (PLACEHOLDER_MODRINTH_PROJECT_ID.equals(trimmed)) {
+        if (PLACEHOLDER_MODRINTH_PROJECT_ID.equals(candidate)) {
             return false;
         }
-        return MODRINTH_ID_PATTERN.matcher(trimmed).matches();
+        return MODRINTH_ID_PATTERN.matcher(candidate).matches();
     }
 
     public static List<SupportedTarget> supportedTargets() {

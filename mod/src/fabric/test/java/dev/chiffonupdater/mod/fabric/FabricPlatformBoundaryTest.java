@@ -143,12 +143,22 @@ class FabricPlatformBoundaryTest {
         var clientMixins = StrictJsonParser.parseObject(Files.readAllBytes(clientMixinsPath));
         assertNull(clientMixins.get("plugin"), "Permanent client mixins.json must NOT be gated by a MixinConfigPlugin");
         assertNull(clientMixins.get("refmap"), "chiffon_updater.client.mixins.json must NOT hardcode a refmap key");
+        assertEquals("client", ((JsonValue.JsonString) clientMixins.get("environment")).value(),
+                "chiffon_updater.client.mixins.json must declare environment=client so dedicated servers never load it");
+        assertTrue(clientMixins.get("mixins") == null
+                        || ((JsonValue.JsonArray) clientMixins.get("mixins")).elements().isEmpty(),
+                "chiffon_updater.client.mixins.json must NOT declare common 'mixins' entries");
+        assertTrue(clientMixins.get("server") == null
+                        || ((JsonValue.JsonArray) clientMixins.get("server")).elements().isEmpty(),
+                "chiffon_updater.client.mixins.json must NOT declare 'server' mixin entries");
         assertEquals("dev.chiffonupdater.mod.fabric.mixin",
                 ((JsonValue.JsonString) clientMixins.get("package")).value());
         JsonValue.JsonArray clientArr = (JsonValue.JsonArray) clientMixins.get("client");
         Set<String> permanentMixins = clientArr.elements().stream()
                 .map(v -> ((JsonValue.JsonString) v).value())
                 .collect(Collectors.toSet());
+        assertTrue(permanentMixins.contains("PackRepositoryMixin"),
+                "PackRepositoryMixin must be registered strictly in the 'client' array");
         Set<String> expectedPermanent = Set.of(
                 "MinecraftScreenGateMixin",
                 "TitleScreenInitMixin",
@@ -206,6 +216,19 @@ class FabricPlatformBoundaryTest {
 
         var processedClientMixins = parseClasspathJson("/chiffon_updater.client.mixins.json");
         var processedMcefMixins = parseClasspathJson("/chiffon_updater.mcef.mixins.json");
+        assertEquals("client", ((JsonValue.JsonString) processedClientMixins.get("environment")).value(),
+                "Processed chiffon_updater.client.mixins.json must keep environment=client");
+        assertTrue(processedClientMixins.get("mixins") == null
+                        || ((JsonValue.JsonArray) processedClientMixins.get("mixins")).elements().isEmpty(),
+                "Processed chiffon_updater.client.mixins.json must NOT declare common 'mixins' entries");
+        assertTrue(processedClientMixins.get("server") == null
+                        || ((JsonValue.JsonArray) processedClientMixins.get("server")).elements().isEmpty(),
+                "Processed chiffon_updater.client.mixins.json must NOT declare 'server' mixin entries");
+        assertTrue(((JsonValue.JsonArray) processedClientMixins.get("client")).elements().stream()
+                        .map(v -> ((JsonValue.JsonString) v).value())
+                        .collect(Collectors.toSet())
+                        .contains("PackRepositoryMixin"),
+                "Processed chiffon_updater.client.mixins.json must keep PackRepositoryMixin in 'client'");
         assertEquals("JAVA_" + expectedJava,
                 ((JsonValue.JsonString) processedClientMixins.get("compatibilityLevel")).value());
         assertEquals("JAVA_" + expectedJava,

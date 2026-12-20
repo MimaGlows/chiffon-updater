@@ -398,7 +398,7 @@ public final class ExportMrpackCommand {
             if (eq <= 0 || eq == raw.length() - 1) {
                 throw CliException.usage("Invalid --override '" + raw + "' (expected <relPath>=<localFile>)");
             }
-            String relPath = raw.substring(0, eq).trim();
+            String relPath = raw.substring(0, eq);
             Path localFile = Path.of(raw.substring(eq + 1).trim()).toAbsolutePath().normalize();
             out.add(OverrideEntry.ofFile(relPath, localFile));
         }

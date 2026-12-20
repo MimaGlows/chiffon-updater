@@ -10,9 +10,15 @@ import net.minecraft.client.Minecraft;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.ModList;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * NeoForge {@link PlatformEnvironment} implementation shared across 1.21.1 and 26.x.
@@ -109,6 +115,41 @@ public final class NeoForgePlatformEnvironment implements PlatformEnvironment {
                 return Optional.of(Path.of(cs.getLocation().toURI()).toAbsolutePath().normalize());
             }
         } catch (Throwable ignored) {
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public Optional<InputStream> openEmbeddedModResource(String resourcePath) throws IOException {
+        if (resourcePath == null || resourcePath.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
+        if (normalized.isEmpty()) {
+            return Optional.empty();
+        }
+        InputStream clStream = ChiffonUpdaterMod.class.getClassLoader().getResourceAsStream(normalized);
+        if (clStream != null) {
+            return Optional.of(clStream);
+        }
+        Optional<Path> selfPathOpt = locateSelfModJar();
+        if (selfPathOpt.isPresent()) {
+            Path selfPath = selfPathOpt.get();
+            if (Files.isDirectory(selfPath)) {
+                Path candidate = selfPath.resolve(normalized).normalize();
+                if (candidate.startsWith(selfPath) && Files.isRegularFile(candidate)) {
+                    return Optional.of(Files.newInputStream(candidate));
+                }
+            } else if (Files.isRegularFile(selfPath)) {
+                try (ZipFile zf = new ZipFile(selfPath.toFile())) {
+                    ZipEntry entry = zf.getEntry(normalized);
+                    if (entry != null && !entry.isDirectory()) {
+                        try (InputStream in = zf.getInputStream(entry)) {
+                            return Optional.of(new ByteArrayInputStream(in.readAllBytes()));
+                        }
+                    }
+                }
+            }
         }
         return Optional.empty();
     }

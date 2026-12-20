@@ -9,10 +9,16 @@ import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.metadata.ModOrigin;
 import net.minecraft.client.Minecraft;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
 
 /**
  * Fabric {@link PlatformEnvironment} implementation backed solely by {@link FabricLoader}
@@ -116,6 +122,41 @@ public final class FabricPlatformEnvironment implements PlatformEnvironment {
                 return Optional.of(Path.of(cs.getLocation().toURI()).toAbsolutePath().normalize());
             }
         } catch (Throwable ignored) {
+        }
+        return Optional.empty();
+    }
+
+    @Override
+    public Optional<InputStream> openEmbeddedModResource(String resourcePath) throws IOException {
+        if (resourcePath == null || resourcePath.isBlank()) {
+            return Optional.empty();
+        }
+        String normalized = resourcePath.startsWith("/") ? resourcePath.substring(1) : resourcePath;
+        if (normalized.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            Optional<ModContainer> containerOpt = FabricLoader.getInstance().getModContainer(ChiffonCore.MOD_ID);
+            if (containerOpt.isPresent()) {
+                Optional<Path> found = containerOpt.get().findPath(normalized);
+                if (found.isPresent() && Files.isRegularFile(found.get())) {
+                    return Optional.of(Files.newInputStream(found.get()));
+                }
+            }
+        } catch (IOException e) {
+            throw e;
+        } catch (RuntimeException ignored) {
+        }
+        Optional<Path> selfJar = locateSelfModJar();
+        if (selfJar.isPresent() && Files.isRegularFile(selfJar.get())) {
+            try (ZipFile zf = new ZipFile(selfJar.get().toFile())) {
+                ZipEntry entry = zf.getEntry(normalized);
+                if (entry != null && !entry.isDirectory()) {
+                    try (InputStream in = zf.getInputStream(entry)) {
+                        return Optional.of(new ByteArrayInputStream(in.readAllBytes()));
+                    }
+                }
+            }
         }
         return Optional.empty();
     }

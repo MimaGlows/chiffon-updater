@@ -1527,10 +1527,20 @@ public final class HandshakeServer implements AutoCloseable {
      * Enforces strict parameter allowlisting (ONLY optional {@code ?target=<whitelisted_id>}),
      * rejecting any arbitrary {@code host}/{@code port} parameters with HTTP 400 (anti-SSRF).
      */
+    private static final int MAX_STATUS_QUERY_LENGTH = 256;
+
     private void handleGetPublicStatusProxy(HttpExchange exchange, String method) throws IOException {
         String rawQuery = exchange.getRequestURI().getRawQuery();
         String targetFilter = null;
         if (rawQuery != null && !rawQuery.isBlank()) {
+            if (rawQuery.length() > MAX_STATUS_QUERY_LENGTH) {
+                Map<String, JsonValue> extras = new LinkedHashMap<>();
+                extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);
+                sendErrorJson(exchange, 400, "invalid_query_parameter",
+                        "Query string on /api/v1/status exceeds maximum allowed length (" + MAX_STATUS_QUERY_LENGTH + ")", extras);
+                return;
+            }
+            boolean seenTarget = false;
             for (String part : rawQuery.split("&")) {
                 if (part.isEmpty()) {
                     continue;
@@ -1538,8 +1548,18 @@ public final class HandshakeServer implements AutoCloseable {
                 int eq = part.indexOf('=');
                 String rawKey = eq >= 0 ? part.substring(0, eq) : part;
                 String rawVal = eq >= 0 ? part.substring(eq + 1) : "";
-                String key = java.net.URLDecoder.decode(rawKey, StandardCharsets.UTF_8).trim();
-                String val = java.net.URLDecoder.decode(rawVal, StandardCharsets.UTF_8).trim();
+                String key;
+                String val;
+                try {
+                    key = java.net.URLDecoder.decode(rawKey, StandardCharsets.UTF_8).trim();
+                    val = java.net.URLDecoder.decode(rawVal, StandardCharsets.UTF_8).trim();
+                } catch (IllegalArgumentException decodeErr) {
+                    Map<String, JsonValue> extras = new LinkedHashMap<>();
+                    extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);
+                    sendErrorJson(exchange, 400, "invalid_query_parameter",
+                            "Malformed percent-encoding in /api/v1/status query string", extras);
+                    return;
+                }
                 if (!"target".equals(key)) {
                     Map<String, JsonValue> extras = new LinkedHashMap<>();
                     extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);
@@ -1547,6 +1567,14 @@ public final class HandshakeServer implements AutoCloseable {
                             "Only optional '?target=<whitelisted_id>' is permitted on /api/v1/status", extras);
                     return;
                 }
+                if (seenTarget) {
+                    Map<String, JsonValue> extras = new LinkedHashMap<>();
+                    extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);
+                    sendErrorJson(exchange, 400, "invalid_query_parameter",
+                            "Duplicate 'target' parameter is not permitted on /api/v1/status", extras);
+                    return;
+                }
+                seenTarget = true;
                 if (val.isEmpty() || val.length() > 64 || !val.matches("^[A-Za-z0-9._-]+$")) {
                     Map<String, JsonValue> extras = new LinkedHashMap<>();
                     extras.put("advisory_only", JsonValue.JsonBoolean.TRUE);

@@ -195,11 +195,20 @@ public final class ProcessRelauncher {
 
     public static Path writeRelaunchCommandFile(Path stagingDir, Path workingDir, List<String> command)
             throws IOException {
+        return writeRelaunchCommandFile(stagingDir, workingDir, command, "relaunch-command.json");
+    }
+
+    public static Path writeRelaunchCommandFile(Path stagingDir, Path workingDir, List<String> command, String filename)
+            throws IOException {
         if (containsSensitiveArguments(command)) {
-            throw new IOException("Refusing to write relaunch-command.json containing sensitive Minecraft session arguments (F-06)");
+            throw new IOException("Refusing to write relaunch command file containing sensitive Minecraft session arguments (F-06)");
+        }
+        String safeName = (filename == null || filename.isBlank()) ? "relaunch-command.json" : filename.trim();
+        if (safeName.contains("/") || safeName.contains("\\") || safeName.contains("..")) {
+            throw new IOException("Invalid relaunch command filename: " + safeName);
         }
         Files.createDirectories(stagingDir);
-        Path target = stagingDir.resolve("relaunch-command.json");
+        Path target = stagingDir.resolve(safeName);
 
         Map<String, JsonValue> root = new LinkedHashMap<>();
         root.put("schema_version", new JsonValue.JsonNumber(Integer.toString(RELAUNCH_SCHEMA_VERSION)));

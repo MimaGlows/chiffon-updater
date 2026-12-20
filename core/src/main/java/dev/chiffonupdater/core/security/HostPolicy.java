@@ -93,6 +93,41 @@ public final class HostPolicy {
     }
 
     /**
+     * Returns {@code true} if {@code host} is one of the canonical loopback hosts
+     * ({@code 127.0.0.1}, {@code localhost}, or IPv6 loopback literal {@code [::1]}).
+     */
+    public static boolean isLoopbackHost(String host) {
+        if (host == null || host.isBlank()) {
+            return false;
+        }
+        String lower = host.toLowerCase(Locale.ROOT);
+        return "127.0.0.1".equals(lower) || "localhost".equals(lower) || "[::1]".equals(lower);
+    }
+
+    /**
+     * Validates a structured loopback-only {@code http://} URL for explicit local testing/bootstrap
+     * without rewriting the host (preserving {@code 127.0.0.1}, {@code localhost}, and {@code [::1]} verbatim).
+     */
+    public static URI validateLoopbackHttpUrl(String rawUrl) {
+        URI uri = validateUrlStructure(rawUrl);
+        if (!"http".equalsIgnoreCase(uri.getScheme())) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.INSECURE_SCHEME,
+                    rawUrl,
+                    "Expected http:// loopback URL, got scheme '" + uri.getScheme() + "'"
+            );
+        }
+        if (!isLoopbackHost(uri.getHost())) {
+            throw new SecurityPolicyException(
+                    SecurityErrorCode.INSECURE_SCHEME,
+                    rawUrl,
+                    "Only HTTPS URLs are permitted for non-loopback hosts, got scheme 'http'"
+            );
+        }
+        return uri;
+    }
+
+    /**
      * Validates URL syntax, scheme presence, userinfo absence, hostname validity, and port bounds
      * for {@code http://} or {@code https://} URLs without relaxing scheme policy.
      */
@@ -166,6 +201,9 @@ public final class HostPolicy {
         String trimmed = rawHost.trim();
         if (!trimmed.equals(rawHost)) {
             throw new IllegalArgumentException("Host must not have leading or trailing whitespace: '" + rawHost + "'");
+        }
+        if ("[::1]".equals(trimmed)) {
+            return "[::1]";
         }
         if (trimmed.length() > 253) {
             throw new IllegalArgumentException("Host exceeds maximum DNS length of 253 characters");

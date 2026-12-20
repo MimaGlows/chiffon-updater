@@ -43,7 +43,26 @@ public final class StateStore {
 
     public static StateLoadResult load(Path instanceRoot) {
         Path statePath = stateFilePath(instanceRoot);
+        Path backupPath = stateBackupFilePath(instanceRoot);
         if (!Files.exists(statePath)) {
+            if (Files.isRegularFile(backupPath)) {
+                try {
+                    byte[] backupRaw = Files.readAllBytes(backupPath);
+                    JsonValue.JsonObject backupRoot = StrictJsonParser.parseObject(backupRaw);
+                    LocalState recovered = parseState(backupRoot);
+                    return new StateLoadResult(
+                            recovered,
+                            StateLoadResult.Status.RECOVERED_FROM_BACKUP,
+                            "Recovered from " + STATE_BACKUP_FILENAME + " because primary state file was missing"
+                    );
+                } catch (IOException | JsonParseException | IllegalArgumentException | DateTimeParseException e) {
+                    return new StateLoadResult(
+                            LocalState.empty(),
+                            StateLoadResult.Status.CORRUPT,
+                            "Primary state file missing and backup state file is corrupt: " + e.getMessage()
+                    );
+                }
+            }
             return new StateLoadResult(LocalState.empty(), StateLoadResult.Status.MISSING, "State file does not exist");
         }
         String primaryError;
@@ -61,7 +80,6 @@ public final class StateStore {
         // C3 / F-12: Automatically fall back to .chiffon-state.json.bak if primary state is corrupt/unreadable
         // so anti-downgrade baseline (installed_version) and TOFU metadata are preserved while still disabling
         // managed-file deletions via RECOVERED_FROM_BACKUP (FR-9.6).
-        Path backupPath = stateBackupFilePath(instanceRoot);
         if (Files.isRegularFile(backupPath)) {
             try {
                 byte[] backupRaw = Files.readAllBytes(backupPath);

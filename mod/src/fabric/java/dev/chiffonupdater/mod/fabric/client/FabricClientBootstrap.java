@@ -175,8 +175,9 @@ public final class FabricClientBootstrap {
         if (!(screen instanceof TitleScreen titleScreen) || titleScreen != inst.activeTitleScreen) {
             return false;
         }
+        List<? extends GuiEventListener> children = titleScreen.children();
         for (AbstractWidget btn : inst.activeTitleButtons) {
-            if (btn.visible && btn.active && btn.isMouseOver(mouseX, mouseY)) {
+            if (children.contains(btn) && btn.visible && btn.active && btn.isMouseOver(mouseX, mouseY)) {
                 if (FabricUiEventBridge.dispatchLeftClick(btn, mouseX, mouseY)) {
                     return true;
                 }

@@ -1,6 +1,7 @@
 {
   "required": true,
   "minVersion": "0.8",
+  "environment": "client",
   "package": "dev.chiffonupdater.mod.fabric.mixin",
   "compatibilityLevel": "${mixin_compat_level}",
   "client": [

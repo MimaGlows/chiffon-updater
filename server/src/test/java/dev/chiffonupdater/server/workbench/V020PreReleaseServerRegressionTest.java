@@ -178,7 +178,7 @@ class V020PreReleaseServerRegressionTest {
         Path dummyUpdaterJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge.jar");
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(dummyUpdaterJar))) {
             zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
-            zos.write("modLoader=\"javafml\"\n[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
+            zos.write("modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
 

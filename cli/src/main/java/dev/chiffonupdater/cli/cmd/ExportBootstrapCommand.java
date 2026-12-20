@@ -64,6 +64,7 @@ public final class ExportBootstrapCommand {
     );
     private static final Set<String> BOOLEAN_FLAGS = Set.of(
             "--verify-required",
+            "--no-verify-required",
             "--allow-loopback-http"
     );
 
@@ -188,6 +189,7 @@ public final class ExportBootstrapCommand {
             ));
         }
 
+        Optional<String> packId = loadedConfig != null ? loadedConfig.packId() : Optional.empty();
         BootstrapManifest draft = new BootstrapManifest(
                 BootstrapManifest.CURRENT_SCHEMA_VERSION,
                 packName.trim(),
@@ -196,7 +198,7 @@ public final class ExportBootstrapCommand {
                 mirrors,
                 List.copyOf(allowedHosts),
                 verifyCfg,
-                Optional.empty(),
+                packId,
                 false,
                 false,
                 launcherPointer
@@ -269,54 +271,12 @@ public final class ExportBootstrapCommand {
     private static URI parseUrl(String raw, String option, boolean allowLoopbackHttp) {
         try {
             if (allowLoopbackHttp && raw.regionMatches(true, 0, "http://", 0, 7)) {
-                String normalized = normalizeIpv6LoopbackHttp(raw);
-                URI equiv = HostPolicy.validateHttpsUrl("https://" + normalized.substring(7));
-                String host = equiv.getHost();
-                if (!"127.0.0.1".equalsIgnoreCase(host) && !"localhost".equalsIgnoreCase(host)) {
-                    throw CliException.failure(option + " must use https:// for non-loopback hosts");
-                }
-                return URI.create(normalized);
+                return HostPolicy.validateLoopbackHttpUrl(raw);
             }
             return HostPolicy.validateHttpsUrl(raw);
         } catch (SecurityPolicyException e) {
             throw CliException.failure("Invalid " + option + ": " + e.getMessage(), e);
         }
-    }
-
-    /**
-     * Core HostPolicy deliberately accepts only {@code 127.0.0.1} and {@code localhost} as loopback
-     * hosts, while the CLI contract also accepts the IPv6 loopback literal {@code [::1]}. Normalize
-     * that literal to {@code localhost} before handing it to the shared validator so the explicit
-     * {@code --allow-loopback-http} path remains usable without weakening non-loopback HTTP checks.
-     */
-    private static String normalizeIpv6LoopbackHttp(String raw) {
-        URI uri;
-        try {
-            uri = URI.create(raw);
-        } catch (IllegalArgumentException e) {
-            return raw;
-        }
-        if (uri.getRawUserInfo() != null) {
-            return raw;
-        }
-        String host = uri.getHost();
-        if (!"[::1]".equals(host) && !"::1".equals(host)) {
-            return raw;
-        }
-        StringBuilder normalized = new StringBuilder("http://localhost");
-        if (uri.getPort() != -1) {
-            normalized.append(':').append(uri.getPort());
-        }
-        if (uri.getRawPath() != null) {
-            normalized.append(uri.getRawPath());
-        }
-        if (uri.getRawQuery() != null) {
-            normalized.append('?').append(uri.getRawQuery());
-        }
-        if (uri.getRawFragment() != null) {
-            normalized.append('#').append(uri.getRawFragment());
-        }
-        return normalized.toString();
     }
 
     private static VerifyConfig resolveVerifyConfig(
@@ -327,6 +287,13 @@ public final class ExportBootstrapCommand {
         Optional<String> urlOpt = args.getOptional("--verify-url");
         Optional<String> keyOpt = args.getOptional("--verify-public-key");
         boolean flagRequired = args.hasFlag("--verify-required");
+        boolean flagNoRequired = args.hasFlag("--no-verify-required");
+        if (flagRequired && flagNoRequired) {
+            throw CliException.usage("Cannot specify both --verify-required and --no-verify-required");
+        }
+        boolean inheritedRequired = loadedConfig != null
+                && loadedConfig.verify().isConfigured()
+                && loadedConfig.verify().verifyRequired();
 
         if (urlOpt.isPresent() || keyOpt.isPresent()) {
             if (urlOpt.isEmpty() || keyOpt.isEmpty()) {
@@ -334,14 +301,16 @@ public final class ExportBootstrapCommand {
             }
             URI vUri = parseUrl(urlOpt.get(), "--verify-url", allowLoopbackHttp);
             PublicKey vKey = KeyFiles.readPublicKeyOrBase64(keyOpt.get());
-            return VerifyConfig.of(vUri, vKey, flagRequired);
+            boolean effectiveRequired = flagRequired || (inheritedRequired && !flagNoRequired);
+            return VerifyConfig.of(vUri, vKey, effectiveRequired);
         }
         if (loadedConfig != null && loadedConfig.verify().isConfigured()) {
             VerifyConfig base = loadedConfig.verify();
+            boolean effectiveRequired = flagRequired || (base.verifyRequired() && !flagNoRequired);
             return VerifyConfig.of(
                     base.verifyUrl().orElseThrow(),
                     base.verifyPublicKey().orElseThrow(),
-                    flagRequired || base.verifyRequired()
+                    effectiveRequired
             );
         }
         if (flagRequired) {

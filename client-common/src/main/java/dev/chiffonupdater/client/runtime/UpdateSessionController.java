@@ -93,7 +93,9 @@ import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Instant;
@@ -331,31 +333,73 @@ public final class UpdateSessionController {
 
     public static final String HELPER_LOCK_FILENAME = "update.lock";
 
+    /**
+     * Structured result of probing {@code <instance>/.chiffon-staging/update.lock} without ever
+     * creating or deleting the lock file.
+     */
+    public enum HelperLockProbeStatus {
+        /** Lock file is absent or an exclusive lock was acquired and immediately released. */
+        FREE,
+        /** An active process currently holds the exclusive commit lock. */
+        HELD,
+        /** Unable to probe lock state due to I/O, permission, or unexpected path type error. */
+        UNCERTAIN
+    }
+
     public void setHelperLockWaitTimingForTesting(long timeoutMs, long pollMs) {
         this.helperLockWaitTimeoutMs = Math.max(0L, timeoutMs);
         this.helperLockPollMs = Math.max(10L, pollMs);
     }
 
     /**
-     * Non-blocking probe for whether a background commit helper currently holds
-     * {@code <instance>/.chiffon-staging/update.lock}. Never creates the lock file.
+     * Non-blocking structured probe for {@code <instance>/.chiffon-staging/update.lock}.
+     * Distinguishes active lock contention ({@link HelperLockProbeStatus#HELD}) from I/O or permission
+     * probe failures ({@link HelperLockProbeStatus#UNCERTAIN}). Never creates or deletes the lock file.
      */
-    public static boolean isHelperLockHeld(Path instanceRoot) {
+    public static HelperLockProbeStatus probeHelperLock(Path instanceRoot) {
         Path lockFile = instanceRoot.toAbsolutePath().normalize()
                 .resolve(TransactionStager.STAGING_ROOT_DIR)
                 .resolve(HELPER_LOCK_FILENAME);
-        if (!Files.isRegularFile(lockFile)) {
-            return false;
+        if (!Files.exists(lockFile, LinkOption.NOFOLLOW_LINKS)) {
+            return HelperLockProbeStatus.FREE;
+        }
+        if (!Files.isRegularFile(lockFile, LinkOption.NOFOLLOW_LINKS)) {
+            return HelperLockProbeStatus.UNCERTAIN;
         }
         try (FileChannel ch = FileChannel.open(lockFile, StandardOpenOption.WRITE)) {
             try (FileLock lock = ch.tryLock()) {
-                return lock == null;
+                return lock == null ? HelperLockProbeStatus.HELD : HelperLockProbeStatus.FREE;
             } catch (OverlappingFileLockException e) {
-                return true;
+                return HelperLockProbeStatus.HELD;
             }
         } catch (IOException e) {
-            return Files.isRegularFile(lockFile);
+            if (isSharingViolation(e)) {
+                return HelperLockProbeStatus.HELD;
+            }
+            return HelperLockProbeStatus.UNCERTAIN;
         }
+    }
+
+    private static boolean isSharingViolation(IOException e) {
+        if (!(e instanceof FileSystemException fse)) {
+            return false;
+        }
+        String msg = fse.getMessage();
+        if (msg == null) {
+            return false;
+        }
+        String lower = msg.toLowerCase(java.util.Locale.ROOT);
+        return lower.contains("being used by another process")
+                || lower.contains("another process has locked")
+                || lower.contains("sharing violation");
+    }
+
+    /**
+     * Non-blocking probe for whether a background commit helper currently holds
+     * {@code <instance>/.chiffon-staging/update.lock}. Never creates or deletes the lock file.
+     */
+    public static boolean isHelperLockHeld(Path instanceRoot) {
+        return probeHelperLock(instanceRoot) == HelperLockProbeStatus.HELD;
     }
 
     public UpdateSessionController(PlatformEnvironment platform, UiScheduler uiScheduler, ClientLogger platformLogger) {
@@ -999,7 +1043,8 @@ public final class UpdateSessionController {
             HelperDispatcher.DispatchResult dispatch = HelperDispatcher.dispatchWindowsCommit(
                     instanceRoot,
                     pendingCommitJournalPath,
-                    false
+                    false,
+                    platform
             );
             logger.info("Windows helper commit-and-exit dispatch: " + dispatch.detail());
         }
@@ -1193,7 +1238,32 @@ public final class UpdateSessionController {
             // 2.0 If a previous background commit helper still holds .chiffon-staging/update.lock
             // (e.g. player reopened the launcher right after Quit & Apply), wait cleanly on the loading screen
             // instead of spawning a duplicate helper or exiting abruptly (Scheme A / Batch 4).
-            if (isHelperLockHeld(instanceRoot)) {
+            // Distinguish active lock contention (HELD) from I/O/permission errors (UNCERTAIN); NEVER delete update.lock.
+            HelperLockProbeStatus lockProbe = probeHelperLock(instanceRoot);
+            if (lockProbe == HelperLockProbeStatus.UNCERTAIN) {
+                logger.warn("Unable to probe helper commit lock update.lock due to I/O or permission error; pausing safely without deleting lock file");
+                UpdaterDiagnosticFormatter.ErrorReport busyReport =
+                        UpdaterDiagnosticFormatter.helperBusy(activeTrustedFingerprint);
+                updateUi(prev -> new UiState(
+                        GateStatus.ERROR,
+                        config.packName(),
+                        accentArgb,
+                        prev.firstInstall(),
+                        prev.currentVersion(),
+                        prev.targetVersion(),
+                        prev.verifiedKeyFingerprint(),
+                        prev.verifiedPublishedRaw(),
+                        prev.announcement(),
+                        prev.liveNoticeTitle(),
+                        prev.liveNoticeBody(),
+                        null,
+                        false,
+                        busyReport,
+                        null
+                ));
+                return;
+            }
+            if (lockProbe == HelperLockProbeStatus.HELD) {
                 logger.info("Background update helper currently holds update.lock; waiting cleanly for completion");
                 updateUi(prev -> new UiState(
                         GateStatus.RUNNING,
@@ -1218,11 +1288,12 @@ public final class UpdateSessionController {
                         null
                 ));
                 long deadline = System.nanoTime() + (helperLockWaitTimeoutMs * 1_000_000L);
-                while (isHelperLockHeld(instanceRoot) && System.nanoTime() < deadline) {
+                while ((lockProbe = probeHelperLock(instanceRoot)) == HelperLockProbeStatus.HELD
+                        && System.nanoTime() < deadline) {
                     Thread.sleep(helperLockPollMs);
                 }
-                if (isHelperLockHeld(instanceRoot)) {
-                    logger.warn("Background update helper still holds update.lock after "
+                if (lockProbe != HelperLockProbeStatus.FREE) {
+                    logger.warn("Background update helper lock probe did not become FREE (" + lockProbe + ") after "
                             + helperLockWaitTimeoutMs + "ms; pausing on Retry screen instead of spawning duplicate helper");
                     UpdaterDiagnosticFormatter.ErrorReport busyReport =
                             UpdaterDiagnosticFormatter.helperBusy(activeTrustedFingerprint);
@@ -2464,7 +2535,12 @@ public final class UpdateSessionController {
             setReadyToApplyExitState("chiffon_updater.status.ready_to_apply_exit");
             return;
         }
-        HelperDispatcher.DispatchResult dispatch = HelperDispatcher.dispatchWindowsCommit(instanceRoot, journalPath, true);
+        HelperDispatcher.DispatchResult dispatch = HelperDispatcher.dispatchWindowsCommit(
+                instanceRoot,
+                journalPath,
+                true,
+                platform
+        );
         logger.info("Windows helper dispatch for " + targetVersion + ": " + dispatch.detail());
         if (dispatch.launched() && dispatch.willAutoRelaunch()) {
             setRestartingState("chiffon_updater.status.restarting", true);

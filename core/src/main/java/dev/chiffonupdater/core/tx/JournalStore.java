@@ -19,10 +19,12 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Atomic {@code fsync}-backed persistence for {@code <instance>/.chiffon-journal.json} (§5.3, §12.4).
@@ -88,6 +90,9 @@ public final class JournalStore {
         String sourceId = optionalString(root, "source_id");
         List<BackupMove> backupMoves = parseBackupMoves(root.get("backup_moves"));
         Optional<InstalledMcefRuntimeRecord> retainedMcefRuntime = StateStore.parseMcefRuntime(root.get("retained_mcef_runtime"));
+        TransactionJournal.CommitPhase commitPhase = parseCommitPhase(root.get("commit_phase"));
+        String rollbackFailureDetail = optionalString(root, "rollback_failure_detail");
+        Set<Integer> mergedDirOpIndices = parseIntSet(root.get("merged_dir_op_indices"), "merged_dir_op_indices");
 
         return new TransactionJournal(
                 schemaVersion,
@@ -104,8 +109,38 @@ public final class JournalStore {
                 retainedFfmpeg,
                 sourceId,
                 backupMoves,
-                retainedMcefRuntime
+                retainedMcefRuntime,
+                commitPhase,
+                rollbackFailureDetail,
+                mergedDirOpIndices
         );
+    }
+
+    private static TransactionJournal.CommitPhase parseCommitPhase(JsonValue val) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return TransactionJournal.CommitPhase.STAGED;
+        }
+        if (!(val instanceof JsonValue.JsonString s) || s.value().isBlank()) {
+            throw new IllegalArgumentException("'commit_phase' must be a non-blank string");
+        }
+        return TransactionJournal.CommitPhase.valueOf(s.value().trim());
+    }
+
+    private static Set<Integer> parseIntSet(JsonValue val, String fieldName) {
+        if (val == null || val instanceof JsonValue.JsonNull) {
+            return Set.of();
+        }
+        if (!(val instanceof JsonValue.JsonArray arr)) {
+            throw new IllegalArgumentException("'" + fieldName + "' must be an array");
+        }
+        Set<Integer> out = new LinkedHashSet<>();
+        for (int i = 0; i < arr.size(); i++) {
+            if (!(arr.get(i) instanceof JsonValue.JsonNumber n) || !n.isInteger()) {
+                throw new IllegalArgumentException(fieldName + "[" + i + "] must be an integer");
+            }
+            out.add(n.asIntExact());
+        }
+        return out;
     }
 
     private static List<BackupMove> parseBackupMoves(JsonValue val) {
@@ -266,6 +301,19 @@ public final class JournalStore {
         }
         if (journal.retainedMcefRuntime().isPresent()) {
             root.put("retained_mcef_runtime", StateStore.mcefRuntimeToJson(journal.retainedMcefRuntime().get()));
+        }
+        if (journal.commitPhase() != TransactionJournal.CommitPhase.STAGED) {
+            root.put("commit_phase", new JsonValue.JsonString(journal.commitPhase().name()));
+        }
+        if (journal.rollbackFailureDetail() != null) {
+            root.put("rollback_failure_detail", new JsonValue.JsonString(journal.rollbackFailureDetail()));
+        }
+        if (!journal.mergedDirOpIndices().isEmpty()) {
+            List<JsonValue> mergedArr = new ArrayList<>(journal.mergedDirOpIndices().size());
+            for (Integer idx : journal.mergedDirOpIndices()) {
+                mergedArr.add(new JsonValue.JsonNumber(Integer.toString(idx)));
+            }
+            root.put("merged_dir_op_indices", new JsonValue.JsonArray(mergedArr));
         }
 
         return new JsonValue.JsonObject(root);

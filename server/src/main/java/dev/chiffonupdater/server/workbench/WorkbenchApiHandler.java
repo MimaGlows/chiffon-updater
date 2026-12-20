@@ -2103,6 +2103,9 @@ public final class WorkbenchApiHandler {
                             requestedVer
                     )
             );
+        } catch (MrpackBootstrapExporter.MrpackExportException exportEx) {
+            sendError(exchange, exportEx.httpStatus(), exportEx.errorCode(), exportEx.getMessage());
+            return;
         } catch (MrpackModels.OfficialUpdaterResolutionException resEx) {
             int status = switch (resEx.errorCode()) {
                 case PROJECT_ID_NOT_CONFIGURED, UNSUPPORTED_ENVIRONMENT, NO_MATCHING_VERSION -> 409;

@@ -82,7 +82,7 @@ class V022ReviewRegressionTest {
         Path keyAStore = dataDir.resolve("key-a.enc.json");
         Path updaterModJar = tempDir.resolve("chiffon-updater-1.21.1-0.2.2.jar");
         Files.write(updaterModJar, zipBytes(Map.of(
-                "META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.2.2\"\n"
+                "META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.2.2\"\n"
         )));
 
         char[] password = "V022PublishPass123!".toCharArray();

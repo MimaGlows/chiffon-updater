@@ -188,7 +188,7 @@ class WorkbenchAdminApiTest {
             assertEquals(200, bearerGet.statusCode());
 
             // 7. Streaming upload updater-mod JAR (Refinement 3)
-            byte[] updaterJarBytes = createZipBytes("META-INF/neoforge.mods.toml", "[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.2.0\"\n");
+            byte[] updaterJarBytes = createZipBytes("META-INF/neoforge.mods.toml", "modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"chiffon_updater\"\nversion=\"0.2.0\"\n");
             HttpResponse<String> upModResp = http.send(
                     HttpRequest.newBuilder(admin.resolve("/api/workbench/setup/updater-mod?filename=chiffon-updater.jar"))
                             .header("Cookie", cookiePair)

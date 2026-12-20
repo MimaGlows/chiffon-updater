@@ -14,7 +14,10 @@ import net.minecraft.server.packs.repository.RepositorySource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.UncheckedIOException;
+import java.nio.file.FileSystemNotFoundException;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
@@ -86,7 +89,8 @@ public final class SelfBuiltinResourcePackSource implements RepositorySource {
                 if (Files.isRegularFile(mcmeta) && Files.isDirectory(assetsNs)) {
                     return Optional.of(root);
                 }
-            } catch (Throwable ignored) {
+            } catch (InvalidPathException | FileSystemNotFoundException | SecurityException | UncheckedIOException e) {
+                LOGGER.warn("[Chiffon Updater] Skipping unreadable resource root '{}': {}", root, e.getMessage());
             }
         }
         return Optional.empty();
@@ -99,8 +103,8 @@ public final class SelfBuiltinResourcePackSource implements RepositorySource {
                 return Optional.empty();
             }
             return locateResourceRoot(containerOpt.get().getRootPaths());
-        } catch (Throwable t) {
-            LOGGER.warn("[Chiffon Updater] Failed querying FabricLoader for self resource root: {}", t.getMessage());
+        } catch (IllegalStateException | FileSystemNotFoundException | SecurityException | UncheckedIOException e) {
+            LOGGER.warn("[Chiffon Updater] Failed querying FabricLoader for self resource root: {}", e.getMessage());
             return Optional.empty();
         }
     }

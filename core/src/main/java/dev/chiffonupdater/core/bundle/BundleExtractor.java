@@ -52,6 +52,7 @@ public final class BundleExtractor {
     private static final int EOCD_SIGNATURE = 0x06054b50;
     private static final int CEN_SIGNATURE = 0x02014b50;
     private static final int MAX_EOCD_SEARCH = 65_535 + 22;
+    private static final long MAX_CENTRAL_DIRECTORY_BYTES = 16L * 1024L * 1024L;
     private static final int UNIX_CREATOR_OS = 3;
     private static final int POSIX_FILE_TYPE_MASK = 0xF000;
     private static final int POSIX_SYMLINK_MODE = 0xA000;
@@ -143,7 +144,8 @@ public final class BundleExtractor {
         }
 
         // 2. Reject any POSIX symlink entry recorded in ZIP Central Directory (cross-platform)
-        Set<String> symlinkEntries = detectCentralDirectorySymlinks(bundleZipFile);
+        //    and enforce Central Directory byte & entry count budgets BEFORE opening ZipFile.
+        Set<String> symlinkEntries = detectCentralDirectorySymlinks(bundleZipFile, maxEntries);
         if (!symlinkEntries.isEmpty()) {
             String first = symlinkEntries.iterator().next();
             throw new SecurityPolicyException(
@@ -159,15 +161,23 @@ public final class BundleExtractor {
         Files.createDirectories(normalizedStaging);
 
         Map<String, RequestedEntry> requestedByLower = new LinkedHashMap<>();
+        Map<String, String> seenRequestedLower = new LinkedHashMap<>();
         List<String> skippedPreserved = new ArrayList<>();
         for (RequestedEntry req : requestedEntries) {
-            String normReq = pathPolicy.validateManifestRelativePath(req.targetRelativePath());
+            String nfcReq = Normalizer.normalize(req.targetRelativePath(), Normalizer.Form.NFC);
+            String normReq = pathPolicy.validateManifestRelativePath(nfcReq);
+            String lowerKey = normReq.toLowerCase(Locale.ROOT);
+            String previous = seenRequestedLower.putIfAbsent(lowerKey, normReq);
+            if (previous != null) {
+                throw new IOException("Conflicting manifest target paths map to the same disk path: '"
+                        + previous + "' and '" + normReq + "'");
+            }
             Path liveTarget = pathPolicy.resolveManagedFile(normalizedInstance, normReq);
             if (req.preserve() && Files.exists(liveTarget, LinkOption.NOFOLLOW_LINKS)) {
                 skippedPreserved.add(normReq);
                 continue;
             }
-            requestedByLower.put(normReq.toLowerCase(Locale.ROOT), new RequestedEntry(
+            requestedByLower.put(lowerKey, new RequestedEntry(
                     normReq, req.expectedHashAlgorithm(), req.expectedHash(), req.preserve()
             ));
         }
@@ -232,7 +242,8 @@ public final class BundleExtractor {
                     throw new IOException("Duplicate entry '" + normalizedRel + "' in bundle '" + bundleSpec.id() + "'");
                 }
 
-                Path stagedTarget = pathPolicy.resolveInsideTrustedDir(normalizedStaging, normalizedRel);
+                String canonicalTargetPath = req.targetRelativePath();
+                Path stagedTarget = pathPolicy.resolveInsideTrustedDir(normalizedStaging, canonicalTargetPath);
                 Path parent = stagedTarget.getParent();
                 if (parent != null) {
                     Files.createDirectories(parent);
@@ -258,7 +269,7 @@ public final class BundleExtractor {
                             totalExtractedBytes += read;
                             if (totalExtractedBytes > maxUncompressedBytes) {
                                 throw new IOException("Bundle extraction exceeded max uncompressed cap ("
-                                        + maxUncompressedBytes + " bytes) at entry '" + normalizedRel + "'");
+                                        + maxUncompressedBytes + " bytes) at entry '" + canonicalTargetPath + "'");
                             }
                             sha256.update(buffer, 0, read);
                             if (extraDigest != null) {
@@ -271,7 +282,7 @@ public final class BundleExtractor {
 
                     String actualSha256 = HashUtil.formatHex(sha256.digest());
                     if (!HashUtil.constantTimeEqualsHex(declaredEntry.sha256(), actualSha256)) {
-                        throw new IOException("Extracted bundle entry '" + normalizedRel
+                        throw new IOException("Extracted bundle entry '" + canonicalTargetPath
                                 + "' SHA-256 mismatch with BundleSpec: expected " + declaredEntry.sha256()
                                 + " but got " + actualSha256);
                     }
@@ -279,13 +290,13 @@ public final class BundleExtractor {
                             ? HashUtil.formatHex(extraDigest.digest())
                             : actualSha256;
                     if (!HashUtil.constantTimeEqualsHex(req.expectedHash(), actualReqHash)) {
-                        throw new IOException("Extracted bundle entry '" + normalizedRel
+                        throw new IOException("Extracted bundle entry '" + canonicalTargetPath
                                 + "' hash mismatch with manifest: expected " + req.expectedHash()
                                 + " but got " + actualReqHash);
                     }
 
                     extracted.add(new ExtractedFile(
-                            normalizedRel,
+                            canonicalTargetPath,
                             stagedTarget,
                             fileBytes,
                             actualSha256,
@@ -323,40 +334,103 @@ public final class BundleExtractor {
     /**
      * Scans the ZIP Central Directory in pure Java to detect POSIX symlink entries ({@code S_IFLNK = 0120000})
      * across all platforms (including Windows, where JDK {@link ZipEntry} does not expose Unix mode bits).
+     *
+     * <p>Strictly fail-closed: rejects truncated/malformed EOCD or CEN headers, unsupported ZIP64/multi-disk
+     * central directories, central directories exceeding byte/entry caps, and bad CEN signatures.
      */
     static Set<String> detectCentralDirectorySymlinks(Path zipPath) throws IOException {
+        return detectCentralDirectorySymlinks(zipPath, DEFAULT_MAX_ENTRIES);
+    }
+
+    static Set<String> detectCentralDirectorySymlinks(Path zipPath, int maxEntryCount) throws IOException {
         Set<String> symlinks = new LinkedHashSet<>();
         try (FileChannel ch = FileChannel.open(zipPath, StandardOpenOption.READ)) {
             long fileSize = ch.size();
             if (fileSize < 22L) {
-                return symlinks;
+                throw new IOException("Invalid bundle ZIP archive: file size " + fileSize
+                        + " is smaller than minimum EOCD size (22 bytes)");
             }
             int searchLen = (int) Math.min(fileSize, MAX_EOCD_SEARCH);
-            ByteBuffer tail = readFully(ch, fileSize - searchLen, searchLen);
+            long tailOffset = fileSize - searchLen;
+            ByteBuffer tail = readFully(ch, tailOffset, searchLen);
+            if (tail.limit() != searchLen) {
+                throw new IOException("Short read while scanning ZIP EOCD record");
+            }
 
             int eocdPos = -1;
             for (int i = searchLen - 22; i >= 0; i--) {
                 if (tail.getInt(i) == EOCD_SIGNATURE) {
-                    eocdPos = i;
-                    break;
+                    int commentLen = Short.toUnsignedInt(tail.getShort(i + 20));
+                    if (i + 22 + commentLen == searchLen) {
+                        eocdPos = i;
+                        break;
+                    }
                 }
             }
             if (eocdPos < 0) {
-                return symlinks;
+                throw new IOException("Invalid bundle ZIP archive: End of Central Directory (EOCD) record not found");
             }
 
+            int diskNumber = Short.toUnsignedInt(tail.getShort(eocdPos + 4));
+            int cdDisk = Short.toUnsignedInt(tail.getShort(eocdPos + 6));
+            int entriesOnDisk = Short.toUnsignedInt(tail.getShort(eocdPos + 8));
+            int totalEntries = Short.toUnsignedInt(tail.getShort(eocdPos + 10));
             long cdSize = Integer.toUnsignedLong(tail.getInt(eocdPos + 12));
             long cdOffset = Integer.toUnsignedLong(tail.getInt(eocdPos + 16));
-            if (cdSize == 0L || cdOffset + cdSize > fileSize || cdSize > 64L * 1024L * 1024L) {
+
+            if (diskNumber != 0 || cdDisk != 0 || entriesOnDisk != totalEntries) {
+                throw new IOException("Unsupported multi-disk or inconsistent ZIP EOCD record");
+            }
+            if (totalEntries == 0xFFFF || cdSize == 0xFFFFFFFFL || cdOffset == 0xFFFFFFFFL) {
+                throw new IOException("Unsupported ZIP64 or sentinel EOCD values in bundle archive");
+            }
+            if (totalEntries > maxEntryCount) {
+                throw new SecurityPolicyException(
+                        SecurityErrorCode.PATH_TOO_LONG,
+                        zipPath.getFileName() != null ? zipPath.getFileName().toString() : zipPath.toString(),
+                        "Bundle archive declares " + totalEntries + " entries, exceeding maximum entry count of " + maxEntryCount
+                );
+            }
+            long eocdAbsOffset = tailOffset + eocdPos;
+            if (cdSize > MAX_CENTRAL_DIRECTORY_BYTES) {
+                throw new IOException("Bundle ZIP Central Directory size " + cdSize
+                        + " exceeds budget of " + MAX_CENTRAL_DIRECTORY_BYTES + " bytes");
+            }
+            if (cdOffset > eocdAbsOffset || cdSize > eocdAbsOffset - cdOffset) {
+                throw new IOException("Invalid bundle ZIP Central Directory bounds (offset="
+                        + cdOffset + ", size=" + cdSize + ", eocd=" + eocdAbsOffset + ")");
+            }
+            if (totalEntries == 0) {
+                if (cdSize != 0L) {
+                    throw new IOException("Inconsistent ZIP EOCD: totalEntries=0 but cdSize=" + cdSize);
+                }
                 return symlinks;
+            }
+            if (cdSize == 0L) {
+                throw new IOException("Inconsistent ZIP EOCD: totalEntries=" + totalEntries + " but cdSize=0");
             }
 
             ByteBuffer cd = readFully(ch, cdOffset, (int) cdSize);
+            if (cd.limit() != (int) cdSize) {
+                throw new IOException("Short read while loading ZIP Central Directory");
+            }
 
             int pos = 0;
-            while (pos + 46 <= cd.limit()) {
+            int seenEntries = 0;
+            while (pos < cd.limit()) {
+                if (pos + 46 > cd.limit()) {
+                    throw new IOException("Truncated ZIP Central Directory header at offset " + pos);
+                }
                 if (cd.getInt(pos) != CEN_SIGNATURE) {
-                    break;
+                    throw new IOException("Invalid ZIP Central Directory signature at offset " + pos);
+                }
+                seenEntries++;
+                if (seenEntries > maxEntryCount) {
+                    throw new SecurityPolicyException(
+                            SecurityErrorCode.PATH_TOO_LONG,
+                            zipPath.getFileName() != null ? zipPath.getFileName().toString() : zipPath.toString(),
+                            "Bundle archive exceeds maximum entry count of " + maxEntryCount
+                    );
                 }
                 int versionMadeBy = Short.toUnsignedInt(cd.getShort(pos + 4));
                 int creatorOs = (versionMadeBy >>> 8) & 0xFF;
@@ -366,8 +440,8 @@ public final class BundleExtractor {
                 int externalAttrs = cd.getInt(pos + 38);
 
                 int nextPos = pos + 46 + nameLen + extraLen + commentLen;
-                if (nextPos > cd.limit()) {
-                    break;
+                if (nextPos < pos + 46 || nextPos > cd.limit()) {
+                    throw new IOException("Truncated ZIP Central Directory record at offset " + pos);
                 }
 
                 int unixMode = (externalAttrs >>> 16) & 0xFFFF;
@@ -378,6 +452,10 @@ public final class BundleExtractor {
                     symlinks.add(new String(nameBytes, StandardCharsets.UTF_8));
                 }
                 pos = nextPos;
+            }
+            if (seenEntries != totalEntries) {
+                throw new IOException("ZIP Central Directory entry count mismatch: expected "
+                        + totalEntries + " but parsed " + seenEntries);
             }
         }
         return symlinks;

@@ -3,6 +3,7 @@ package dev.chiffonupdater.core.bundle;
 import dev.chiffonupdater.core.crypto.HashAlgorithm;
 import dev.chiffonupdater.core.tx.PlannedOperation;
 
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -104,7 +105,13 @@ public final class BundleSelectionPlanner {
         Map<String, PlannedOperation> pendingByLowerPath = new LinkedHashMap<>();
         for (PlannedOperation op : directDownloads) {
             if (op.packFileSpec() != null && !op.packFileSpec().extractZip()) {
-                pendingByLowerPath.put(op.targetRelativePath().toLowerCase(Locale.ROOT), op);
+                String key = Normalizer.normalize(op.targetRelativePath(), Normalizer.Form.NFC).toLowerCase(Locale.ROOT);
+                PlannedOperation prev = pendingByLowerPath.putIfAbsent(key, op);
+                if (prev != null) {
+                    throw new IllegalArgumentException(
+                            "Conflicting direct download targets map to the same disk path: '"
+                                    + prev.targetRelativePath() + "' and '" + op.targetRelativePath() + "'");
+                }
             }
         }
 

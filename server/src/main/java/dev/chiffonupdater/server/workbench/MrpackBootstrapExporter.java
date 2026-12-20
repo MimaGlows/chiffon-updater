@@ -49,6 +49,42 @@ import java.util.OptionalInt;
  * explicitly requested.
  */
 public final class MrpackBootstrapExporter {
+    public static final String ERR_UNSUPPORTED_ENVIRONMENT = "unsupported_environment";
+    public static final String ERR_PROJECT_ID_NOT_CONFIGURED = "project_id_not_configured";
+    public static final String ERR_NO_MATCHING_VERSION = "no_matching_version";
+    public static final String ERR_UNTRUSTED_METADATA = "untrusted_metadata";
+    public static final String ERR_NETWORK_ERROR = "network_error";
+    public static final String ERR_LOCAL_JAR_MISSING = "local_jar_missing";
+    public static final String ERR_LOCAL_JAR_INCOMPATIBLE = "local_jar_incompatible";
+    public static final String ERR_BOOTSTRAP_NOT_INITIALIZED = "bootstrap_not_initialized";
+
+    /**
+     * Structured export failure carrying a stable machine error code aligned between
+     * {@link #preview(ExportContext)}, {@link #export(ExportContext)}, and the Workbench UI.
+     */
+    public static final class MrpackExportException extends RuntimeException {
+        private final int httpStatus;
+        private final String errorCode;
+
+        public MrpackExportException(int httpStatus, String errorCode, String message) {
+            this(httpStatus, errorCode, message, null);
+        }
+
+        public MrpackExportException(int httpStatus, String errorCode, String message, Throwable cause) {
+            super(message, cause);
+            this.httpStatus = httpStatus;
+            this.errorCode = Objects.requireNonNull(errorCode, "errorCode");
+        }
+
+        public int httpStatus() {
+            return httpStatus;
+        }
+
+        public String errorCode() {
+            return errorCode;
+        }
+    }
+
     public record ExportContext(
             WorkspaceModels.WorkspaceState workspace,
             URI publicBaseUrl,
@@ -201,7 +237,7 @@ public final class MrpackBootstrapExporter {
             return new ExportPreview(
                     ctx.mode(), mcVersion, loaderType.jsonValue(), loaderVersion,
                     false, configured, targets, localJar != null, localJarName, Optional.empty(),
-                    "unsupported_environment",
+                    ERR_UNSUPPORTED_ENVIRONMENT,
                     unsupportedEnvironmentMessage(mcVersion, loaderType.displayName()),
                     securityWarnings, false
             );
@@ -213,7 +249,7 @@ public final class MrpackBootstrapExporter {
                     return new ExportPreview(
                             ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
                             true, configured, targets, false, null, Optional.empty(),
-                            "local_jar_incompatible",
+                            ERR_LOCAL_JAR_INCOMPATIBLE,
                             "本地更新器 JAR 校验失败：" + localJarValidationError,
                             securityWarnings, false
                     );
@@ -221,7 +257,7 @@ public final class MrpackBootstrapExporter {
                 return new ExportPreview(
                         ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
                         true, configured, targets, false, null, Optional.empty(),
-                        "local_updater_jar_missing",
+                        ERR_LOCAL_JAR_MISSING,
                         "已勾选本地离线降级模式，但尚未上传或配置本地 chiffon-updater-*.jar。",
                         securityWarnings, false
                 );
@@ -232,7 +268,7 @@ public final class MrpackBootstrapExporter {
                 return new ExportPreview(
                         ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
                         true, configured, targets, false, localJarName, Optional.empty(),
-                        "local_jar_incompatible",
+                        ERR_LOCAL_JAR_INCOMPATIBLE,
                         "本地更新器 JAR 与当前工作区不兼容：" + e.getMessage(),
                         securityWarnings, false
                 );
@@ -241,7 +277,7 @@ public final class MrpackBootstrapExporter {
             return new ExportPreview(
                     ExportMode.LOCAL_OVERRIDE, mcVersion, loaderType.jsonValue(), loaderVersion,
                     true, configured, targets, true, localJarName, Optional.empty(),
-                    ready ? null : "bootstrap_not_initialized",
+                    ready ? null : ERR_BOOTSTRAP_NOT_INITIALIZED,
                     ready ? null : "请先在「首次配置向导」中填写对外更新地址并初始化签名密钥。",
                     securityWarnings, ready
             );
@@ -258,7 +294,7 @@ public final class MrpackBootstrapExporter {
                     ExportMode.MODRINTH_OFFICIAL, mcVersion, loaderType.jsonValue(), loaderVersion,
                     true, configured, targets, localJar != null, localJarName,
                     Optional.of(resolved),
-                    ready ? null : "bootstrap_not_initialized",
+                    ready ? null : ERR_BOOTSTRAP_NOT_INITIALIZED,
                     ready ? null : "请先在「首次配置向导」中填写对外更新地址并初始化签名密钥。",
                     List.of(), ready
             );
@@ -290,10 +326,12 @@ public final class MrpackBootstrapExporter {
             );
         }
         if (ctx.publicBaseUrl() == null) {
-            throw new IllegalStateException("public_base_url must be configured before exporting .mrpack");
+            throw new MrpackExportException(409, ERR_BOOTSTRAP_NOT_INITIALIZED,
+                    "public_base_url must be configured before exporting .mrpack");
         }
         if (ctx.keyA() == null) {
-            throw new IllegalStateException("Key A public key must be configured before exporting .mrpack");
+            throw new MrpackExportException(409, ERR_BOOTSTRAP_NOT_INITIALIZED,
+                    "Key A public key must be configured before exporting .mrpack");
         }
 
         String baseStr = ctx.publicBaseUrl().toASCIIString();
@@ -357,10 +395,21 @@ public final class MrpackBootstrapExporter {
                     ws.pack().mcVersion(), ws.pack().loaderType(), ctx.requestedOfficialVersion(), mirrorHost
             );
         } else {
-            localJarPath = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
+            try {
+                localJarPath = resolveUpdaterModJar(ws, ctx.configuredUpdaterModJarPath());
+            } catch (IOException | IllegalArgumentException e) {
+                throw new MrpackExportException(409, ERR_LOCAL_JAR_INCOMPATIBLE,
+                        "Local updater JAR validation failed: " + e.getMessage(), e);
+            }
             if (localJarPath == null) {
-                throw new IllegalStateException(
+                throw new MrpackExportException(409, ERR_LOCAL_JAR_MISSING,
                         "LOCAL_OVERRIDE export requires an uploaded or configured local chiffon-updater-*.jar");
+            }
+            try {
+                MrpackBootstrapAssembler.validateChiffonUpdaterJar(localJarPath, envSpec);
+            } catch (IOException | IllegalArgumentException e) {
+                throw new MrpackExportException(409, ERR_LOCAL_JAR_INCOMPATIBLE,
+                        "Local updater JAR is incompatible with workspace environment: " + e.getMessage(), e);
             }
         }
 

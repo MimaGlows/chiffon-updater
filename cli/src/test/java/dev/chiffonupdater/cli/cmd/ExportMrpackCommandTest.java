@@ -85,7 +85,7 @@ class ExportMrpackCommandTest {
         Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar");
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(localJar))) {
             zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
-            zos.write("modLoader=\"javafml\"\n[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
+            zos.write("modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
         Path extraOptions = tempDir.resolve("options.txt");
