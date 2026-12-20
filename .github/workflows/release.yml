@@ -11,26 +11,33 @@ on:
         required: false
         default: ''
       dry_run:
-        description: 'Build, verify, and attest without publishing a GitHub Release'
+        description: 'Build and verify deliverables without attesting or publishing a GitHub Release'
         type: boolean
         required: false
         default: true
 
-permissions:
-  contents: write
-  id-token: write
-  attestations: write
+permissions: {}
 
 env:
   GRADLE_OPTS: -Xmx3g
 
 jobs:
-  build-attest-release:
-    name: Build, Verify, Attest & Publish Release
+  build:
+    name: Build, Verify & Stage Release Assets
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      project_version: ${{ steps.meta.outputs.project_version }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-tags: true
 
       - name: Set up JDK 21 (Pure Java & MC 1.21.1 Toolchain)
         uses: actions/setup-java@v4
@@ -47,60 +54,90 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
 
-      - name: Resolve version, tag, and pre-release status
+      - name: Resolve and validate version, tag, and pre-release status
         id: meta
+        env:
+          INPUT_TAG_NAME: ${{ inputs.tag_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
         run: |
+          set -euo pipefail
           PROJECT_VERSION="$(grep -E '^project_version=' gradle.properties | cut -d'=' -f2- | tr -d '\r\n')"
           if [ -z "$PROJECT_VERSION" ]; then
             echo "ERROR: Unable to read project_version from gradle.properties"
             exit 1
           fi
 
-          if [ "${{ github.event_name }}" = "push" ]; then
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
             TAG_NAME="${GITHUB_REF_NAME}"
             DRY_RUN="false"
-            if [ "$TAG_NAME" != "v${PROJECT_VERSION}" ]; then
-              echo "ERROR: Git tag '${TAG_NAME}' does not match gradle.properties 'v${PROJECT_VERSION}'."
-              exit 1
-            fi
           else
-            INPUT_TAG="${{ inputs.tag_name }}"
-            TAG_NAME="${INPUT_TAG:-v${PROJECT_VERSION}}"
-            DRY_RUN="${{ inputs.dry_run }}"
-            if [ "$TAG_NAME" != "v${PROJECT_VERSION}" ]; then
-              echo "ERROR: Requested tag '${TAG_NAME}' does not match gradle.properties 'v${PROJECT_VERSION}'."
-              exit 1
+            TAG_NAME="${INPUT_TAG_NAME:-v${PROJECT_VERSION}}"
+            if [ "${INPUT_DRY_RUN:-true}" = "false" ]; then
+              DRY_RUN="false"
+            else
+              DRY_RUN="true"
             fi
           fi
 
-          IS_PRERELEASE="false"
-          if echo "$TAG_NAME" | grep -Eq -- '-(alpha|beta|rc)'; then
+          if [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            IS_PRERELEASE="false"
+          elif [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$ ]]; then
             IS_PRERELEASE="true"
+          else
+            echo "ERROR: Invalid release tag '${TAG_NAME}'. Expected ^v[0-9]+\.[0-9]+\.[0-9]+$ or ^v[0-9]+\.[0-9]+\.[0-9]+-(alpha|beta|rc)\.[0-9]+$."
+            exit 1
           fi
 
-          echo "project_version=${PROJECT_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag_name=${TAG_NAME}" >> "$GITHUB_OUTPUT"
-          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "dry_run=${DRY_RUN}" >> "$GITHUB_OUTPUT"
+          if [ "$TAG_NAME" != "v${PROJECT_VERSION}" ]; then
+            echo "ERROR: Release tag '${TAG_NAME}' does not match gradle.properties 'v${PROJECT_VERSION}'."
+            exit 1
+          fi
+
+          if [ "$DRY_RUN" != "true" ]; then
+            HEAD_COMMIT="$(git rev-parse HEAD)"
+            if ! TAG_COMMIT="$(git rev-parse --verify --quiet "refs/tags/${TAG_NAME}^{commit}")"; then
+              echo "ERROR: Target git tag '${TAG_NAME}' does not exist."
+              exit 1
+            fi
+            if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+              echo "ERROR: Target git tag '${TAG_NAME}' points to ${TAG_COMMIT}, which does not match HEAD (${HEAD_COMMIT})."
+              exit 1
+            fi
+            echo "Verified git tag '${TAG_NAME}' points to HEAD (${HEAD_COMMIT})."
+          else
+            echo "Dry run enabled: skipping mandatory git tag HEAD verification for '${TAG_NAME}'."
+          fi
+
+          {
+            echo "project_version=${PROJECT_VERSION}"
+            echo "tag_name=${TAG_NAME}"
+            echo "is_prerelease=${IS_PRERELEASE}"
+            echo "dry_run=${DRY_RUN}"
+          } >> "$GITHUB_OUTPUT"
           echo "Resolved release: tag=${TAG_NAME}, version=${PROJECT_VERSION}, prerelease=${IS_PRERELEASE}, dry_run=${DRY_RUN}"
 
       - name: Compile core classes and enforce official Modrinth project ID gate on stable tags
+        env:
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
         run: |
+          set -euo pipefail
           ./gradlew --no-daemon --no-watch-fs \
             -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
             :core:classes \
             --warning-mode=all
 
-          if [ "${{ steps.meta.outputs.is_prerelease }}" = "false" ]; then
-            echo "Stable release tag detected (${{ steps.meta.outputs.tag_name }}): verifying ChiffonOfficialReleaseSpec.isOfficialProjectIdConfigured()..."
+          if [ "$IS_PRERELEASE" = "false" ]; then
+            echo "Stable release tag detected (${TAG_NAME}): verifying ChiffonOfficialReleaseSpec.isOfficialProjectIdConfigured()..."
             java -cp core/build/classes/java/main dev.chiffonupdater.core.mrpack.ChiffonOfficialReleaseSpec --verify-release-ready
           else
-            echo "Pre-release tag (${{ steps.meta.outputs.tag_name }}): reporting official Modrinth anchor status:"
+            echo "Pre-release tag (${TAG_NAME}): reporting official Modrinth anchor status:"
             java -cp core/build/classes/java/main dev.chiffonupdater.core.mrpack.ChiffonOfficialReleaseSpec
           fi
 
       - name: Run full test suite, POM check, and package 6-target dist matrix
         run: |
+          set -euo pipefail
           ./gradlew --no-daemon --no-watch-fs \
             -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
             testPureJava \
@@ -114,8 +151,11 @@ jobs:
             dist \
             --warning-mode=all
 
-      - name: Verify chiffon-core POM zero dependencies and all dist deliverables
+      - name: Verify chiffon-core POM, dist deliverables, and stage flat 9+1 release assets
+        env:
+          VER: ${{ steps.meta.outputs.project_version }}
         run: |
+          set -euo pipefail
           POM_FILE="core/build/publications/chiffonCore/pom-default.xml"
           test -f "$POM_FILE"
           if grep -q "<dependencies>" "$POM_FILE"; then
@@ -123,81 +163,216 @@ jobs:
             exit 1
           fi
 
-          VER="${{ steps.meta.outputs.project_version }}"
           DIST_DIR="build/dist/chiffon-updater-${VER}"
-          for f in \
-            "${DIST_DIR}/player/chiffon-updater-1.21.1-neoforge-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-1.21.1-fabric-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.1.2-neoforge-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.1.2-fabric-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.3-neoforge-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.3-fabric-${VER}.jar" \
-            "${DIST_DIR}/admin/chiffon-server.jar" \
-            "${DIST_DIR}/admin/chiffon-updater-tools.jar" \
-            "${DIST_DIR}/SHA256SUMS.txt"; do
-            if [ ! -f "$f" ]; then
-              echo "ERROR: Missing expected release deliverable: $f"
+          DIST_ZIP="build/dist/chiffon-updater-${VER}.zip"
+          test -d "$DIST_DIR"
+          test -f "${DIST_DIR}/SHA256SUMS.txt"
+          test -f "$DIST_ZIP"
+          (cd "$DIST_DIR" && sha256sum --check --strict SHA256SUMS.txt)
+
+          STAGE_DIR="build/release-assets"
+          rm -rf "$STAGE_DIR"
+          mkdir -p "$STAGE_DIR"
+
+          SOURCE_FILES=(
+            "${DIST_DIR}/player/chiffon-updater-1.21.1-neoforge-${VER}.jar"
+            "${DIST_DIR}/player/chiffon-updater-1.21.1-fabric-${VER}.jar"
+            "${DIST_DIR}/player/chiffon-updater-26.1.2-neoforge-${VER}.jar"
+            "${DIST_DIR}/player/chiffon-updater-26.1.2-fabric-${VER}.jar"
+            "${DIST_DIR}/player/chiffon-updater-26.3-neoforge-${VER}.jar"
+            "${DIST_DIR}/player/chiffon-updater-26.3-fabric-${VER}.jar"
+            "${DIST_DIR}/admin/chiffon-server.jar"
+            "${DIST_DIR}/admin/chiffon-updater-tools.jar"
+            "${DIST_ZIP}"
+          )
+
+          EXPECTED_NAMES=(
+            "chiffon-updater-1.21.1-neoforge-${VER}.jar"
+            "chiffon-updater-1.21.1-fabric-${VER}.jar"
+            "chiffon-updater-26.1.2-neoforge-${VER}.jar"
+            "chiffon-updater-26.1.2-fabric-${VER}.jar"
+            "chiffon-updater-26.3-neoforge-${VER}.jar"
+            "chiffon-updater-26.3-fabric-${VER}.jar"
+            "chiffon-server.jar"
+            "chiffon-updater-tools.jar"
+            "chiffon-updater-${VER}.zip"
+          )
+
+          for src in "${SOURCE_FILES[@]}"; do
+            if [ ! -f "$src" ]; then
+              echo "ERROR: Missing expected release deliverable: $src"
               exit 1
             fi
+            cp -p "$src" "$STAGE_DIR/"
           done
-          echo "All 6 player Mod JARs, server JAR, CLI tools JAR, and SHA256SUMS.txt verified."
 
-      - name: Generate GitHub Artifact Attestations for all release deliverables
+          UNIQUE_COUNT="$(printf '%s\n' "${EXPECTED_NAMES[@]}" | LC_ALL=C sort -u | wc -l)"
+          if [ "$UNIQUE_COUNT" -ne 9 ]; then
+            echo "ERROR: Expected 9 unique asset basenames, got ${UNIQUE_COUNT}."
+            exit 1
+          fi
+
+          EXPECTED_LIST="$(mktemp)"
+          STAGED_LIST="$(mktemp)"
+          CHECKSUM_LIST="$(mktemp)"
+          trap 'rm -f "$EXPECTED_LIST" "$STAGED_LIST" "$CHECKSUM_LIST"' EXIT
+
+          printf '%s\n' "${EXPECTED_NAMES[@]}" | LC_ALL=C sort > "$EXPECTED_LIST"
+          find "$STAGE_DIR" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort > "$STAGED_LIST"
+          diff -u "$EXPECTED_LIST" "$STAGED_LIST"
+
+          (
+            cd "$STAGE_DIR"
+            LC_ALL=C sha256sum \
+              "chiffon-updater-1.21.1-neoforge-${VER}.jar" \
+              "chiffon-updater-1.21.1-fabric-${VER}.jar" \
+              "chiffon-updater-26.1.2-neoforge-${VER}.jar" \
+              "chiffon-updater-26.1.2-fabric-${VER}.jar" \
+              "chiffon-updater-26.3-neoforge-${VER}.jar" \
+              "chiffon-updater-26.3-fabric-${VER}.jar" \
+              "chiffon-server.jar" \
+              "chiffon-updater-tools.jar" \
+              "chiffon-updater-${VER}.zip" | LC_ALL=C sort -k2,2 > SHA256SUMS.txt
+          )
+
+          awk '{ if (NF != 2 || index($2, "/") > 0) exit 1; print $2 }' "${STAGE_DIR}/SHA256SUMS.txt" | LC_ALL=C sort > "$CHECKSUM_LIST"
+          diff -u "$EXPECTED_LIST" "$CHECKSUM_LIST"
+          (cd "$STAGE_DIR" && sha256sum --check --strict SHA256SUMS.txt)
+
+          TOTAL_STAGED="$(find "$STAGE_DIR" -maxdepth 1 -type f | wc -l)"
+          if [ "$TOTAL_STAGED" -ne 10 ]; then
+            echo "ERROR: Expected exactly 10 staged release files (9 assets + SHA256SUMS.txt), found ${TOTAL_STAGED}."
+            exit 1
+          fi
+          echo "Verified flat 9+1 release asset staging directory."
+
+      - name: Upload staged flat release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: build/release-assets
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Dry-run release summary
+        if: ${{ steps.meta.outputs.dry_run == 'true' }}
+        env:
+          TAG_NAME: ${{ steps.meta.outputs.tag_name }}
+          VER: ${{ steps.meta.outputs.project_version }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          echo "Dry run complete for tag=${TAG_NAME} (version=${VER}, prerelease=${IS_PRERELEASE})."
+          echo "Skipped attest and publish jobs. Verified flat SHA256SUMS.txt:"
+          cat build/release-assets/SHA256SUMS.txt
+
+  attest:
+    name: Generate Artifact Attestations
+    needs: build
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download staged flat release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Verify downloaded release assets before attestation
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
+
+      - name: Generate GitHub Artifact Attestations for all 10 release deliverables
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            build/dist/chiffon-updater-${{ steps.meta.outputs.project_version }}/player/chiffon-updater-*.jar
-            build/dist/chiffon-updater-${{ steps.meta.outputs.project_version }}/admin/chiffon-server.jar
-            build/dist/chiffon-updater-${{ steps.meta.outputs.project_version }}/admin/chiffon-updater-tools.jar
-            build/dist/chiffon-updater-${{ steps.meta.outputs.project_version }}/SHA256SUMS.txt
+            release-assets/chiffon-updater-1.21.1-neoforge-${{ needs.build.outputs.project_version }}.jar
+            release-assets/chiffon-updater-1.21.1-fabric-${{ needs.build.outputs.project_version }}.jar
+            release-assets/chiffon-updater-26.1.2-neoforge-${{ needs.build.outputs.project_version }}.jar
+            release-assets/chiffon-updater-26.1.2-fabric-${{ needs.build.outputs.project_version }}.jar
+            release-assets/chiffon-updater-26.3-neoforge-${{ needs.build.outputs.project_version }}.jar
+            release-assets/chiffon-updater-26.3-fabric-${{ needs.build.outputs.project_version }}.jar
+            release-assets/chiffon-server.jar
+            release-assets/chiffon-updater-tools.jar
+            release-assets/chiffon-updater-${{ needs.build.outputs.project_version }}.zip
+            release-assets/SHA256SUMS.txt
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build, attest]
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.dry_run) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download staged flat release assets
+        uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
 
       - name: Publish GitHub Release
-        if: ${{ steps.meta.outputs.dry_run != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.build.outputs.project_version }}
+          TAG: ${{ needs.build.outputs.tag_name }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
         run: |
-          VER="${{ steps.meta.outputs.project_version }}"
-          TAG="${{ steps.meta.outputs.tag_name }}"
-          DIST_DIR="build/dist/chiffon-updater-${VER}"
+          set -euo pipefail
+          (cd release-assets && sha256sum --check --strict SHA256SUMS.txt)
 
           NOTES_FILE="$(mktemp)"
+          trap 'rm -f "$NOTES_FILE"' EXIT
           cat > "$NOTES_FILE" <<EOF
           ## Chiffon Updater ${TAG}
 
           ### Player Mod Matrix (Zero External Mod Dependencies)
-          - Minecraft \`1.21.1\`: \`chiffon-updater-1.21.1-neoforge-${VER}.jar\` / \`chiffon-updater-1.21.1-fabric-${VER}.jar\` (Java 21)
+          - Minecraft \`1.21.1\`: \`chiffon-updater-1.21.1-neoforge-${VER}.jar\` / \`chiffon-updater-1.21.1-fabric-${VER}.jar\` (Java 21+)
           - Minecraft \`26.1.2\`: \`chiffon-updater-26.1.2-neoforge-${VER}.jar\` / \`chiffon-updater-26.1.2-fabric-${VER}.jar\` (Java 25)
           - Minecraft \`26.3\`: \`chiffon-updater-26.3-neoforge-${VER}.jar\` / \`chiffon-updater-26.3-fabric-${VER}.jar\` (Java 25)
 
-          ### Operator Deliverables (Do NOT place inside player modpacks)
-          - \`chiffon-server.jar\` (Standalone visual workbench + HandshakeServer + SLP status proxy)
-          - \`chiffon-updater-tools.jar\` (Offline signing CLI + \`export-mrpack\` + \`sync-server\`)
-          - \`SHA256SUMS.txt\`
+          ### Operator Deliverables & Full Archive (Do NOT place server/CLI JARs inside player modpacks)
+          - \`chiffon-server.jar\` (Standalone visual workbench + HandshakeServer + SLP status proxy, Java 21+)
+          - \`chiffon-updater-tools.jar\` (Offline signing CLI + \`export-mrpack\` + \`sync-server\`, Java 21+)
+          - \`chiffon-updater-${VER}.zip\` (Full distribution bundle with guides, example configs, LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, and SECURITY.md)
+          - \`SHA256SUMS.txt\` (Flat SHA-256 checksum manifest for the 9 release assets above)
 
-          ### Verify Build Provenance (GitHub Artifact Attestations)
+          ### Verify Checksums & Build Provenance (GitHub Artifact Attestations)
           \`\`\`bash
-          gh attestation verify chiffon-updater-1.21.1-neoforge-${VER}.jar -R ${{ github.repository }}
+          sha256sum --check --strict SHA256SUMS.txt
+          gh attestation verify chiffon-updater-1.21.1-neoforge-${VER}.jar -R "${GITHUB_REPOSITORY}"
+          gh attestation verify chiffon-updater-${VER}.zip -R "${GITHUB_REPOSITORY}"
           \`\`\`
 
           ---
           > NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
           EOF
 
-          PRERELEASE_FLAG=""
-          if [ "${{ steps.meta.outputs.is_prerelease }}" = "true" ]; then
-            PRERELEASE_FLAG="--prerelease"
+          GH_ARGS=(
+            "$TAG"
+            --repo "$GITHUB_REPOSITORY"
+            --verify-tag
+            --title "Chiffon Updater ${TAG}"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            GH_ARGS+=(--prerelease)
           fi
+          GH_ARGS+=(
+            "release-assets/chiffon-updater-1.21.1-neoforge-${VER}.jar"
+            "release-assets/chiffon-updater-1.21.1-fabric-${VER}.jar"
+            "release-assets/chiffon-updater-26.1.2-neoforge-${VER}.jar"
+            "release-assets/chiffon-updater-26.1.2-fabric-${VER}.jar"
+            "release-assets/chiffon-updater-26.3-neoforge-${VER}.jar"
+            "release-assets/chiffon-updater-26.3-fabric-${VER}.jar"
+            "release-assets/chiffon-server.jar"
+            "release-assets/chiffon-updater-tools.jar"
+            "release-assets/chiffon-updater-${VER}.zip"
+            "release-assets/SHA256SUMS.txt"
+          )
 
-          gh release create "$TAG" \
-            --title "Chiffon Updater ${TAG}" \
-            --notes-file "$NOTES_FILE" \
-            $PRERELEASE_FLAG \
-            "${DIST_DIR}/player/chiffon-updater-1.21.1-neoforge-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-1.21.1-fabric-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.1.2-neoforge-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.1.2-fabric-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.3-neoforge-${VER}.jar" \
-            "${DIST_DIR}/player/chiffon-updater-26.3-fabric-${VER}.jar" \
-            "${DIST_DIR}/admin/chiffon-server.jar" \
-            "${DIST_DIR}/admin/chiffon-updater-tools.jar" \
-            "${DIST_DIR}/SHA256SUMS.txt"
+          gh release create "${GH_ARGS[@]}"

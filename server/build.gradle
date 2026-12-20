@@ -27,6 +27,7 @@ tasks.register('serverJar', Jar) {
     }
 
     from sourceSets.main.output
+    from(rootProject.layout.projectDirectory.file('LICENSE'))
     dependsOn configurations.runtimeClasspath
     from({
         configurations.runtimeClasspath.collect { file ->
@@ -55,8 +56,9 @@ tasks.register('serverJar', Jar) {
             }
             if (!entries.contains('dev/chiffonupdater/server/ServerMain.class')
                     || !entries.contains('dev/chiffonupdater/server/HandshakeServer.class')
-                    || !entries.contains('dev/chiffonupdater/core/manifest/SignatureChainVerifier.class')) {
-                throw new GradleException('chiffon-server.jar missing required server/core classes')
+                    || !entries.contains('dev/chiffonupdater/core/manifest/SignatureChainVerifier.class')
+                    || !entries.contains('LICENSE')) {
+                throw new GradleException('chiffon-server.jar missing required server/core classes or LICENSE')
             }
         }
     }

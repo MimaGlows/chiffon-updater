@@ -6,9 +6,9 @@
 
 | 版本分支 | 目标平台 | 安全维护状态 |
 |---|---|---|
-| `v0.3.5` (`v0.3.5-rc.1`) | 纯 Java 21 共享基座 / 全时代工作台 + `1.21.1` / `26.1.2` / `26.3` × NeoForge & Fabric 6 目标客户端 | ✅ 积极维护 |
-| `v0.3.0` – `v0.3.1` | 纯 Java 21 共享基座 / 全时代工作台 + NeoForge `1.21.1` 客户端 | ⚠️ 建议升级至 `v0.3.5` |
-| `v0.2.x` (`v0.2.2`) | Minecraft `1.21.1` + NeoForge `21.1.0+` / Java `21` | ⚠️ 仅向下兼容清单与安全修复 |
+| `v0.3.5-rc.1`（`v0.3.5` 预发候选） | 纯 Java 21+ 共享基座 / 全时代工作台 + `1.21.1`（Java 21+）与 `26.1.2` / `26.3`（Java 25）× NeoForge & Fabric 6 目标客户端 | ✅ 积极维护（待封板与 Modrinth 过审后发布 `v0.3.5`） |
+| `v0.3.0` – `v0.3.1` | 纯 Java 21 共享基座 / 全时代工作台 + NeoForge `1.21.1` 客户端 | ⚠️ 过渡维护，建议升级至 `v0.3.5` |
+| `v0.2.x` (`v0.2.2`) | Minecraft `1.21.1` + NeoForge `21.1.0+` / Java `21` | ⚠️ 仅向下兼容清单与高危安全修复 |
 | `v0.1.x` 及其他历史分支 | — | ❌ 不受支持 |
 
 ---
@@ -49,19 +49,27 @@
    - 必须同时具备合法 128 位 `SHA-512` 与 40 位 `SHA-1` 哈希；
    - `downloads[0]` 强制规范化并锁定为 `https://cdn.modrinth.com/data/<MODRINTH_PROJECT_ID>/versions/<versionId>/...`（拒绝任意第三方域名、非 HTTPS、路径穿越及编码分隔符）；
    - 默认模式下 `overrides/mods/` 严禁包含任何本地 `chiffon-updater*.jar` / `chiffon_updater*.jar`。
-3. **显式本地降级边界（`local_override` / `--allow-local-updater-jar`）**：仅用于离线环境或 Modrinth 审核前的本地预发自测。该模式下本地 JAR 会写入 `overrides/mods/`，玩家启动器**无法**通过 Modrinth 官方源校验更新器本体完整性，切勿在公网正式发包中常规启用。
+3. **显式本地降级边界（`local_override` / `--allow-local-updater-jar`）**：仅用于离线环境或 Modrinth 审核前的本地预发自测。在 `v0.3.5-rc.1` 预发阶段，因尚未上架 Modrinth（`MODRINTH_PROJECT_ID` 仍为占位符），默认 `modrinth_official` 导出会主动阻断（工作台返回 `409 project_id_not_configured`，CLI 直接报错中止）而绝不静默降级；本地预发自测须显式开启 `local_override` 或传入 `--allow-local-updater-jar`。该模式下本地 JAR 会写入 `overrides/mods/`，玩家启动器**无法**通过 Modrinth 官方源校验更新器本体完整性，切勿在公网正式发包中常规启用。
 
 ---
 
-## 核验官方构建来源证明（GitHub Artifact Attestations）
+## 核验官方构建来源证明与哈希清单（SHA-256 & GitHub Artifact Attestations）
 
-自 `v0.3.5-rc.1` 起，官方 GitHub Release 的全部发行产物（6 份 Mod JAR、`chiffon-server.jar`、`chiffon-updater-tools.jar` 与 `SHA256SUMS.txt`）均通过 GitHub Actions OIDC 与 Sigstore 签发 **GitHub Artifact Attestations**。玩家与服主可使用 [GitHub CLI (`gh`)](https://cli.github.com/) 一键核验下载的文件确由本仓库官方流水线无篡改构建：
+自 `v0.3.5-rc.1` 起，官方 GitHub Release 发布的全部扁平发行产物（9 个实体文件 + 扁平 `SHA256SUMS.txt`，共 10 个文件，包括 6 份 Mod JAR、`chiffon-server.jar`、`chiffon-updater-tools.jar`、`chiffon-updater-<ver>.zip` 完整发行压缩包及无子目录前缀的 `SHA256SUMS.txt`）均通过 GitHub Actions OIDC 与 Sigstore 签发 **GitHub Artifact Attestations**。玩家与服主可按以下方式核验下载文件完整性与官方构建来源：
 
 ```bash
-# 核验任意客户端 Mod JAR
-gh attestation verify chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar -R <owner>/<repo>
+# 1. 在存放下载文件与 Release 版 SHA256SUMS.txt 的同一目录校验 SHA-256（全量严格模式）
+sha256sum --check --strict SHA256SUMS.txt
+# （若仅下载了部分文件，可改用 sha256sum -c --ignore-missing SHA256SUMS.txt）
 
-# 核验服务端或 CLI 工具 JAR
-gh attestation verify chiffon-server.jar -R <owner>/<repo>
-gh attestation verify chiffon-updater-tools.jar -R <owner>/<repo>
+# 2. 使用 GitHub CLI (gh) 核验任意客户端 Mod JAR 的构建来源证明
+gh attestation verify chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar -R MimaGlows/chiffon-updater
+
+# 3. 核验服务端、CLI 工具 JAR、完整发行压缩包与 SHA256SUMS.txt
+gh attestation verify chiffon-server.jar -R MimaGlows/chiffon-updater
+gh attestation verify chiffon-updater-tools.jar -R MimaGlows/chiffon-updater
+gh attestation verify chiffon-updater-0.3.5-rc.1.zip -R MimaGlows/chiffon-updater
+gh attestation verify SHA256SUMS.txt -R MimaGlows/chiffon-updater
 ```
+
+> 注：解压 `chiffon-updater-<ver>.zip` 后，目录根部还附带一份带 `player/` 与 `admin/` 子目录路径的 `SHA256SUMS.txt`，可在解压后的 `chiffon-updater-<ver>/` 目录内执行 `sha256sum -c SHA256SUMS.txt` 校验全部文档、示例配置、许可证文件与 JAR。

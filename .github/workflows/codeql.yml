@@ -13,7 +13,6 @@ on:
 
 permissions:
   security-events: write
-  actions: read
   contents: read
 
 env:
@@ -21,20 +20,30 @@ env:
 
 jobs:
   analyze:
-    name: CodeQL (${{ matrix.language }})
+    name: CodeQL (${{ matrix.id }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - language: javascript-typescript
+          - id: javascript-typescript
+            language: javascript-typescript
             build-mode: none
-          - language: java-kotlin
+            category: "/language:javascript-typescript"
+          - id: java-era-121
+            language: java-kotlin
             build-mode: manual
+            category: "/language:java-kotlin-era-121"
+          - id: java-era-26
+            language: java-kotlin
+            build-mode: manual
+            category: "/language:java-kotlin-era-26"
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up JDK 21 (Pure Java & MC 1.21.1 Toolchain)
         if: matrix.language == 'java-kotlin'
@@ -43,7 +52,7 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up JDK 25 (Gradle 9.7 Daemon)
+      - name: Set up JDK 25 (Gradle 9.7 Daemon & MC 26.x Toolchain)
         if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@v4
         with:
@@ -62,19 +71,41 @@ jobs:
 
       - name: Build Java modules for CodeQL analysis (bounded memory)
         if: matrix.language == 'java-kotlin'
+        env:
+          MATRIX_ID: ${{ matrix.id }}
         run: |
-          ./gradlew --no-daemon --no-watch-fs --no-parallel \
-            -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
-            :core:compileJava \
-            :client-common:compileJava \
-            :helper:compileJava \
-            :server:compileJava \
-            :cli:compileJava \
-            :mod:1.21.1-neoforge:compileJava \
-            :mod:1.21.1-fabric:compileJava \
-            --warning-mode=all
+          set -euo pipefail
+          case "$MATRIX_ID" in
+            java-era-121)
+              ./gradlew --no-daemon --no-watch-fs --no-build-cache --max-workers=2 \
+                -Dorg.gradle.jvmargs=-Xmx3g \
+                -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
+                :core:compileJava \
+                :client-common:compileJava \
+                :helper:compileJava \
+                :server:compileJava \
+                :cli:compileJava \
+                :mod:1.21.1-neoforge:compileJava \
+                :mod:1.21.1-fabric:compileJava \
+                --warning-mode=all
+              ;;
+            java-era-26)
+              ./gradlew --no-daemon --no-watch-fs --no-build-cache --max-workers=2 \
+                -Dorg.gradle.jvmargs=-Xmx3g \
+                -Porg.gradle.java.installations.fromEnv=JAVA_HOME_21_X64,JAVA_HOME_25_X64 \
+                :mod:26.1.2-neoforge:compileJava \
+                :mod:26.1.2-fabric:compileJava \
+                :mod:26.3-neoforge:compileJava \
+                :mod:26.3-fabric:compileJava \
+                --warning-mode=all
+              ;;
+            *)
+              echo "ERROR: Unexpected CodeQL Java matrix id: ${MATRIX_ID}"
+              exit 1
+              ;;
+          esac
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
         with:
-          category: "/language:${{ matrix.language }}"
+          category: ${{ matrix.category }}

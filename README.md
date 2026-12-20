@@ -22,7 +22,7 @@
 
 ## 快速开始
 
-需要 Java 21+。最新发布包见 [GitHub Releases](https://github.com/MimaGlows/chiffon-updater/releases)；从源码构建：
+**Java 环境要求**：服务端 / 可视化工作台 / CLI 及 Minecraft `1.21.1` 客户端需 **Java 21+**；Minecraft `26.1.2` / `26.3` 客户端 Mod 需 **Java 25**。最新发布包见 [GitHub Releases](https://github.com/MimaGlows/chiffon-updater/releases)；从源码构建：
 
 ```bash
 # 需要 JDK 25 运行 Gradle，JDK 21 Toolchain
@@ -31,6 +31,8 @@
 # 启动单机工作台（首次会在 ./chiffon-standalone 下创建隔离的 data/ 与 pack/）
 java -jar server/build/libs/chiffon-server.jar standalone --open-browser
 ```
+
+> **预发版提示（`v0.3.5-rc.1`）**：当前尚未上架 Modrinth（仍为占位 `project_id`），工作台与 CLI 默认的 `modrinth_official` `.mrpack` 导出会主动阻断而不会静默降级；本地预发测试请显式启用 `local_override`（工作台勾选「本地测试 / 离线降级」）或 CLI 参数 `--allow-local-updater-jar`。
 
 构建产物、CLI 子命令与 Maven 坐标见[构建与交付](docs/build-and-delivery.md)。
 

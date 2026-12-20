@@ -8,10 +8,17 @@ import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.InputFiles
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.OutputFile
 import org.gradle.api.tasks.TaskAction
 
 import javax.inject.Inject
+import java.nio.file.Files
+import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.regex.Matcher
+import java.util.regex.Pattern
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 def rootProjectGroup = providers.gradleProperty('project_group').get()
 def rootProjectVersion = providers.gradleProperty('project_version').get()
@@ -98,14 +105,37 @@ abstract class PackageDistTask extends DefaultTask {
     @InputFile
     abstract RegularFileProperty getServerConfigExampleFile()
 
+    @InputFile
+    abstract RegularFileProperty getLicenseFile()
+
+    @InputFile
+    abstract RegularFileProperty getNoticeFile()
+
+    @InputFile
+    abstract RegularFileProperty getThirdPartyNoticesFile()
+
+    @InputFile
+    abstract RegularFileProperty getSecurityFile()
+
     @OutputDirectory
     abstract DirectoryProperty getOutputDir()
+
+    @OutputFile
+    abstract RegularFileProperty getArchiveFile()
 
     @TaskAction
     void packageDist() {
         File outDir = outputDir.get().asFile
+        File zipFile = archiveFile.get().asFile
+        Path outRootPath = outDir.toPath().toAbsolutePath().normalize()
+        Path zipPath = zipFile.toPath().toAbsolutePath().normalize()
+        if (zipPath.startsWith(outRootPath)) {
+            throw new GradleException("dist archiveFile must not be inside outputDir: ${zipFile}")
+        }
+
         fs.delete {
             delete(outDir)
+            delete(zipFile)
         }
         File playerDir = new File(outDir, 'player')
         File adminDir = new File(outDir, 'admin')
@@ -134,31 +164,111 @@ abstract class PackageDistTask extends DefaultTask {
             from(serverConfigExampleFile.get().asFile)
             into(adminDir)
         }
+        fs.copy {
+            from(licenseFile.get().asFile)
+            from(noticeFile.get().asFile)
+            from(thirdPartyNoticesFile.get().asFile)
+            from(securityFile.get().asFile)
+            into(outDir)
+        }
         String adminGuideText = adminGuideFile.get().asFile.getText('UTF-8')
                 .replace('(chiffon-updater.example.json)', '(../player/chiffon-updater.example.json)')
         new File(adminDir, 'server-admin-guide.md').setText(adminGuideText, 'UTF-8')
-        // Rewrite repo-relative doc links in README.md to match dist/ layout (player/ and admin/)
+
+        String repoBlobBase = 'https://github.com/MimaGlows/chiffon-updater/blob/main'
+        // Rewrite repo-relative doc links and commands in README.md to match dist/ layout (player/ and admin/)
         String readmeText = readmeFile.get().asFile.getText('UTF-8')
                 .replace('(docs/server-admin-guide.md)', '(admin/server-admin-guide.md)')
                 .replace('(docs/player-guide.md)', '(player/player-guide.md)')
                 .replace('(docs/chiffon-updater.example.json)', '(player/chiffon-updater.example.json)')
                 .replace('(docs/chiffon-updater-server.example.json)', '(admin/chiffon-updater-server.example.json)')
-                .replace('java -jar cli/build/libs/chiffon-updater-tools.jar --help', 'java -jar admin/chiffon-updater-tools.jar --help')
+                .replace('(docs/build-and-delivery.md)', "(${repoBlobBase}/docs/build-and-delivery.md)")
+                .replace('(docs/protocol/README.md)', "(${repoBlobBase}/docs/protocol/README.md)")
+                .replace('(docs/roadmap.md)', "(${repoBlobBase}/docs/roadmap.md)")
+                .replace('java -jar server/build/libs/chiffon-server.jar', 'java -jar admin/chiffon-server.jar')
+                .replace('java -jar cli/build/libs/chiffon-updater-tools.jar', 'java -jar admin/chiffon-updater-tools.jar')
         new File(outDir, 'README.md').setText(readmeText, 'UTF-8')
 
-        // Assert all relative markdown links in packaged README.md exist inside distRoot
-        ['admin/server-admin-guide.md', 'player/player-guide.md', 'player/chiffon-updater.example.json', 'admin/chiffon-updater-server.example.json'].each { rel ->
+        // Assert required packaged docs & compliance files exist inside distRoot
+        [
+                'admin/server-admin-guide.md',
+                'player/player-guide.md',
+                'player/chiffon-updater.example.json',
+                'admin/chiffon-updater-server.example.json',
+                'LICENSE',
+                'NOTICE',
+                'THIRD-PARTY-NOTICES.md',
+                'SECURITY.md'
+        ].each { rel ->
             if (!new File(outDir, rel).isFile()) {
-                throw new GradleException("dist README link target missing: ${rel}")
+                throw new GradleException("dist expected file missing: ${rel}")
             }
         }
 
-        MessageDigest md = MessageDigest.getInstance('SHA-256')
-        List<String> lines = []
-        outDir.eachFileRecurse(FileType.FILES) { File f ->
-            if (f.name == 'SHA256SUMS.txt') {
+        // Assert 100% of relative Markdown links in packaged README.md exist inside distRoot
+        Pattern linkPattern = Pattern.compile('!?\\[[^\\]]*\\]\\(([^)]+)\\)')
+        Pattern schemePattern = Pattern.compile('^[a-zA-Z][a-zA-Z0-9+.-]*:')
+        boolean inFencedCode = false
+        int checkedRelativeLinks = 0
+        readmeText.readLines().each { String line ->
+            String trimmed = line.trim()
+            if (trimmed.startsWith('```') || trimmed.startsWith('~~~')) {
+                inFencedCode = !inFencedCode
                 return
             }
+            if (inFencedCode) {
+                return
+            }
+            Matcher matcher = linkPattern.matcher(line)
+            while (matcher.find()) {
+                String rawTarget = matcher.group(1).trim()
+                if (rawTarget.startsWith('<') && rawTarget.contains('>')) {
+                    rawTarget = rawTarget.substring(1, rawTarget.indexOf('>')).trim()
+                } else {
+                    int ws = rawTarget.indexOf(' ')
+                    if (ws >= 0) {
+                        rawTarget = rawTarget.substring(0, ws).trim()
+                    }
+                }
+                if (rawTarget.isEmpty() || rawTarget.startsWith('#') || schemePattern.matcher(rawTarget).find()) {
+                    continue
+                }
+                int hashIdx = rawTarget.indexOf('#')
+                if (hashIdx >= 0) {
+                    rawTarget = rawTarget.substring(0, hashIdx)
+                }
+                int queryIdx = rawTarget.indexOf('?')
+                if (queryIdx >= 0) {
+                    rawTarget = rawTarget.substring(0, queryIdx)
+                }
+                if (rawTarget.isEmpty()) {
+                    continue
+                }
+                Path resolved = outRootPath.resolve(rawTarget).normalize()
+                if (!resolved.startsWith(outRootPath) || !Files.isRegularFile(resolved)) {
+                    throw new GradleException("dist README relative link target missing or outside dist/: ${rawTarget}")
+                }
+                checkedRelativeLinks++
+            }
+        }
+        if (checkedRelativeLinks == 0) {
+            throw new GradleException('dist README relative link check found zero relative links')
+        }
+
+        MessageDigest md = MessageDigest.getInstance('SHA-256')
+        List<File> filesToHash = []
+        outDir.eachFileRecurse(FileType.FILES) { File f ->
+            if (f.name != 'SHA256SUMS.txt') {
+                filesToHash << f
+            }
+        }
+        filesToHash.sort { File a, File b ->
+            String relA = outDir.toPath().relativize(a.toPath()).toString().replace('\\', '/')
+            String relB = outDir.toPath().relativize(b.toPath()).toString().replace('\\', '/')
+            return relA <=> relB
+        }
+        List<String> lines = []
+        filesToHash.each { File f ->
             md.reset()
             f.withInputStream { is ->
                 byte[] buf = new byte[8192]
@@ -171,14 +281,42 @@ abstract class PackageDistTask extends DefaultTask {
             String rel = outDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
             lines << "${hex}  ${rel}"
         }
-        lines.sort()
         new File(outDir, 'SHA256SUMS.txt').setText(lines.join('\n') + '\n', 'UTF-8')
+
+        // Package complete distribution archive build/dist/chiffon-updater-<version>.zip
+        zipFile.parentFile.mkdirs()
+        List<File> distFiles = []
+        outDir.eachFileRecurse(FileType.FILES) { File f ->
+            distFiles << f
+        }
+        distFiles.sort { File a, File b ->
+            String relA = outDir.toPath().relativize(a.toPath()).toString().replace('\\', '/')
+            String relB = outDir.toPath().relativize(b.toPath()).toString().replace('\\', '/')
+            return relA <=> relB
+        }
+        long fixedZipTime = 318211200000L // 1980-02-01T00:00:00Z for reproducible zip entries
+        new ZipOutputStream(new BufferedOutputStream(new FileOutputStream(zipFile))).withCloseable { ZipOutputStream zos ->
+            byte[] buf = new byte[8192]
+            distFiles.each { File f ->
+                String rel = outDir.toPath().relativize(f.toPath()).toString().replace('\\', '/')
+                ZipEntry entry = new ZipEntry("${outDir.name}/${rel}")
+                entry.setTime(fixedZipTime)
+                zos.putNextEntry(entry)
+                f.withInputStream { InputStream is ->
+                    int n
+                    while ((n = is.read(buf)) != -1) {
+                        zos.write(buf, 0, n)
+                    }
+                }
+                zos.closeEntry()
+            }
+        }
     }
 }
 
 tasks.register('dist', PackageDistTask) {
     group = 'distribution'
-    description = 'Packages 6-target dual-loader player deliverables (1.21.1/26.1.2/26.3 x NeoForge & Fabric) and admin deliverables with SHA256SUMS.txt into build/dist/chiffon-updater-<version>/.'
+    description = 'Packages 6-target dual-loader player deliverables (1.21.1/26.1.2/26.3 x NeoForge & Fabric), admin deliverables, compliance docs, SHA256SUMS.txt, and zip archive into build/dist/.'
     dependsOn ':mod:1.21.1-neoforge:jar',
             ':mod:1.21.1-fabric:remapJar',
             ':mod:26.1.2-neoforge:jar',
@@ -201,5 +339,10 @@ tasks.register('dist', PackageDistTask) {
     adminGuideFile.set(layout.projectDirectory.file('docs/server-admin-guide.md'))
     playerConfigExampleFile.set(layout.projectDirectory.file('docs/chiffon-updater.example.json'))
     serverConfigExampleFile.set(layout.projectDirectory.file('docs/chiffon-updater-server.example.json'))
+    licenseFile.set(layout.projectDirectory.file('LICENSE'))
+    noticeFile.set(layout.projectDirectory.file('NOTICE'))
+    thirdPartyNoticesFile.set(layout.projectDirectory.file('THIRD-PARTY-NOTICES.md'))
+    securityFile.set(layout.projectDirectory.file('SECURITY.md'))
     outputDir.set(layout.buildDirectory.dir("dist/chiffon-updater-${rootProjectVersion}"))
+    archiveFile.set(layout.buildDirectory.file("dist/chiffon-updater-${rootProjectVersion}.zip"))
 }
