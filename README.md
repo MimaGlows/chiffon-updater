@@ -2,14 +2,14 @@
 
 一个游戏内运行的 Minecraft 整合包自动更新器
 以及一个可视化分发工作台。
-主要目的是解决服主分发定制化整合包的更新难题
+目的是解决服主和整合包作者分发定制化整合包后的更新难题
 
 目前仅 Minecraft 1.21.1 NeoForge 通过了实际运行测试；Fabric 支持及其他主要版本仍在开发中，尚未完成实测，暂不保证可用。
 
 ## 特性
 
-- **直观启动**：WebUI 工作台，填好数据、一键发布，服主仅需把已约定游戏版本并包含配置好的 Chiffon Updater 的 `.mrpack` 引导包或 `chiffon://` 链接发给玩家，Chiffon Updater 会自行处理下载所有服主指定的文件。
-- **玩家接入方式**：玩家既可下载服主做好的超轻量整合包并导入启动器，也可自行准备游戏本体和模组加载器，再将 Chiffon Updater 放入 `mods/`。
+- **直观启动**：WebUI 工作台，配置完毕一键发布，服主仅需把已约定游戏版本并包含配置好的 Chiffon Updater 的 `.mrpack` 引导包或 `chiffon://` 链接发给玩家，游戏内的 Chiffon Updater 会自行处理下载所有服主指定的文件。
+- **轻松面向玩家**：玩家既可下载服主做好的超轻量整合包并导入启动器，也可自行准备游戏本体和模组加载器，再将 Chiffon Updater 放入 `mods/`。
 - **安全优先**：更新前自动备份旧模组，提供完善鉴权。
 
 ## 限制
@@ -36,14 +36,6 @@ java -jar server/build/libs/chiffon-server.jar standalone --open-browser
 
 构建产物、CLI 子命令与 Maven 坐标见[构建与交付](docs/build-and-delivery.md)。
 
-## 文档
-
-| 对象 | 文档 |
-|---|---|
-| 服主 / 整合包维护者 | [服主接入指南](docs/server-admin-guide.md) — 单机内网穿透与 VPS 生产部署 |
-| 玩家 | [玩家使用与排障指南](docs/player-guide.md) — 导入、信任确认、备份与常见问题 |
-| 开发者 | [构建与交付](docs/build-and-delivery.md) · [协议规范](docs/protocol/README.md) · [路线图](docs/roadmap.md) |
-| 配置模板 | [客户端](docs/chiffon-updater.example.json) · [服务端](docs/chiffon-updater-server.example.json) |
 
 ## 联络与参与
 
