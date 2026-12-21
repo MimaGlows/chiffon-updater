@@ -149,6 +149,10 @@ html, body {
   font-weight: 600;
 }
 
+.nav-item-bottom {
+  margin-top: auto;
+}
+
 .sidebar-footer {
   margin-top: auto;
   padding-top: 14px;
@@ -231,6 +235,136 @@ html, body {
   max-width: 1280px;
   width: 100%;
   margin: 0 auto;
+  flex: 1;
+}
+
+.page-mount.has-unpublished-bar {
+  padding-bottom: 88px;
+}
+
+.unpublished-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 18;
+  background: var(--surface);
+  border-top: 1px solid var(--border-strong);
+  box-shadow: 0 -4px 16px rgba(15, 23, 42, 0.06);
+  padding: 12px 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.page-tabs {
+  margin-bottom: 2px;
+}
+
+.details-card summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.details-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.details-card summary::after {
+  content: '展开 ▾';
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.details-card[open] summary::after {
+  content: '收起 ▴';
+}
+
+.details-body {
+  margin-top: 12px;
+}
+
+.is-disabled-section {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.modal-panel.wizard-modal {
+  min-height: 520px;
+}
+
+.overview-step-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  flex-wrap: wrap;
+}
+
+.overview-step-row.is-current {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.overview-step-row.is-done {
+  border-color: var(--success-border);
+  background: var(--success-soft);
+}
+
+.overview-step-row.is-locked {
+  opacity: 0.65;
+}
+
+.overview-step-left {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.skip-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.role-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.role-card {
+  width: 100%;
+  padding: 13px 16px;
+  gap: 4px;
+}
+
+.custom-role-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.option-inline-group {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
 }
 
 .page-section {
@@ -870,19 +1004,22 @@ textarea {
 /* ---------- Wizard ---------- */
 .wizard-steps {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .wizard-step-pill {
-  padding: 8px 10px;
+  padding: 8px 6px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--surface-alt);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
   text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .wizard-step-pill.active {
@@ -928,6 +1065,49 @@ textarea {
 .mode-card-desc {
   font-size: 13px;
   color: var(--text-secondary);
+}
+
+.access-method-card {
+  padding: 12px 13px;
+  gap: 5px;
+}
+
+.access-method-card .mode-card-title {
+  font-size: 13.5px;
+}
+
+.access-method-card .mode-card-desc {
+  font-size: 12px;
+}
+
+.input-action-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.input-action-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.input-action-row .btn {
+  flex-shrink: 0;
+}
+
+.ip-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ip-chip-meta {
+  font-weight: 500;
+  opacity: 0.85;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .diagram-box {
@@ -1714,6 +1894,9 @@ textarea {
   .nav-item {
     width: auto;
     flex: 1 1 140px;
+  }
+  .nav-item-bottom {
+    margin-top: 0;
   }
   .split-branding, .split-2, .grid-3 {
     grid-template-columns: 1fr;

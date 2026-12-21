@@ -89,6 +89,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class HandshakeServer implements AutoCloseable {
     public static final int MAX_REQUEST_BODY_BYTES = 64 * 1024;
     public static final String ROUTE_HEALTHZ = "/healthz";
+    public static final String ROUTE_PROBE = "/.chiffon-probe";
     public static final String ROUTE_HANDSHAKE = "/pack/handshake";
     public static final String ROUTE_STATUS = "/pack/status";
     public static final String ROUTE_AUTH = "/pack/auth";
@@ -133,6 +134,8 @@ public final class HandshakeServer implements AutoCloseable {
     public static final int DEFAULT_AUTHED_SIGN_PATHS_PER_MINUTE = 12_000;
     private static final long PASSCODE_VERIFY_CACHE_SECONDS = 60L;
     private static final int PASSCODE_VERIFY_CACHE_MAX_ENTRIES = 4_096;
+    private static final long PROBE_NONCE_TTL_SECONDS = 25L;
+    private static final int PROBE_NONCE_MAX_ENTRIES = 64;
 
     private static final int WORKER_THREADS = 8;
 
@@ -154,6 +157,10 @@ public final class HandshakeServer implements AutoCloseable {
     private final PrintStream bootstrapOut;
 
     private final Object stateLock = new Object();
+    private final java.security.SecureRandom probeRandom = new java.security.SecureRandom();
+    private final String probeInstanceId;
+    private final java.util.concurrent.ConcurrentHashMap<String, Instant> activeProbeNonces =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentHashMap<String, Instant> verifiedPasscodeCache =
             new java.util.concurrent.ConcurrentHashMap<>();
     private KeyPair keyB;
@@ -188,6 +195,7 @@ public final class HandshakeServer implements AutoCloseable {
         this.cdnSigner = Objects.requireNonNull(cdnSigner, "cdnSigner");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.bootstrapOut = bootstrapOut;
+        this.probeInstanceId = generateRandomUrlToken(16);
         this.ipResolver = new ClientIpResolver(
                 config.playerTrustProxyHeaders(),
                 config.trustedProxyCidrs(),
@@ -1340,6 +1348,12 @@ public final class HandshakeServer implements AutoCloseable {
                 return;
             }
 
+            // One-time standalone address reachability probe (rate-limit-exempt; returns 404 unless exact live nonce matches)
+            if (ROUTE_PROBE.equals(path)) {
+                handleAddressProbe(exchange, method);
+                return;
+            }
+
             if (path == null) {
                 sendErrorJson(exchange, 404, "not_found", "Not found", Map.of());
                 return;
@@ -1512,6 +1526,82 @@ public final class HandshakeServer implements AutoCloseable {
             return;
         }
         sendMethodNotAllowed(exchange, "GET, HEAD");
+    }
+
+    /**
+     * Issues a short-lived, single-use random probe challenge for standalone public-address self-verification.
+     * Returns {@code null} when not running in {@link ServerMode#STANDALONE}.
+     */
+    public dev.chiffonupdater.server.workbench.PublicAddressProbeService.ProbeChallenge issueStandaloneProbeChallenge() {
+        if (!config.isStandalone()) {
+            return null;
+        }
+        Instant now = clock.instant();
+        activeProbeNonces.entrySet().removeIf(e -> !now.isBefore(e.getValue()));
+        if (activeProbeNonces.size() >= PROBE_NONCE_MAX_ENTRIES) {
+            activeProbeNonces.clear();
+        }
+        String token = generateRandomUrlToken(24);
+        activeProbeNonces.put(token, now.plusSeconds(PROBE_NONCE_TTL_SECONDS));
+        return new dev.chiffonupdater.server.workbench.PublicAddressProbeService.ProbeChallenge(token, probeInstanceId);
+    }
+
+    private String generateRandomUrlToken(int numBytes) {
+        byte[] bytes = new byte[numBytes];
+        probeRandom.nextBytes(bytes);
+        return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    private void handleAddressProbe(HttpExchange exchange, String method) throws IOException {
+        if (!config.isStandalone() || !"GET".equalsIgnoreCase(method)) {
+            sendErrorJson(exchange, 404, "not_found", "Not found", Map.of());
+            return;
+        }
+        String token = extractSingleQueryParam(exchange.getRequestURI().getRawQuery(), "token");
+        if (token == null || token.isBlank() || token.length() > 128) {
+            sendErrorJson(exchange, 404, "not_found", "Not found", Map.of());
+            return;
+        }
+        Instant now = clock.instant();
+        activeProbeNonces.entrySet().removeIf(e -> !now.isBefore(e.getValue()));
+        Instant expiry = activeProbeNonces.remove(token);
+        if (expiry == null || !now.isBefore(expiry)) {
+            sendErrorJson(exchange, 404, "not_found", "Not found", Map.of());
+            return;
+        }
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("chiffon_probe", new JsonValue.JsonString("ok"));
+        resp.put("instance_id", new JsonValue.JsonString(probeInstanceId));
+        byte[] body = JsonWriter.writeCompact(new JsonValue.JsonObject(resp)).getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.getResponseHeaders().set("Cache-Control", "no-store");
+        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
+        exchange.sendResponseHeaders(200, body.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(body);
+        }
+    }
+
+    private static String extractSingleQueryParam(String rawQuery, String paramName) {
+        if (rawQuery == null || rawQuery.isBlank()) {
+            return null;
+        }
+        for (String pair : rawQuery.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) {
+                continue;
+            }
+            String key = pair.substring(0, eq);
+            if (!paramName.equals(key)) {
+                continue;
+            }
+            try {
+                return URLDecoder.decode(pair.substring(eq + 1), StandardCharsets.UTF_8);
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+        return null;
     }
 
     private void handleGetWellKnownLauncher(HttpExchange exchange, boolean signatureFile) throws IOException {
@@ -1969,6 +2059,17 @@ public final class HandshakeServer implements AutoCloseable {
         @Override
         public void lockStandaloneKeyA() {
             HandshakeServer.this.lockStandaloneKeyA();
+        }
+
+        @Override
+        public int businessPort() {
+            int bound = HandshakeServer.this.port();
+            return bound > 0 ? bound : config.port();
+        }
+
+        @Override
+        public dev.chiffonupdater.server.workbench.PublicAddressProbeService.ProbeChallenge issueStandaloneProbeChallenge() {
+            return HandshakeServer.this.issueStandaloneProbeChallenge();
         }
 
         @Override

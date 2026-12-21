@@ -13,33 +13,26 @@ const STRATEGY_LABELS = {
   OVERWRITE: '每次强制覆盖'
 };
 
-export async function renderConfigsPage(container, ctx) {
-  const [cfgRes, ignRes] = await Promise.all([
-    apiRequest('/api/workbench/configs', { method: 'GET' }),
-    apiRequest('/api/workbench/ignores', { method: 'GET' })
-  ]);
-
+/**
+ * Tab view for 「内容 → 配置文件」: config sync strategies only.
+ */
+export async function renderConfigsOnlyView(container, ctx) {
+  const cfgRes = await apiRequest('/api/workbench/configs', { method: 'GET' });
   const configs = cfgRes.configs || [];
-  const denseDirs = cfgRes.dense_directories || [];
-  const bundlesCfg = Object.assign({ enabled: true, target_shard_mb: 12 }, cfgRes.bundles || {});
-  const systemRules = ignRes.system_rules || [];
-  const customPatterns = ignRes.custom_patterns || [];
-
+  const isPublished = Boolean(ctx && ctx.setup && ctx.setup.current_published_version);
+  const profile = (ctx && typeof ctx.getUiProfile === 'function') ? ctx.getUiProfile() : null;
+  const isAuthorRole = Boolean(profile && profile.role === 'author');
   let searchTerm = '';
 
   clearEl(container);
 
-  // 1. Config files tri-state summary card
   const cfgListMount = el('div', { className: 'stack-sm' });
-  const cfgCard = el('div', { className: 'card stack-md' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: '配置文件同步策略总览' }),
-        el('p', {
-          className: 'card-desc',
-          text: '与「整合包内容」中单个模组的配置抽屉双向实时同步。默认采用「首次下发保留修改」，避免覆盖玩家个性化设置。'
-        })
-      ),
+  const headerChildren = [
+    el('div', { className: 'row-between' },
+      el('p', {
+        className: 'card-desc',
+        text: '控制各类配置文件的同步方式，默认仅首次下发、保留玩家修改，不会覆盖个人按键与画质。'
+      }),
       el('div', { className: 'search-box' },
         el('input', {
           type: 'search',
@@ -50,7 +43,30 @@ export async function renderConfigsPage(container, ctx) {
           }
         })
       )
-    ),
+    )
+  ];
+
+  if (isAuthorRole) {
+    headerChildren.push(el('div', {
+      className: 'callout info-callout',
+      text: '整合包作者提示：建议保留默认排除的 options.txt 等玩家个人设置；整合包正式公开发布前，记得从稳定包中移除更新器。'
+    }));
+  }
+
+  if (!isPublished) {
+    headerChildren.push(el('div', { className: 'subcard skip-bar' },
+      el('span', { className: 'muted-sm', text: '第一次试跑可以直接跳过这一步，采用默认配置策略即可。' }),
+      el('button', {
+        type: 'button',
+        className: 'btn btn-sm btn-ghost',
+        text: '跳过，去发布 →',
+        onClick: () => ctx.navigateTo('publish')
+      })
+    ));
+  }
+
+  const cfgCard = el('div', { className: 'card stack-md' },
+    headerChildren,
     cfgListMount
   );
   container.appendChild(cfgCard);
@@ -60,8 +76,12 @@ export async function renderConfigsPage(container, ctx) {
     const filtered = configs.filter((c) => !searchTerm || c.relative_path.toLowerCase().includes(searchTerm));
     if (filtered.length === 0) {
       cfgListMount.appendChild(el('div', { className: 'empty-state' },
-        el('strong', { text: configs.length === 0 ? '尚未导入配置文件' : '未找到匹配的配置文件' }),
-        el('span', { text: '从本机游戏目录导入整合包后，所有 /config/* 文件将自动汇总于此。' })
+        el('strong', { text: configs.length === 0 ? '还没有导入配置文件' : '未找到匹配的配置文件' }),
+        el('span', {
+          text: configs.length === 0
+            ? '在「内容 → 模组」中从本机游戏目录导入后，配置文件会自动汇总到这里。'
+            : '试试清空搜索关键词。'
+        })
       ));
       return;
     }
@@ -79,9 +99,9 @@ export async function renderConfigsPage(container, ctx) {
           onClick: async () => {
             if (strat === 'OVERWRITE' && c.rewrite_risk_warning) {
               const ok = await openConfirmModal({
-                title: '易回写配置风险提示',
+                title: '易回写配置提醒',
                 message: '文件「' + c.relative_path + '」属于 ' + c.rewrite_risk_warning.mod_family + '：'
-                  + c.rewrite_risk_warning.reason_zh + ' 确认仍要设为「每次强制覆盖」吗？',
+                  + c.rewrite_risk_warning.reason_zh + ' 设为「每次强制覆盖」可能导致玩家反复下载，确认继续吗？',
                 confirmText: '仍然强制覆盖'
               });
               if (!ok) return;
@@ -91,9 +111,10 @@ export async function renderConfigsPage(container, ctx) {
                 method: 'PUT',
                 json: { strategies: { [c.relative_path]: strat } }
               });
-              showToast('已更新策略：' + c.relative_path + ' -> ' + STRATEGY_LABELS[strat], 'ok');
+              showToast('已更新策略：' + c.relative_path + ' → ' + STRATEGY_LABELS[strat], 'ok');
+              if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('configs');
               ctx.emit('configsChanged', { path: c.relative_path });
-              await renderConfigsPage(container, ctx);
+              await renderConfigsOnlyView(container, ctx);
             } catch (e) {
               showToast(e.message, 'err');
             }
@@ -103,7 +124,7 @@ export async function renderConfigsPage(container, ctx) {
 
       const badges = [];
       if (c.delivery_channel === 'mrpack_override') {
-        badges.push(el('span', { className: 'badge badge-amber', text: '仅随引导包首装下发 (mrpack_override)' }));
+        badges.push(el('span', { className: 'badge badge-amber', text: '仅随引导包首次安装下发' }));
       }
       if (c.manually_unignored) {
         badges.push(el('span', { className: 'badge badge-blue', text: '已手动取消忽略' }));
@@ -111,7 +132,7 @@ export async function renderConfigsPage(container, ctx) {
       if (c.rewrite_risk_warning) {
         badges.push(el('span', {
           className: 'badge badge-amber',
-          text: '⚠️ 易被游戏回写 (' + c.rewrite_risk_warning.mod_family + ')'
+          text: '易被游戏改写（' + c.rewrite_risk_warning.mod_family + '）'
         }));
       }
 
@@ -127,7 +148,8 @@ export async function renderConfigsPage(container, ctx) {
                   json: { path: c.relative_path }
                 });
                 showToast('已恢复自动忽略：' + c.relative_path, 'ok');
-                await renderConfigsPage(container, ctx);
+                if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('configs');
+                await renderConfigsOnlyView(container, ctx);
               } catch (e) {
                 showToast(e.message, 'err');
               }
@@ -154,24 +176,40 @@ export async function renderConfigsPage(container, ctx) {
   }
 
   renderConfigsList();
+}
 
-  // 2. Dense directories card (e.g. tacz/)
-  const denseCard = el('div', { className: 'card stack-md' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: '密集小文件目录自动打包（如 tacz/、kubejs/）' }),
-        el('p', {
-          className: 'card-desc',
-          text: '包含数百个散碎小文件的目录开启打包后，发版时会自动打包成单个 .zip 并在玩家端校验后自动解压，大幅缩短首次安装耗时。'
-        })
-      )
-    )
+/**
+ * Tab view for 「设置 → 同步与打包」: dense directories, sharded bundles, and ignore rules.
+ */
+export async function renderPackagingAndIgnoresView(container, ctx) {
+  const [cfgRes, ignRes] = await Promise.all([
+    apiRequest('/api/workbench/configs', { method: 'GET' }),
+    apiRequest('/api/workbench/ignores', { method: 'GET' })
+  ]);
+
+  const denseDirs = cfgRes.dense_directories || [];
+  const bundlesCfg = Object.assign({ enabled: true, target_shard_mb: 12 }, cfgRes.bundles || {});
+  const systemRules = ignRes.system_rules || [];
+  const customPatterns = ignRes.custom_patterns || [];
+  const hardSecurityRules = systemRules.filter((r) => !!r.hard_security_block);
+  const editableSystemRules = systemRules.filter((r) => !r.hard_security_block);
+  const profile = (ctx && typeof ctx.getUiProfile === 'function') ? ctx.getUiProfile() : null;
+  const deepExpanded = Boolean(profile && profile.modules && profile.modules.deepConfig);
+
+  clearEl(container);
+
+  // 1. Dense directories card (e.g. tacz/)
+  const denseBody = el('div', { className: 'details-body stack-md' },
+    el('p', {
+      className: 'card-desc',
+      text: '包含大量零散小文件的目录开启打包后，发版时会自动合并为压缩包并在玩家端自动解压，显著加快首次下载速度。'
+    })
   );
 
   if (denseDirs.length === 0) {
-    denseCard.appendChild(el('div', {
+    denseBody.appendChild(el('div', {
       className: 'empty-state',
-      text: '当前尚未导入包含密集小文件的特殊目录（如 tacz/）。从本机游戏目录导入时会自动识别并展示于此。'
+      text: '当前尚未导入包含大量小文件的特殊目录（如 tacz/）。从本机游戏目录导入时会自动识别并显示在这里。'
     }));
   } else {
     const dTable = el('div', { className: 'list-table' });
@@ -179,15 +217,16 @@ export async function renderConfigsPage(container, ctx) {
       const toggleBtn = el('button', {
         type: 'button',
         className: d.pack_as_archive ? 'btn btn-sm btn-success' : 'btn btn-sm',
-        text: d.pack_as_archive ? '已开启单包压缩同步（点击关闭）' : '已关闭（点击开启自动打包）',
+        text: d.pack_as_archive ? '已开启自动打包（点击关闭）' : '已关闭（点击开启自动打包）',
         onClick: async () => {
           try {
             await apiRequest('/api/workbench/configs', {
               method: 'PUT',
               json: { dense_directories: { [d.dir_name]: !d.pack_as_archive } }
             });
-            showToast('已更新密集目录打包策略：' + d.dir_name + '/', 'ok');
-            await renderConfigsPage(container, ctx);
+            showToast('已更新目录打包设置：' + d.dir_name + '/', 'ok');
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('packaging');
+            await renderPackagingAndIgnoresView(container, ctx);
           } catch (e) {
             showToast(e.message, 'err');
           }
@@ -199,16 +238,19 @@ export async function renderConfigsPage(container, ctx) {
             el('span', { className: 'mono', text: d.dir_name + '/' }),
             el('span', { className: 'badge badge-blue', text: d.file_count + ' 个文件 · ' + formatBytes(d.total_bytes) })
           ),
-          el('div', { className: 'row-meta mono', text: '归档目标：' + d.archive_rel_path + ' -> 解压到 ' + d.extract_dir + '/' })
+          el('div', { className: 'row-meta mono', text: '打包路径：' + d.archive_rel_path + ' → 解压到 ' + d.extract_dir + '/' })
         ),
         toggleBtn
       ));
     }
-    denseCard.appendChild(dTable);
+    denseBody.appendChild(dTable);
   }
-  container.appendChild(denseCard);
+  container.appendChild(el('details', { className: 'card details-card', open: deepExpanded },
+    el('summary', { text: '大目录自动打包（如 tacz/、kubejs/）' }),
+    denseBody
+  ));
 
-  // 2b. Generic Sharded Bundles card (v0.3.0)
+  // 2. Small file auto-bundling acceleration
   let bundleEnabled = !!bundlesCfg.enabled;
   let bundleTargetMb = Number(bundlesCfg.target_shard_mb) || 12;
 
@@ -234,10 +276,10 @@ export async function renderConfigsPage(container, ctx) {
   const saveBundleBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary btn-sm',
-    text: '保存分片压缩包设置',
+    text: '保存打包设置',
     onClick: async () => {
       if (!Number.isFinite(bundleTargetMb) || bundleTargetMb < 4 || bundleTargetMb > 32) {
-        showToast('目标分片大小必须在 4 ~ 32 MiB 之间', 'err');
+        showToast('单包体积上限需在 4 ~ 32 MiB 之间', 'err');
         return;
       }
       try {
@@ -253,11 +295,12 @@ export async function renderConfigsPage(container, ctx) {
         });
         showToast(
           bundleEnabled
-            ? ('已启用通用分片压缩包（目标上限 ' + bundleTargetMb + ' MiB）')
-            : '已关闭通用分片压缩包（发版将仅按单文件同步）',
+            ? ('已启用小文件自动打包加速（上限 ' + bundleTargetMb + ' MiB）')
+            : '已关闭小文件自动打包加速',
           'ok'
         );
-        await renderConfigsPage(container, ctx);
+        if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('packaging');
+        await renderPackagingAndIgnoresView(container, ctx);
       } catch (e) {
         showToast(e.message, 'err');
       } finally {
@@ -266,58 +309,72 @@ export async function renderConfigsPage(container, ctx) {
     }
   });
 
-  container.appendChild(el('div', { className: 'card stack-md' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: '通用分片压缩包（小文件聚合加速）' }),
-        el('p', {
-          className: 'card-desc',
-          text: '将同作用域的本地散碎小文件（如未命中 Modrinth 的 1.7.10/1.20.1 老模组与配置）确定性切分打包为内容寻址 bundles/bundle-*.zip，大幅降低 SakuraFRP / 弱网下的 HTTP 建连开销。'
-        })
-      ),
+  container.appendChild(el('details', { className: 'card details-card', open: deepExpanded },
+    el('summary', null,
+      el('span', { text: '小文件自动打包加速' }),
       el('span', {
         className: bundleEnabled ? 'badge badge-green' : 'badge badge-neutral',
-        text: bundleEnabled ? ('已启用 · 目标 ' + bundleTargetMb + ' MiB/片') : '已关闭'
+        text: bundleEnabled ? ('已开启 · ' + bundleTargetMb + ' MiB/片') : '已关闭'
       })
     ),
-    el('div', {
-      className: 'callout info-callout',
-      text: '安全隔离保障：不同可选条目绝不混打入同一分片；saves/ 存档与敏感文件永不进入分片；客户端与服务端分片严格分离；玩家端若仅缺 1 个小文件自动直下避免浪费流量，且分片损坏自动回退单文件拉取。'
-    }),
-    el('div', { className: 'split-2' },
-      el('label', { className: 'check-row' },
-        bundleEnableChk,
-        el('span', { text: '发版时自动生成通用分片压缩包（推荐开启）' })
+    el('div', { className: 'details-body stack-md' },
+      el('p', {
+        className: 'card-desc',
+        text: '将本地零散的模组与配置文件自动打包成若干压缩分片，减少穿透或弱网下的连接次数。'
+      }),
+      el('div', { className: 'split-2' },
+        el('label', { className: 'check-row' },
+          bundleEnableChk,
+          el('span', { text: '发版时自动合并零散小文件（推荐开启）' })
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: '单个压缩片大小上限（4 ~ 32 MiB，默认 12）' }),
+          bundleSizeInput
+        )
       ),
-      el('div', { className: 'field' },
-        el('label', { text: '单分片目标体积上限（4 ~ 32 MiB，默认 12 MiB）' }),
-        bundleSizeInput
-      )
-    ),
-    el('div', { className: 'row' }, saveBundleBtn)
+      el('details', { className: 'subcard details-card' },
+        el('summary', { text: '了解更多：自动打包的隔离与回退说明' }),
+        el('div', {
+          className: 'details-body muted-sm',
+          text: '不同可选包条目不会混打在同一个压缩片中，存档与敏感文件也不会被打包；玩家若只缺少极少数小文件会自动直接下载，压缩片损坏时也会自动回退为单文件拉取。'
+        })
+      ),
+      el('div', { className: 'row' }, saveBundleBtn)
+    )
   ));
 
   // 3. System Auto-Ignore List & Custom Ignore Rules
-  const ignoreCard = el('div', { className: 'card stack-md' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: '系统自动忽略清单与自定义排除规则' }),
-        el('p', {
-          className: 'card-desc',
-          text: '为防止误发私钥、覆盖玩家存档或触发游戏循环更新，系统默认忽略以下路径。非安全红线项可按需手动「取消忽略并加入同步」。'
-        })
-      )
-    )
+  const ignoreBody = el('div', { className: 'details-body stack-md' },
+    el('p', {
+      className: 'card-desc',
+      text: '系统默认跳过日志、截图、玩家个人配置与服务端敏感文件；下方常规规则可按需取消忽略并纳入同步。'
+    })
   );
 
+  // Collapse the 6 non-editable hard security red-line paths into a single expandable row
+  if (hardSecurityRules.length > 0) {
+    const hardTable = el('div', { className: 'list-table details-body' });
+    for (const r of hardSecurityRules) {
+      hardTable.appendChild(el('div', { className: 'list-row muted-row' },
+        el('div', { className: 'row-main' },
+          el('div', { className: 'row-title mono', text: r.pattern }),
+          el('div', { className: 'row-meta', text: r.reason_zh || r.reason_en || '' })
+        ),
+        el('span', { className: 'badge badge-red', text: '系统保护，不可同步' })
+      ));
+    }
+    ignoreBody.appendChild(el('details', { className: 'subcard details-card' },
+      el('summary', { text: '已自动保护 ' + hardSecurityRules.length + ' 项系统敏感路径（点击查看）' }),
+      hardTable
+    ));
+  }
+
   const sysTable = el('div', { className: 'list-table' });
-  for (const r of systemRules) {
+  for (const r of editableSystemRules) {
     let actionEl;
-    if (r.hard_security_block) {
-      actionEl = el('span', { className: 'badge badge-red', text: '🔒 安全红线，不可同步' });
-    } else if (r.unignored) {
+    if (r.unignored) {
       actionEl = el('div', { className: 'row' },
-        el('span', { className: 'badge badge-blue', text: '已手动取消忽略' }),
+        el('span', { className: 'badge badge-blue', text: '已取消忽略' }),
         el('button', {
           type: 'button',
           className: 'btn btn-sm',
@@ -329,7 +386,8 @@ export async function renderConfigsPage(container, ctx) {
                 json: { path: r.pattern }
               });
               showToast('已恢复自动忽略：' + r.pattern, 'ok');
-              await renderConfigsPage(container, ctx);
+              if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('packaging');
+              await renderPackagingAndIgnoresView(container, ctx);
             } catch (e) {
               showToast(e.message, 'err');
             }
@@ -343,9 +401,9 @@ export async function renderConfigsPage(container, ctx) {
         text: '取消忽略并加入同步',
         onClick: async () => {
           const ok = await openConfirmModal({
-            title: '确认取消系统自动忽略',
+            title: '确认取消自动忽略',
             message: '系统默认忽略「' + r.pattern + '」的原因：' + r.reason_zh
-              + ' 取消忽略后将默认以「首次下发保留修改」加入上方配置列表，且随时可一键恢复。确认继续？',
+              + ' 取消忽略后将默认以「首次下发保留修改」加入配置文件列表，且随时可恢复。确认继续？',
             confirmText: '确认取消忽略'
           });
           if (!ok) return;
@@ -354,8 +412,9 @@ export async function renderConfigsPage(container, ctx) {
               method: 'POST',
               json: { path: r.pattern }
             });
-            showToast('已取消忽略并以「首次下发保留修改」加入配置表：' + r.pattern, 'ok');
-            await renderConfigsPage(container, ctx);
+            showToast('已取消忽略并加入配置文件列表：' + r.pattern, 'ok');
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('packaging');
+            await renderPackagingAndIgnoresView(container, ctx);
           } catch (e) {
             showToast(e.message, 'err');
           }
@@ -363,7 +422,7 @@ export async function renderConfigsPage(container, ctx) {
       });
     }
 
-    sysTable.appendChild(el('div', { className: 'list-row' + (r.hard_security_block ? ' muted-row' : '') },
+    sysTable.appendChild(el('div', { className: 'list-row' },
       el('div', { className: 'row-main' },
         el('div', { className: 'row-title mono', text: r.pattern }),
         el('div', { className: 'row-meta', text: r.reason_zh || r.reason_en || '' })
@@ -371,21 +430,21 @@ export async function renderConfigsPage(container, ctx) {
       actionEl
     ));
   }
-  ignoreCard.appendChild(sysTable);
+  ignoreBody.appendChild(sysTable);
 
   // Custom ignore patterns
   const customInput = el('input', {
     type: 'text',
-    placeholder: '添加自定义忽略规则（支持 Glob 通配符，如 config/local-*.toml 或 debug/**）'
+    placeholder: '添加自定义忽略规则（支持通配符，如 config/local-*.toml 或 debug/**）'
   });
   const addCustomBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: '添加忽略规则',
+    text: '添加规则',
     onClick: async () => {
       const pat = customInput.value.trim();
       if (!pat) {
-        showToast('请输入要忽略的路径模式', 'warn');
+        showToast('请输入要忽略的路径规则', 'warn');
         return;
       }
       try {
@@ -395,7 +454,8 @@ export async function renderConfigsPage(container, ctx) {
           json: { pattern: pat }
         });
         showToast('已添加自定义忽略规则：' + pat, 'ok');
-        await renderConfigsPage(container, ctx);
+        if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('packaging');
+        await renderPackagingAndIgnoresView(container, ctx);
       } catch (e) {
         showToast(e.message, 'err');
       } finally {
@@ -421,7 +481,8 @@ export async function renderConfigsPage(container, ctx) {
                 method: 'DELETE'
               });
               showToast('已删除自定义忽略规则：' + pat, 'ok');
-              await renderConfigsPage(container, ctx);
+              if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('packaging');
+              await renderPackagingAndIgnoresView(container, ctx);
             } catch (e) {
               showToast(e.message, 'err');
             }
@@ -431,8 +492,8 @@ export async function renderConfigsPage(container, ctx) {
     }
   }
 
-  ignoreCard.appendChild(el('div', { className: 'subcard stack-sm' },
-    el('strong', { text: '自定义忽略规则' }),
+  ignoreBody.appendChild(el('div', { className: 'subcard stack-sm' },
+    el('strong', { text: '自定义排除规则' }),
     el('div', { className: 'row' },
       el('div', { className: 'row-main' }, customInput),
       addCustomBtn
@@ -440,5 +501,15 @@ export async function renderConfigsPage(container, ctx) {
     customList
   ));
 
-  container.appendChild(ignoreCard);
+  container.appendChild(el('details', { className: 'card details-card', open: deepExpanded },
+    el('summary', { text: '自动忽略清单与自定义排除规则' }),
+    ignoreBody
+  ));
+}
+
+/**
+ * Legacy combined entrypoint kept for compatibility.
+ */
+export async function renderConfigsPage(container, ctx) {
+  await renderConfigsOnlyView(container, ctx);
 }

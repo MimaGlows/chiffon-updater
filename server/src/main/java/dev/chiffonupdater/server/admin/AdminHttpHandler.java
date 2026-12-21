@@ -215,6 +215,9 @@ public final class AdminHttpHandler {
 
     public void clearSessions() {
         sessionManager.clearAll();
+        if (workbenchHandler != null) {
+            workbenchHandler.close();
+        }
     }
 
     public void handle(HttpExchange exchange) throws IOException {
@@ -884,7 +887,7 @@ public final class AdminHttpHandler {
     }
 
     private void handleSavePolicy(HttpExchange exchange, String clientIp) throws IOException {
-        JsonValue.JsonObject root = readJsonObjectBody(exchange, MAX_BODY_BYTES);
+        JsonValue.JsonObject root = readJsonObjectBody(exchange, 128L * 1024L);
         if (root == null) {
             return;
         }
@@ -910,7 +913,9 @@ public final class AdminHttpHandler {
                 optStringRaw(root, "custom_privacy_en"),
                 optBoolean(root, "public_enabled", false)
         );
-        AdminContentStore.PolicyDocument doc = contentStore.generateAndSavePolicy(input);
+        Map<String, String> termsOverrides = parseStringMap(root.get("terms"), "terms");
+        Map<String, String> privacyOverrides = parseStringMap(root.get("privacy"), "privacy");
+        AdminContentStore.PolicyDocument doc = contentStore.generateAndSavePolicy(input, termsOverrides, privacyOverrides);
         auditLogger.record(clientIp, "POLICY_UPDATE", "SUCCESS",
                 "pack=" + doc.input().packName() + " public_enabled=" + doc.input().publicEnabled());
 

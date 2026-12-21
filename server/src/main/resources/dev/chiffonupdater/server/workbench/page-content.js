@@ -27,6 +27,9 @@ export async function renderContentPage(container, ctx) {
 
   const mods = modsData.mods || [];
   const groups = groupsData.optional_groups || [];
+  if (ctx && typeof ctx.refreshChangeSummary === 'function') {
+    ctx.refreshChangeSummary();
+  }
   const groupNameMap = new Map();
   for (const g of groups) {
     const label = (g.name && (g.name.zh_cn || g.name.en_us)) || g.id;
@@ -50,6 +53,7 @@ export async function renderContentPage(container, ctx) {
       try {
         await uploadBinary('/api/workbench/mods', file);
         showToast('已上传本地模组：' + file.name, 'ok');
+        if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
         await renderContentPage(container, ctx);
       } catch (e) {
         showToast(e.message, 'err');
@@ -57,21 +61,21 @@ export async function renderContentPage(container, ctx) {
     }
   });
 
-  const actionCard = el('div', { className: 'card' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: '整合包模组清单' }),
-        el('p', {
-          className: 'card-desc',
-          text: '点击任意模组可在右侧展开详情抽屉，单独管理它的 /config/* 配置文件同步策略或调整必装/可选归属。'
-        })
-      ),
+  const actionCard = el('div', { className: 'card stack-md' },
+    el('div', { className: 'row-between' },
+      el('p', {
+        className: 'card-desc',
+        text: '点击任意模组可在右侧调整必装/可选归属，或单独设置它关联的配置文件同步方式。'
+      }),
       el('div', { className: 'row' },
         el('button', {
           type: 'button',
           className: 'btn btn-soft',
           text: '从本机游戏目录导入',
-          onClick: () => openScanImportModal(() => renderContentPage(container, ctx))
+          onClick: () => openScanImportModal(async () => {
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
+            await renderContentPage(container, ctx);
+          })
         }),
         el('button', {
           type: 'button',
@@ -83,7 +87,10 @@ export async function renderContentPage(container, ctx) {
             optionalGroupId: null,
             mcVersion: (ctx.packMeta && (ctx.packMeta.minecraft_version || ctx.packMeta.mc_version)) || '1.21.1',
             loaderType: (ctx.packMeta && ctx.packMeta.loader && ctx.packMeta.loader.type) || 'neoforge',
-            onInstalled: () => renderContentPage(container, ctx)
+            onInstalled: async () => {
+              if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
+              await renderContentPage(container, ctx);
+            }
           })
         }),
         el('button', {
@@ -144,7 +151,7 @@ export async function renderContentPage(container, ctx) {
     if (filtered.length === 0) {
       listCard.appendChild(el('div', { className: 'empty-state' },
         el('strong', { text: mods.length === 0 ? '还没有添加任何模组' : '没有符合筛选条件的模组' }),
-        el('span', { text: mods.length === 0 ? '点击上方「从本机游戏目录导入」或「从 Modrinth 搜索添加」即可开始组装整合包。' : '尝试清空搜索词或切换筛选范围。' })
+        el('span', { text: mods.length === 0 ? '可以直接导入本机游戏目录，或上传本地 JAR / 从 Modrinth 搜索添加。' : '尝试清空搜索词或切换筛选范围。' })
       ));
       return;
     }
@@ -185,6 +192,7 @@ export async function renderContentPage(container, ctx) {
           try {
             await apiRequest('/api/workbench/mods/' + encodeURIComponent(m.id), { method: 'DELETE' });
             showToast('已移除模组：' + m.display_name, 'ok');
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
             await renderContentPage(container, ctx);
           } catch (e) {
             showToast(e.message, 'err');
@@ -288,8 +296,8 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
       el('strong', { text: '安装归属（必装 / 可选模组）' }),
       membershipSelect,
       mod.side === 'both'
-        ? el('div', { className: 'callout warn-callout', text: '提示：该模组为双端（both）模组，仅建议将纯客户端模组设为可选；若强制移入可选，玩家未勾选时可能无法进服。' })
-        : el('div', { className: 'field-hint', text: '与「可选下载内容」页实时互通，可随时移入可选模组文件夹或移回必装。' })
+        ? el('div', { className: 'callout warn-callout', text: '提示：该模组为双端模组，仅建议将纯客户端模组设为可选；若移入可选，玩家未勾选时可能无法进服。' })
+        : el('div', { className: 'field-hint', text: '与「可选包」页实时同步，可随时移入可选或移回必装。' })
     ));
 
     // 2. Linked /config/* files with tri-state strategy
@@ -434,7 +442,8 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
       try {
         saveBtn.disabled = true;
         await saveModChanges(false);
-        showToast('已保存模组配置策略并与「配置与特殊文件」页同步', 'ok');
+        showToast('已保存模组与配置文件设置', 'ok');
+        if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
         ctx.emit('configsChanged', { modId });
         drawerHandle.close();
         if (typeof onSaved === 'function') await onSaved();
@@ -442,7 +451,8 @@ async function openModConfigDrawer(modId, groups, ctx, onSaved) {
         if (e.status === 409 && e.code === 'both_side_confirmation_required') {
           openBothSideConfirmModal(mod.display_name || mod.filename, async () => {
             await saveModChanges(true);
-            showToast('已强制将双端模组移入可选模组并保存配置', 'warn');
+            showToast('已强制将双端模组移入可选并保存设置', 'warn');
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
             ctx.emit('configsChanged', { modId });
             drawerHandle.close();
             if (typeof onSaved === 'function') await onSaved();

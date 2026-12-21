@@ -87,6 +87,14 @@ public final class WorkbenchApiHandler {
                 throws IOException, EncryptedKeyStore.KeyStoreUnlockException;
 
         void lockStandaloneKeyA();
+
+        default int businessPort() {
+            return dev.chiffonupdater.server.ServerConfig.DEFAULT_STANDALONE_PORT;
+        }
+
+        default PublicAddressProbeService.ProbeChallenge issueStandaloneProbeChallenge() {
+            return null;
+        }
     }
 
     private final WorkspaceStore store;
@@ -96,6 +104,9 @@ public final class WorkbenchApiHandler {
     private final AdminAuditLogger auditLogger;
     private final ModrinthApiClient customModrinthClient;
     private final ServerStatusProxyService statusProxyService;
+    private final PublicAddressProbeService addressProbeService;
+    private final ModpackImportService modpackImportService;
+    private final LoaderVersionLookupService loaderVersionLookupService;
 
     public WorkbenchApiHandler(
             WorkspaceStore store,
@@ -134,6 +145,13 @@ public final class WorkbenchApiHandler {
         this.auditLogger = Objects.requireNonNull(auditLogger, "auditLogger");
         this.customModrinthClient = customModrinthClient;
         this.statusProxyService = statusProxyService;
+        this.addressProbeService = new PublicAddressProbeService();
+        this.modpackImportService = new ModpackImportService();
+        this.loaderVersionLookupService = new LoaderVersionLookupService();
+    }
+
+    public void close() {
+        modpackImportService.close();
     }
 
     public void handle(HttpExchange exchange, String path, String method, String clientIp) throws IOException {
@@ -156,6 +174,22 @@ public final class WorkbenchApiHandler {
                 }
                 return;
             }
+            if ("/api/workbench/setup/probe-address".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleProbePublicAddress(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/loader-versions".equals(path)) {
+                if ("GET".equalsIgnoreCase(method)) {
+                    handleGetLoaderVersions(exchange);
+                } else {
+                    sendMethodNotAllowed(exchange, "GET");
+                }
+                return;
+            }
             if ("/api/workbench/scan/preview".equals(path)) {
                 if ("POST".equalsIgnoreCase(method)) {
                     handleScanPreview(exchange);
@@ -167,6 +201,30 @@ public final class WorkbenchApiHandler {
             if ("/api/workbench/scan/commit".equals(path)) {
                 if ("POST".equalsIgnoreCase(method)) {
                     handleScanCommit(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/import-pack/analyze".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleImportPackAnalyze(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/import-pack/commit".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleImportPackCommit(exchange, clientIp);
+                } else {
+                    sendMethodNotAllowed(exchange, "POST");
+                }
+                return;
+            }
+            if ("/api/workbench/import-pack/cancel".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    handleImportPackCancel(exchange);
                 } else {
                     sendMethodNotAllowed(exchange, "POST");
                 }
@@ -452,6 +510,8 @@ public final class WorkbenchApiHandler {
             sendError(exchange, 404, "not_found", "Workbench route not found: " + path);
         } catch (ApiErrorException apiEx) {
             sendError(exchange, apiEx.status, apiEx.code, apiEx.getMessage());
+        } catch (ModpackImportService.ModpackImportException mie) {
+            sendError(exchange, mie.httpStatus(), mie.errorCode(), mie.getMessage());
         } catch (WorkspaceStore.BothSideModConfirmationRequiredException bse) {
             Map<String, JsonValue> errObj = new LinkedHashMap<>();
             errObj.put("error", new JsonValue.JsonString("both_side_confirmation_required"));
@@ -609,6 +669,34 @@ public final class WorkbenchApiHandler {
         }
     }
 
+    private void handleGetLoaderVersions(HttpExchange exchange) throws IOException {
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String rawLoader = query.get("loader");
+        String mcVersion = query.get("mc_version");
+        dev.chiffonupdater.core.mod.ModLoaderType loaderType = dev.chiffonupdater.core.mod.ModLoaderType.parse(rawLoader);
+        LoaderVersionLookupService.LookupResult result = loaderVersionLookupService.lookup(loaderType, mcVersion);
+        sendJson(exchange, 200, result.toJson());
+    }
+
+    private void handleProbePublicAddress(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String url = optStr(root, "url", "");
+        String rawMode = optStr(root, "mode", runtime.mode().jsonValue());
+        ServerMode probeMode = "production".equalsIgnoreCase(rawMode) ? ServerMode.PRODUCTION : ServerMode.STANDALONE;
+        PublicAddressProbeService.ProbeChallenge challenge = probeMode == ServerMode.STANDALONE
+                ? runtime.issueStandaloneProbeChallenge()
+                : null;
+        PublicAddressProbeService.ProbeResult result = addressProbeService.probe(
+                url,
+                probeMode,
+                runtime.businessPort(),
+                challenge
+        );
+        auditLogger.record(clientIp, "WORKBENCH_PROBE_ADDRESS", result.ok() ? "SUCCESS" : "CHECK_FAILED",
+                "mode=" + probeMode.jsonValue() + " status=" + result.status());
+        sendJson(exchange, 200, result.toJson());
+    }
+
     private JsonValue.JsonObject buildSetupResponse(WorkspaceModels.WorkspaceState ws) {
         URI effectivePublic = runtime.effectivePublicBaseUrl(ws);
         TrustedKey keyA = runtime.activeKeyAPublicKey();
@@ -643,6 +731,12 @@ public final class WorkbenchApiHandler {
         resp.put("static_pack_dir_configured", new JsonValue.JsonBoolean(runtime.staticPackDir() != null));
         resp.put("workspace_initialized", new JsonValue.JsonBoolean(store.exists()));
         resp.put("current_published_version", WorkspaceModels.strOrNull(runtime.currentPublishedVersion().orElse(null)));
+        resp.put("download_port", JsonValue.JsonNumber.of(runtime.businessPort()));
+        List<JsonValue> ipv4Arr = new ArrayList<>();
+        for (PublicAddressProbeService.LocalIpv4Candidate cand : PublicAddressProbeService.enumerateLocalIpv4Addresses()) {
+            ipv4Arr.add(cand.toJson());
+        }
+        resp.put("local_ipv4_addresses", new JsonValue.JsonArray(ipv4Arr));
         return new JsonValue.JsonObject(resp);
     }
 
@@ -699,6 +793,104 @@ public final class WorkbenchApiHandler {
         resp.put("extra_items_count", JsonValue.JsonNumber.of(committed.extraItems().size()));
         resp.put("dense_directories_count", JsonValue.JsonNumber.of(committed.denseDirectories().size()));
         sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleImportPackAnalyze(HttpExchange exchange, String clientIp) throws IOException {
+        Map<String, String> query = parseQueryParams(exchange.getRequestURI().getRawQuery());
+        String filename = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Filename")),
+                query.get("filename")
+        );
+        if (filename == null) {
+            filename = "modpack.zip";
+        }
+        String mirrorOverride = firstNonBlank(
+                decodeHeaderValue(exchange.getRequestHeaders().getFirst("X-Chiffon-Mirror-Host")),
+                query.get("mirror_host")
+        );
+        Path tmp = streamBodyToTempFile(exchange, store.stagingDir(), WorkspaceStore.MAX_MODPACK_UPLOAD_BYTES, "4096 MB");
+        try {
+            WorkspaceModels.WorkspaceState ws = store.load();
+            ModrinthApiClient mrClient = resolveModrinthClientForImport(ws, mirrorOverride);
+            ModpackImportService.AnalyzeReport report = modpackImportService.analyzeArchive(tmp, filename, store, mrClient);
+            auditLogger.record(clientIp, "WORKBENCH_MODPACK_ANALYZE", "SUCCESS",
+                    "format=" + report.format().wireValue()
+                            + " mr=" + report.modrinthOffloadCount()
+                            + " self=" + report.selfHostedCount()
+                            + " cf_unbundled=" + report.unbundledCurseforgeModCount());
+            sendJson(exchange, 200, report.toJson());
+        } finally {
+            AtomicFileOps.deleteQuietly(tmp);
+        }
+    }
+
+    private void handleImportPackCommit(HttpExchange exchange, String clientIp) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String previewId = reqStr(root, "preview_id");
+        String conflictMode = optStr(root, "conflict_mode", "merge");
+        String mcVersion = optStr(root, "mc_version", null);
+        String loaderType = optStr(root, "loader_type", null);
+        String loaderVersion = root.members().containsKey("loader_version")
+                ? (root.get("loader_version") instanceof JsonValue.JsonString s ? s.value().trim() : "")
+                : null;
+        Integer javaMajor = null;
+        if (root.get("java_major") instanceof JsonValue.JsonNumber n && n.isInteger()) {
+            int jv = n.asIntExact();
+            if (jv > 0 && jv <= 999) {
+                javaMajor = jv;
+            }
+        }
+        String packName = optStr(root, "pack_name", null);
+
+        ModpackImportService.CommitResult result = modpackImportService.commitPreview(
+                previewId,
+                store,
+                new ModpackImportService.CommitOverrides(conflictMode, mcVersion, loaderType, loaderVersion, javaMajor, packName)
+        );
+        WorkspaceModels.WorkspaceState committed = result.state();
+        auditLogger.record(clientIp, "WORKBENCH_MODPACK_COMMIT", "SUCCESS",
+                "mode=" + conflictMode + " mods=" + committed.mods().size() + " configs=" + committed.configs().size());
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString("committed"));
+        resp.put("pack", committed.pack().toJson());
+        resp.put("mods_count", JsonValue.JsonNumber.of(committed.mods().size()));
+        resp.put("configs_count", JsonValue.JsonNumber.of(committed.configs().size()));
+        resp.put("extra_items_count", JsonValue.JsonNumber.of(committed.extraItems().size()));
+        resp.put("dense_directories_count", JsonValue.JsonNumber.of(committed.denseDirectories().size()));
+        resp.put("modrinth_offload_count", JsonValue.JsonNumber.of(result.modrinthOffloadCount()));
+        resp.put("modrinth_offload_bytes", JsonValue.JsonNumber.of(result.modrinthOffloadBytes()));
+        resp.put("self_hosted_count", JsonValue.JsonNumber.of(result.selfHostedCount()));
+        resp.put("self_hosted_bytes", JsonValue.JsonNumber.of(result.selfHostedBytes()));
+        resp.put("unbundled_curseforge_mod_count", JsonValue.JsonNumber.of(result.unbundledCurseforgeModCount()));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private void handleImportPackCancel(HttpExchange exchange) throws IOException {
+        JsonValue.JsonObject root = readJsonBody(exchange, MAX_JSON_BODY_BYTES);
+        String previewId = optStr(root, "preview_id", null);
+        boolean cancelled = modpackImportService.cancelPreview(previewId);
+        Map<String, JsonValue> resp = new LinkedHashMap<>();
+        resp.put("status", new JsonValue.JsonString(cancelled ? "cancelled" : "not_found"));
+        sendJson(exchange, 200, new JsonValue.JsonObject(resp));
+    }
+
+    private ModrinthApiClient resolveModrinthClientForImport(
+            WorkspaceModels.WorkspaceState ws,
+            String mirrorOverride
+    ) {
+        if (customModrinthClient != null) {
+            return customModrinthClient;
+        }
+        String effectiveMirror = (mirrorOverride != null && !mirrorOverride.isBlank())
+                ? mirrorOverride.trim()
+                : ws.setup().modrinthMirrorHost();
+        if (effectiveMirror != null && !effectiveMirror.isBlank()) {
+            return new ModrinthApiClient(ModrinthClientConfig.withMirror(
+                    effectiveMirror,
+                    ws.setup().modrinthRewriteDownloads()
+            ));
+        }
+        return new ModrinthApiClient(ModrinthClientConfig.defaults());
     }
 
     // ==================== 3. Mods & Per-Mod /config/* ====================

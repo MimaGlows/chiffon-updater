@@ -204,6 +204,204 @@ export function loaderDisplayName(loaderType) {
   return '未知';
 }
 
+export function loaderVersionPlaceholder(loaderType) {
+  const key = String(loaderType || 'neoforge').trim().toLowerCase();
+  if (key === 'vanilla') return '原版无需填写加载器版本';
+  if (key === 'fabric') return '例如 0.16.10';
+  if (key === 'forge') return '例如 47.3.0';
+  if (key === 'neoforge') return '例如 21.1.264';
+  return '填写加载器版本号';
+}
+
+const loaderVersionsClientCache = new Map();
+
+/**
+ * Creates a Minecraft-version-linked loader version selector with automatic backend lookup,
+ * client-side caching, and graceful manual-input fallback when offline or custom.
+ */
+export function createLoaderVersionControl({ getMcVersion, getLoaderType, getLoaderVersion, onChange }) {
+  const root = el('div', { className: 'stack-sm' });
+  const selectEl = el('select', { className: 'hidden' });
+  const inputEl = el('input', { type: 'text' });
+  const hintEl = el('div', { className: 'field-hint hidden' });
+  root.appendChild(selectEl);
+  root.appendChild(inputEl);
+  root.appendChild(hintEl);
+
+  let customMode = false;
+  let reqSeq = 0;
+  let debounceTimer = null;
+  let lastData = null;
+
+  function applyVanillaState() {
+    selectEl.classList.add('hidden');
+    inputEl.classList.remove('hidden');
+    inputEl.disabled = true;
+    inputEl.value = '';
+    inputEl.placeholder = loaderVersionPlaceholder('vanilla');
+    hintEl.classList.add('hidden');
+    hintEl.textContent = '';
+  }
+
+  function renderSelectOptions(data) {
+    clearEl(selectEl);
+    const versions = Array.isArray(data && data.versions) ? data.versions : [];
+    const curVal = String(getLoaderVersion() || '').trim();
+    const rec = data && data.recommended ? String(data.recommended) : '';
+    const lat = data && data.latest ? String(data.latest) : '';
+
+    for (const v of versions) {
+      let label = v;
+      if (rec && v === rec) {
+        label += '（推荐）';
+      } else if (lat && v === lat && lat !== rec) {
+        label += '（最新）';
+      }
+      selectEl.appendChild(el('option', { value: v, text: label, selected: !customMode && curVal === v }));
+    }
+    selectEl.appendChild(el('option', {
+      value: '__custom__',
+      text: '手动输入其他版本…',
+      selected: customMode || (curVal !== '' && !versions.includes(curVal))
+    }));
+  }
+
+  function syncUiFromData(data, autoPickRecommended) {
+    const loader = String(getLoaderType() || 'neoforge').trim().toLowerCase();
+    if (loader === 'vanilla') {
+      applyVanillaState();
+      return;
+    }
+    lastData = data;
+    const versions = Array.isArray(data && data.versions) ? data.versions : [];
+    let curVal = String(getLoaderVersion() || '').trim();
+
+    if (versions.length > 0) {
+      if (autoPickRecommended && (!curVal || !versions.includes(curVal))) {
+        const picked = (data && data.recommended) || versions[0];
+        curVal = picked;
+        customMode = false;
+        onChange(picked);
+      } else if (curVal && !versions.includes(curVal)) {
+        customMode = true;
+      }
+
+      renderSelectOptions(data);
+      selectEl.disabled = false;
+      selectEl.classList.remove('hidden');
+
+      inputEl.disabled = false;
+      inputEl.placeholder = loaderVersionPlaceholder(loader);
+      inputEl.value = curVal;
+      inputEl.classList.toggle('hidden', !customMode);
+
+      hintEl.textContent = '已自动匹配 ' + versions.length + ' 个适配 MC ' + (data.mc_version || '') + ' 的 ' + loaderDisplayName(loader) + ' 版本';
+      hintEl.classList.remove('hidden');
+    } else {
+      selectEl.classList.add('hidden');
+      inputEl.disabled = false;
+      inputEl.placeholder = loaderVersionPlaceholder(loader);
+      inputEl.value = curVal;
+      inputEl.classList.remove('hidden');
+      if (data && data.message) {
+        hintEl.textContent = data.message;
+        hintEl.classList.remove('hidden');
+      } else {
+        hintEl.classList.add('hidden');
+      }
+    }
+  }
+
+  selectEl.addEventListener('change', () => {
+    const val = selectEl.value;
+    if (val === '__custom__') {
+      customMode = true;
+      inputEl.classList.remove('hidden');
+      inputEl.focus();
+    } else {
+      customMode = false;
+      inputEl.classList.add('hidden');
+      inputEl.value = val;
+      onChange(val);
+    }
+  });
+
+  inputEl.addEventListener('input', (e) => {
+    onChange(e.target.value.trim());
+  });
+
+  async function refresh(options = {}) {
+    const autoPickRecommended = Boolean(options.autoPickRecommended);
+    const loader = String(getLoaderType() || 'neoforge').trim().toLowerCase();
+    const mc = String(getMcVersion() || '').trim();
+    if (loader === 'vanilla') {
+      applyVanillaState();
+      return;
+    }
+    if (!mc) {
+      selectEl.classList.add('hidden');
+      inputEl.classList.remove('hidden');
+      inputEl.disabled = false;
+      inputEl.value = String(getLoaderVersion() || '').trim();
+      inputEl.placeholder = loaderVersionPlaceholder(loader);
+      hintEl.textContent = '填写 Minecraft 版本后将自动读取支持的加载器版本';
+      hintEl.classList.remove('hidden');
+      return;
+    }
+
+    const cacheKey = loader + '|' + mc.toLowerCase();
+    if (loaderVersionsClientCache.has(cacheKey)) {
+      syncUiFromData(loaderVersionsClientCache.get(cacheKey), autoPickRecommended);
+      return;
+    }
+
+    const mySeq = ++reqSeq;
+    inputEl.disabled = false;
+    inputEl.placeholder = loaderVersionPlaceholder(loader);
+    inputEl.value = String(getLoaderVersion() || '').trim();
+    if (!lastData || !(lastData.versions && lastData.versions.length > 0)) {
+      selectEl.classList.add('hidden');
+      inputEl.classList.remove('hidden');
+    }
+    hintEl.textContent = '正在读取适配 MC ' + mc + ' 的 ' + loaderDisplayName(loader) + ' 版本…';
+    hintEl.classList.remove('hidden');
+
+    try {
+      const data = await apiRequest(
+        '/api/workbench/loader-versions?loader=' + encodeURIComponent(loader) + '&mc_version=' + encodeURIComponent(mc),
+        { method: 'GET' }
+      );
+      if (mySeq !== reqSeq) return;
+      if (data && !data.offline_fallback) {
+        loaderVersionsClientCache.set(cacheKey, data);
+      }
+      syncUiFromData(data, autoPickRecommended);
+    } catch (_) {
+      if (mySeq !== reqSeq) return;
+      syncUiFromData({
+        loader,
+        mc_version: mc,
+        versions: [],
+        offline_fallback: true,
+        message: '暂未能读取官方版本列表，请手动输入加载器版本。'
+      }, false);
+    }
+  }
+
+  function scheduleRefresh(options = {}) {
+    if (debounceTimer !== null) {
+      window.clearTimeout(debounceTimer);
+    }
+    debounceTimer = window.setTimeout(() => {
+      debounceTimer = null;
+      refresh(options);
+    }, 450);
+  }
+
+  refresh({ autoPickRecommended: false });
+  return { root, refresh, scheduleRefresh };
+}
+
 export function isLegacyLowModrinthMcVersion(mcVersion) {
   if (typeof mcVersion !== 'string' || !mcVersion.trim()) return false;
   const parts = mcVersion.trim().split('-')[0].split('.');
@@ -373,4 +571,115 @@ export function downloadTextFile(filename, content, mime = 'text/plain;charset=u
   a.download = filename;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+// ==================== UI Role Profile Preferences (View-Only) ====================
+
+const UI_PROFILE_STORAGE_KEY = 'chiffon_webui_profile_v1';
+
+export const ROLE_DEFINITIONS = [
+  {
+    id: 'casual',
+    label: '普通服主',
+    desc: '装载少量模组与配置，没有独立服务器和域名，只想轻松和朋友联机。',
+    defaultMode: 'standalone',
+    defaultModules: { deepConfig: false, branding: false, advancedOps: false }
+  },
+  {
+    id: 'author',
+    label: '整合包作者（内测分发）',
+    desc: '装载大量模组并深度修改配置，需要面向群友持续内测，暂时没有独立服务器和域名。',
+    defaultMode: 'standalone',
+    defaultModules: { deepConfig: true, branding: false, advancedOps: false }
+  },
+  {
+    id: 'pro',
+    label: '专业服主',
+    desc: '装载大量模组与深度配置，拥有自己的服务器、域名或 CDN，并希望定制品牌外观。',
+    defaultMode: 'production',
+    defaultModules: { deepConfig: true, branding: true, advancedOps: true }
+  },
+  {
+    id: 'custom',
+    label: '自定义体验',
+    desc: '自己选择托管方式，并按需决定界面中默认展开哪些功能。',
+    defaultMode: 'standalone',
+    defaultModules: { deepConfig: false, branding: false, advancedOps: false }
+  }
+];
+
+export function getRoleDefinition(roleId) {
+  return ROLE_DEFINITIONS.find((r) => r.id === roleId) || ROLE_DEFINITIONS[0];
+}
+
+export function getRoleLabel(roleId) {
+  return getRoleDefinition(roleId).label;
+}
+
+export function getDefaultModulesForRole(roleId) {
+  const def = getRoleDefinition(roleId);
+  return Object.assign({}, def.defaultModules);
+}
+
+export function fallbackUiProfileForMode(backendMode) {
+  const isProd = backendMode === 'production';
+  const roleId = isProd ? 'pro' : 'casual';
+  return {
+    role: roleId,
+    mode: isProd ? 'production' : 'standalone',
+    modules: getDefaultModulesForRole(roleId)
+  };
+}
+
+export function loadUiProfile(backendMode) {
+  const fallback = fallbackUiProfileForMode(backendMode);
+  try {
+    const raw = window.localStorage.getItem(UI_PROFILE_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return fallback;
+    const validRole = ROLE_DEFINITIONS.some((r) => r.id === parsed.role) ? parsed.role : fallback.role;
+    const def = getRoleDefinition(validRole);
+    const mode = parsed.mode === 'production' || parsed.mode === 'standalone'
+      ? parsed.mode
+      : (validRole === 'custom' ? fallback.mode : def.defaultMode);
+    const m = parsed.modules && typeof parsed.modules === 'object' ? parsed.modules : def.defaultModules;
+    return {
+      role: validRole,
+      mode,
+      modules: {
+        deepConfig: Boolean(m.deepConfig),
+        branding: Boolean(m.branding),
+        advancedOps: Boolean(m.advancedOps)
+      }
+    };
+  } catch (_) {
+    return fallback;
+  }
+}
+
+export function saveUiProfile(profile) {
+  const validRole = ROLE_DEFINITIONS.some((r) => r.id === (profile && profile.role)) ? profile.role : 'casual';
+  const def = getRoleDefinition(validRole);
+  const mode = (profile && (profile.mode === 'production' || profile.mode === 'standalone'))
+    ? profile.mode
+    : def.defaultMode;
+  const rawMod = (profile && profile.modules && typeof profile.modules === 'object')
+    ? profile.modules
+    : def.defaultModules;
+  const normalized = {
+    role: validRole,
+    mode,
+    modules: {
+      deepConfig: Boolean(rawMod.deepConfig),
+      branding: Boolean(rawMod.branding),
+      advancedOps: Boolean(rawMod.advancedOps)
+    }
+  };
+  try {
+    window.localStorage.setItem(UI_PROFILE_STORAGE_KEY, JSON.stringify(normalized));
+  } catch (_) {
+    // Ignore storage quota/privacy restrictions
+  }
+  return normalized;
 }

@@ -54,6 +54,7 @@ public final class WorkspaceStore {
     public static final long MAX_MOD_UPLOAD_BYTES = 64L * 1024 * 1024;
     public static final long MAX_PACK_ITEM_UPLOAD_BYTES = 256L * 1024 * 1024;
     public static final long MAX_SAVE_UPLOAD_BYTES = 512L * 1024 * 1024;
+    public static final long MAX_MODPACK_UPLOAD_BYTES = 4096L * 1024 * 1024;
     public static final long MAX_LOGO_UPLOAD_BYTES = 4L * 1024 * 1024;
     public static final long MAX_UPDATER_MOD_UPLOAD_BYTES = 32L * 1024 * 1024;
     public static final long MAX_UPDATER_MOD_ASSETS_TOTAL_BYTES = 128L * 1024 * 1024;

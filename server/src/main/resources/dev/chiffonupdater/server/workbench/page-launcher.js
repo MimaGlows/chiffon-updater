@@ -4,6 +4,7 @@ import {
   el,
   isValidHexColor,
   loaderDisplayName,
+  loaderVersionPlaceholder,
   setStylesheetRuleVar,
   showToast,
   suggestJavaMajorForMcVersion
@@ -119,6 +120,21 @@ export async function renderLauncherPage(container, ctx) {
   // ==================== Right Column: Live Launcher Home Card Preview ====================
   function renderPreview() {
     clearEl(previewMount);
+
+    if (!state.enabled) {
+      previewMount.appendChild(el('div', { className: 'card stack-md' },
+        el('div', null,
+          el('h3', { className: 'card-title', text: '启动器首页预览' }),
+          el('p', { className: 'card-desc', text: '开启左侧「启用启动器首页」后，可在这里实时预览展示效果。' })
+        ),
+        el('div', { className: 'empty-state' },
+          el('strong', { text: '启动器首页当前未启用' }),
+          el('span', { text: '勾选左侧开关后，下方设置项与实时预览卡片将同步激活。' })
+        )
+      ));
+      return;
+    }
+
     const safeAccent = isValidHexColor(state.accentColor) ? state.accentColor : '#2563eb';
     const card = el('div', { className: 'launcher-preview-card' });
     setStylesheetRuleVar('.launcher-preview-card', '--launcher-accent', safeAccent);
@@ -130,13 +146,13 @@ export async function renderLauncherPage(container, ctx) {
     }
 
     const brandTitle = state.displayName || pack.name || '我的服务器';
-    const taglineText = state.tagline || '欢迎来到服务器 · Chiffon Launcher 首页展示预览';
+    const taglineText = state.tagline || '欢迎来到服务器 · 启动器首页预览';
     const joinAddr = state.gameHost
       ? (state.gameHost + (state.gamePort && state.gamePort !== '25565' ? (':' + state.gamePort) : ''))
       : '未填写对外进服地址';
 
     // Aggregate latest probe result for live preview pill
-    let previewStatusText = state.statusEnabled ? 'L2 实时状态已启用 (/api/v1/status)' : 'L2 实时状态已关闭';
+    let previewStatusText = state.statusEnabled ? '在线状态查询已开启' : '在线状态查询已关闭';
     let previewStatusOnline = false;
     const primaryTarget = state.targets.find((t) => t.primary && t.enabled) || state.targets.find((t) => t.enabled);
     if (primaryTarget && state.probeResults[primaryTarget.id]) {
@@ -218,7 +234,7 @@ export async function renderLauncherPage(container, ctx) {
       + ' · 频道 ' + (activeProf.channel || 'stable');
 
     body.appendChild(el('div', { className: 'stack-sm' },
-      el('div', { className: 'launcher-preview-section-label', text: '可用服务器频道 (profiles[])' }),
+      el('div', { className: 'launcher-preview-section-label', text: '可用服务器频道' }),
       profBar,
       el('div', { className: 'launcher-preview-prof-meta mono', text: profSummary })
     ));
@@ -242,15 +258,15 @@ export async function renderLauncherPage(container, ctx) {
     }
 
     body.appendChild(el('div', { className: 'launcher-preview-cta-row' },
-      el('span', { className: 'muted-sm', text: 'Key A 签名 L0 · L2 仅展示不决策' }),
+      el('span', { className: 'muted-sm', text: '在线状态仅用于展示，不参与更新校验' }),
       el('button', { type: 'button', className: 'launcher-preview-play-btn', text: '校验并启动游戏', disabled: true })
     ));
     card.appendChild(body);
 
     previewMount.appendChild(el('div', { className: 'card stack-md' },
       el('div', null,
-        el('h3', { className: 'card-title', text: '启动器首页卡片实时预览' }),
-        el('p', { className: 'card-desc', text: '模拟未来 Chiffon Launcher 读取签名 chiffon-launcher.json 与 L2 状态接口后的首页头部效果。' })
+        el('h3', { className: 'card-title', text: '启动器首页预览' }),
+        el('p', { className: 'card-desc', text: '实时预览服务器信息卡片在启动器中的展示效果。' })
       ),
       card
     ));
@@ -326,50 +342,23 @@ export async function renderLauncherPage(container, ctx) {
     return sel;
   }
 
-  leftCol.appendChild(el('div', { className: 'card stack-md' },
-    el('div', { className: 'card-header' },
-      el('div', null,
-        el('h3', { className: 'card-title', text: 'L0 静态服务器首页（chiffon-launcher.json）' }),
-        el('p', {
-          className: 'card-desc',
-          text: '启用后发版将产出 Key A 签名的 chiffon-launcher.json(.sig)，并在 chiffon.json v1 中注入 launcher 指针（对 0.1.x / 0.2.x 旧客户端 100% 向下兼容）。'
-        })
-      ),
-      el('span', {
-        className: state.enabled ? 'badge badge-green' : 'badge badge-neutral',
-        text: state.enabled ? '已启用' : '未启用'
-      })
-    ),
-    isProduction
-      ? el('div', {
-          className: 'callout warn-callout',
-          text: '专业生产模式提醒：chiffon-launcher.json 与 release.json 一致，发版时仅输出至暂存包，由维护者在本机使用 chiffon-updater-tools.jar sign --launcher 离线使用 Key A 签名，服务端绝不保存 Key A 私钥。'
-        })
-      : el('div', {
-          className: 'callout info-callout',
-          text: '单机穿透模式：发布时将自动使用已解锁的本机 Key A 在内存中签名 chiffon-launcher.json(.sig) 并同步注入 /.well-known/chiffon.json。'
-        }),
-    el('div', { className: 'stack-sm' },
-      el('label', { className: 'check-row' },
-        el('input', {
-          type: 'checkbox',
-          checked: state.enabled,
-          onChange: (e) => { state.enabled = e.target.checked; renderPreview(); }
-        }),
-        el('strong', { text: '启用 L0 服务器首页文档（发布时生成 chiffon-launcher.json 与指针）' })
-      ),
-      el('label', { className: 'check-row' },
-        el('input', {
-          type: 'checkbox',
-          checked: state.exposeStatusUrl,
-          onChange: (e) => { state.exposeStatusUrl = e.target.checked; }
-        }),
-        el('span', { text: '在 chiffon-launcher.json 中自动声明 L2 状态接口指针 (/api/v1/status)' })
-      )
+  const l0StatusBadge = el('span', {
+    className: state.enabled ? 'badge badge-green' : 'badge badge-neutral',
+    text: state.enabled ? '已启用' : '未启用'
+  });
+
+  const l0FieldsWrap = el('div', { className: 'stack-md' },
+    el('label', { className: 'check-row' },
+      el('input', {
+        type: 'checkbox',
+        checked: state.exposeStatusUrl,
+        onChange: (e) => { state.exposeStatusUrl = e.target.checked; }
+      }),
+      el('span', { text: '在首页配置中同时声明在线状态查询接口' })
     ),
     el('div', { className: 'split-2' },
       el('div', { className: 'field' },
-        el('label', { text: '服务器唯一标识 (server_id)' }),
+        el('label', { text: '服务器唯一标识' }),
         el('input', {
           type: 'text',
           value: state.serverId,
@@ -378,7 +367,7 @@ export async function renderLauncherPage(container, ctx) {
         })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '服务器展示名称 (display_name)' }),
+        el('label', { text: '服务器展示名称' }),
         el('input', {
           type: 'text',
           value: state.displayName,
@@ -387,29 +376,29 @@ export async function renderLauncherPage(container, ctx) {
         })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '一句话标语 (tagline)' }),
+        el('label', { text: '一句话标语' }),
         el('input', {
           type: 'text',
           value: state.tagline,
-          placeholder: '例如：原味长期公益周目 · 支持 1.21.1 与离线容错',
+          placeholder: '例如：原味长期公益周目',
           onInput: (e) => { state.tagline = e.target.value; renderPreview(); }
         })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '主题强调色 (#RRGGBB)' }),
+        el('label', { text: '主题强调色' }),
         el('div', { className: 'color-row' }, accentPicker, accentHexInput)
       ),
       el('div', { className: 'field' },
-        el('label', { text: '对外进服主机地址 (game_endpoint.host)' }),
+        el('label', { text: '对外进服主机地址' }),
         el('input', {
           type: 'text',
           value: state.gameHost,
-          placeholder: '例如 play.example.com（对外展示的玩家进服域名/IP）',
+          placeholder: '例如 play.example.com',
           onInput: (e) => { state.gameHost = e.target.value.trim(); renderPreview(); }
         })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '对外进服端口 (game_endpoint.port)' }),
+        el('label', { text: '对外进服端口' }),
         el('input', {
           type: 'number',
           min: '1',
@@ -420,7 +409,7 @@ export async function renderLauncherPage(container, ctx) {
       )
     ),
     el('div', { className: 'field' },
-      el('label', { text: '服务器简介 (description)' }),
+      el('label', { text: '服务器简介' }),
       el('textarea', {
         value: state.description,
         placeholder: '向新玩家介绍你的服务器特色、开荒时间或社群氛围…',
@@ -429,16 +418,78 @@ export async function renderLauncherPage(container, ctx) {
     ),
     el('div', { className: 'split-2' },
       el('div', { className: 'field' },
-        el('label', { text: '图标 URL (icon_url)' }),
+        el('label', { text: '图标地址' }),
         iconUrlInput,
         makeAssetPicker(iconUrlInput, (v) => { state.iconUrl = v; })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '首页横幅头图 URL (banner_url)' }),
+        el('label', { text: '首页横幅头图地址' }),
         bannerUrlInput,
         makeAssetPicker(bannerUrlInput, (v) => { state.bannerUrl = v; })
       )
     )
+  );
+
+  let linksCardEl = null;
+  let profilesCardEl = null;
+
+  function applySectionDisabled(sectionNode, disabled) {
+    if (!sectionNode) return;
+    sectionNode.classList.toggle('is-disabled-section', disabled);
+    sectionNode.querySelectorAll('input, select, textarea, button').forEach((ctrl) => {
+      ctrl.disabled = disabled;
+    });
+  }
+
+  function syncL0EnabledState() {
+    l0StatusBadge.className = state.enabled ? 'badge badge-green' : 'badge badge-neutral';
+    l0StatusBadge.textContent = state.enabled ? '已启用' : '未启用';
+    applySectionDisabled(l0FieldsWrap, !state.enabled);
+    if (state.enabled) {
+      if (linksCardEl) linksCardEl.classList.remove('is-disabled-section');
+      if (profilesCardEl) profilesCardEl.classList.remove('is-disabled-section');
+      applySectionDisabled(linksCardEl, false);
+      applySectionDisabled(profilesCardEl, false);
+      renderProfiles();
+    } else {
+      applySectionDisabled(linksCardEl, true);
+      applySectionDisabled(profilesCardEl, true);
+    }
+    renderPreview();
+  }
+
+  leftCol.appendChild(el('div', { className: 'card stack-md' },
+    el('div', { className: 'card-header' },
+      el('div', null,
+        el('h3', { className: 'card-title', text: '启动器首页信息' }),
+        el('p', {
+          className: 'card-desc',
+          text: '启用后发版将同时生成启动器首页展示信息；未启用时不会输出相关文件。'
+        })
+      ),
+      l0StatusBadge
+    ),
+    el('details', { className: 'subcard details-card' },
+      el('summary', { text: '了解更多：签名与发布方式' }),
+      el('div', {
+        className: 'details-body muted-sm',
+        text: isProduction
+          ? '专业生产模式下，首页文档会随待签名发布包一起导出，由本机工具使用 --launcher 离线签名。'
+          : '单机穿透模式下，发布新版本时会自动使用本机发版保护完成签名。'
+      })
+    ),
+    el('label', { className: 'check-row' },
+      el('input', {
+        type: 'checkbox',
+        checked: state.enabled,
+        onChange: (e) => {
+          state.enabled = e.target.checked;
+          syncL0EnabledState();
+        }
+      }),
+      el('strong', { text: '启用启动器首页' })
+    ),
+    l0FieldsWrap
   ));
 
   // ==================== Left Column Card 2: Links & Banners ====================
@@ -465,15 +516,15 @@ export async function renderLauncherPage(container, ctx) {
         ),
         el('div', { className: 'grid-3' },
           el('div', { className: 'field' },
-            el('label', { text: '标识 (id)' }),
+            el('label', { text: '标识' }),
             el('input', { type: 'text', value: lk.id || '', placeholder: 'wiki', onInput: (e) => { lk.id = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '显示名称 (label)' }),
+            el('label', { text: '显示名称' }),
             el('input', { type: 'text', value: lk.label || '', placeholder: '服务器 Wiki', onInput: (e) => { lk.label = e.target.value; renderPreview(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '跳转地址（强制 https://）' }),
+            el('label', { text: '跳转地址（需 https://）' }),
             el('input', { type: 'url', value: lk.url || '', placeholder: 'https://wiki.example.com', onInput: (e) => { lk.url = e.target.value.trim(); } })
           )
         )
@@ -504,35 +555,35 @@ export async function renderLauncherPage(container, ctx) {
         ),
         el('div', { className: 'split-2' },
           el('div', { className: 'field' },
-            el('label', { text: '标识 (id)' }),
+            el('label', { text: '标识' }),
             el('input', { type: 'text', value: b.id || '', placeholder: 'season-3', onInput: (e) => { b.id = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '标题 (title)' }),
+            el('label', { text: '标题' }),
             el('input', { type: 'text', value: b.title || '', placeholder: '第三周目启航活动', onInput: (e) => { b.title = e.target.value; renderPreview(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '副标题 (subtitle)' }),
+            el('label', { text: '副标题' }),
             el('input', { type: 'text', value: b.subtitle || '', placeholder: '双倍建筑赛现已开启', onInput: (e) => { b.subtitle = e.target.value; renderPreview(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '图片 URL (image_url)' }),
+            el('label', { text: '图片地址' }),
             el('input', { type: 'url', value: b.image_url || '', placeholder: 'https://dl.example.com/banner.webp', onInput: (e) => { b.image_url = e.target.value.trim(); } })
           )
         ),
         el('div', { className: 'field' },
-          el('label', { text: '点击跳转链接（可选，强制 https://）' }),
+          el('label', { text: '点击跳转链接（可选，需 https://）' }),
           el('input', { type: 'url', value: b.link_url || '', placeholder: 'https://example.com/events', onInput: (e) => { b.link_url = e.target.value.trim(); } })
         )
       ));
     });
   }
 
-  leftCol.appendChild(el('div', { className: 'card stack-md' },
+  linksCardEl = el('div', { className: 'card stack-md' },
     el('div', { className: 'card-header' },
       el('div', null,
         el('h3', { className: 'card-title', text: '社群外链与首页活动轮播' }),
-        el('p', { className: 'card-desc', text: '所有第三方跳转链接（links[].url、banners[].link_url）均强制要求 https:// 并经客户端 UrlValidator 校验。' })
+        el('p', { className: 'card-desc', text: '添加官网、Wiki 或活动横幅，所有外部跳转链接需使用 https://。' })
       ),
       el('div', { className: 'row' },
         el('button', {
@@ -548,7 +599,7 @@ export async function renderLauncherPage(container, ctx) {
         el('button', {
           type: 'button',
           className: 'btn btn-sm btn-soft',
-          text: '+ 添加轮播 Banner',
+          text: '+ 添加活动横幅',
           onClick: () => {
             state.banners.push({ id: 'banner-' + (state.banners.length + 1), title: '', subtitle: '', image_url: '', link_url: '' });
             renderBanners();
@@ -557,11 +608,12 @@ export async function renderLauncherPage(container, ctx) {
         })
       )
     ),
-    el('strong', { text: '社群外链 (links[])' }),
+    el('strong', { text: '社群外链' }),
     linksMount,
-    el('strong', { text: '首页活动轮播 (banners[])' }),
+    el('strong', { text: '首页活动轮播' }),
     bannersMount
-  ));
+  );
+  leftCol.appendChild(linksCardEl);
 
   // ==================== Left Column Card 3: Multi-Profile Manager ====================
   function syncDefaultProfileFromWorkspace() {
@@ -645,7 +697,7 @@ export async function renderLauncherPage(container, ctx) {
         ),
         el('div', { className: 'grid-3' },
           el('div', { className: 'field' },
-            el('label', { text: 'Profile ID *' }),
+            el('label', { text: '频道标识 *' }),
             el('input', { type: 'text', value: p.id, placeholder: 'main / beta / event', onInput: (e) => { p.id = e.target.value.trim(); renderPreview(); } })
           ),
           el('div', { className: 'field' },
@@ -653,17 +705,17 @@ export async function renderLauncherPage(container, ctx) {
             el('input', { type: 'text', value: p.name, placeholder: '正式服 / 测试服', onInput: (e) => { p.name = e.target.value; renderPreview(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '发布通道 (channel)' }),
+            el('label', { text: '发布通道' }),
             el('input', { type: 'text', value: p.channel, placeholder: 'stable / beta', onInput: (e) => { p.channel = e.target.value.trim(); renderPreview(); } })
           )
         ),
         el('div', { className: 'split-2' },
           el('div', { className: 'field' },
-            el('label', { text: '清单地址 (release_url) *' }),
+            el('label', { text: '清单地址 *' }),
             el('input', { type: 'url', value: p.release_url, placeholder: 'https://dl.example.com/pack/release.json', onInput: (e) => { p.release_url = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '握手地址 (verify_url，可选)' }),
+            el('label', { text: '握手地址（可选）' }),
             el('input', { type: 'url', value: p.verify_url, placeholder: 'https://hs.example.com/pack/handshake', onInput: (e) => { p.verify_url = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
@@ -675,8 +727,11 @@ export async function renderLauncherPage(container, ctx) {
             el('div', { className: 'row' },
               el('select', {
                 onChange: (e) => {
-                  p.loader_type = e.target.value;
-                  if (p.loader_type === 'vanilla') p.loader_version = '';
+                  const nextL = e.target.value;
+                  if (nextL !== p.loader_type) {
+                    p.loader_type = nextL;
+                    p.loader_version = '';
+                  }
                   renderProfiles();
                   renderPreview();
                 }
@@ -690,14 +745,14 @@ export async function renderLauncherPage(container, ctx) {
                 type: 'text',
                 value: p.loader_type === 'vanilla' ? '' : p.loader_version,
                 disabled: p.loader_type === 'vanilla',
-                placeholder: '版本号',
+                placeholder: loaderVersionPlaceholder(p.loader_type),
                 onInput: (e) => { p.loader_version = e.target.value.trim(); renderPreview(); }
               })
             )
           ),
           el('div', { className: 'field' },
-            el('label', { text: '独立进服地址 host（可选）' }),
-            el('input', { type: 'text', value: p.game_host, placeholder: '留空继承顶层进服地址', onInput: (e) => { p.game_host = e.target.value.trim(); } })
+            el('label', { text: '独立进服地址（可选）' }),
+            el('input', { type: 'text', value: p.game_host, placeholder: '留空继承上方进服地址', onInput: (e) => { p.game_host = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
             el('label', { text: '独立进服端口 / 推荐 Java' }),
@@ -711,18 +766,18 @@ export async function renderLauncherPage(container, ctx) {
     });
   }
 
-  leftCol.appendChild(el('div', { className: 'card stack-md' },
+  profilesCardEl = el('div', { className: 'card stack-md' },
     el('div', { className: 'card-header' },
       el('div', null,
-        el('h3', { className: 'card-title', text: '多频道 Profile 管理（profiles[]）' }),
-        el('p', { className: 'card-desc', text: '允许同一服务器身份下挂载正式服、测试服、活动服等多个独立整合包通道，支持混搭 1.7.10 / 1.20.1 / 1.21.1 不同时代实例。' })
+        el('h3', { className: 'card-title', text: '多频道管理' }),
+        el('p', { className: 'card-desc', text: '可在同一服务器下挂载正式服、测试服或活动服等多个整合包通道。' })
       ),
       el('div', { className: 'row' },
         el('button', { type: 'button', className: 'btn btn-sm btn-soft', text: '同步当前工作区为默认', onClick: syncDefaultProfileFromWorkspace }),
         el('button', {
           type: 'button',
           className: 'btn btn-sm btn-primary',
-          text: '+ 添加频道 Profile',
+          text: '+ 添加频道',
           onClick: () => {
             state.profiles.push({
               id: 'channel-' + (state.profiles.length + 1),
@@ -745,15 +800,16 @@ export async function renderLauncherPage(container, ctx) {
       )
     ),
     profilesMount
-  ));
+  );
+  leftCol.appendChild(profilesCardEl);
 
-  // ==================== Left Column Card 4: L2 Real-Time Status Proxy (/api/v1/status) ====================
+  // ==================== Left Column Card 4: Online Status Query (Experimental) ====================
   function renderTargets() {
     clearEl(targetsMount);
     if (state.targets.length === 0) {
       targetsMount.appendChild(el('div', {
         className: 'empty-state',
-        text: '暂未配置 SLP 游戏服探测目标。添加后公网 /api/v1/status 将按静态白名单定时探测并缓存返回人数与延迟。'
+        text: '暂未添加服务器地址'
       }));
       return;
     }
@@ -821,8 +877,8 @@ export async function renderLauncherPage(container, ctx) {
       targetsMount.appendChild(el('div', { className: 'subcard stack-sm' },
         el('div', { className: 'row-between' },
           el('div', { className: 'row' },
-            el('strong', { text: '探测目标 #' + (idx + 1) }),
-            t.primary ? el('span', { className: 'badge badge-blue', text: '主入口 (Primary)' }) : null,
+            el('strong', { text: '服务器地址 #' + (idx + 1) }),
+            t.primary ? el('span', { className: 'badge badge-blue', text: '主入口' }) : null,
             !t.enabled ? el('span', { className: 'badge badge-neutral', text: '已停用' }) : null
           ),
           el('div', { className: 'row' },
@@ -841,7 +897,7 @@ export async function renderLauncherPage(container, ctx) {
         ),
         el('div', { className: 'split-2' },
           el('div', { className: 'field' },
-            el('label', { text: '目标 ID (公开过滤键) *' }),
+            el('label', { text: '目标标识 *' }),
             el('input', { type: 'text', value: t.id, placeholder: 'proxy / survival-1', onInput: (e) => { t.id = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
@@ -849,22 +905,22 @@ export async function renderLauncherPage(container, ctx) {
             el('input', { type: 'text', value: t.name, placeholder: '主群组入口 / 生存一区', onInput: (e) => { t.name = e.target.value; } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: '后端主机 (仅服务端使用，绝不外泄) *' }),
+            el('label', { text: '后端服务器地址（仅服务端使用）*' }),
             el('input', { type: 'text', value: t.host, placeholder: '127.0.0.1 或内网 IP', onInput: (e) => { t.host = e.target.value.trim(); } })
           ),
           el('div', { className: 'field' },
-            el('label', { text: 'Minecraft SLP 端口 *' }),
+            el('label', { text: '游戏服端口 *' }),
             el('input', { type: 'number', min: '1', max: '65535', value: t.port, placeholder: '25565', onInput: (e) => { t.port = e.target.value.trim(); } })
           )
         ),
         el('div', { className: 'row' },
           el('label', { className: 'check-row' },
             el('input', { type: 'checkbox', checked: !!t.enabled, onChange: (e) => { t.enabled = e.target.checked; renderTargets(); renderPreview(); } }),
-            el('span', { text: '启用探测' })
+            el('span', { text: '启用查询' })
           ),
           el('label', { className: 'check-row' },
             el('input', { type: 'checkbox', checked: !!t.primary, onChange: (e) => { t.primary = e.target.checked; renderTargets(); renderPreview(); } }),
-            el('span', { text: '标记为主入口（Velocity 群组仅汇总主入口人数，避免代理与子服重复累加）' })
+            el('span', { text: '标记为主入口（多子服群组仅汇总主入口人数）' })
           )
         ),
         diagBox
@@ -875,13 +931,13 @@ export async function renderLauncherPage(container, ctx) {
   leftCol.appendChild(el('div', { className: 'card stack-md' },
     el('div', { className: 'card-header' },
       el('div', null,
-        el('h3', { className: 'card-title', text: 'L2 实时状态代理（/api/v1/status）与本机诊断' }),
-        el('p', { className: 'card-desc', text: '内置按目标隔离的 TTL 缓存 + 并发 Single-Flight 合并，保护后端游戏服不被高频探测打穿；维护模式开启时自动覆盖状态。' })
+        el('h3', { className: 'card-title', text: '在线状态查询（实验性）' }),
+        el('p', { className: 'card-desc', text: '定时查询游戏服在线人数与延迟并缓存，避免高频请求直接打到游戏服。' })
       ),
       el('button', {
         type: 'button',
         className: 'btn btn-sm btn-primary',
-        text: '+ 添加探测目标',
+        text: '+ 添加服务器地址',
         onClick: () => {
           state.targets.push({
             id: state.targets.length === 0 ? 'main' : ('node-' + (state.targets.length + 1)),
@@ -897,8 +953,8 @@ export async function renderLauncherPage(container, ctx) {
       })
     ),
     el('div', {
-      className: 'callout danger-callout',
-      text: '安全红线：L2 状态接口严格标注 advisory_only=true（无签名），仅用于启动器首页人数/MOTD/延迟展示，永不参与版本裁决或文件更新；公网 /api/v1/status 绝不接受客户端任意 host/port 参数，且响应体绝不泄露任何后端内网主机与端口。'
+      className: 'callout info-callout',
+      text: '状态接口仅用于展示在线人数与延迟，不参与更新校验。'
     }),
     el('div', { className: 'split-2' },
       el('label', { className: 'check-row' },
@@ -907,10 +963,10 @@ export async function renderLauncherPage(container, ctx) {
           checked: state.statusEnabled,
           onChange: (e) => { state.statusEnabled = e.target.checked; renderPreview(); }
         }),
-        el('strong', { text: '启用公网 /api/v1/status 状态聚合代理' })
+        el('strong', { text: '启用在线状态查询接口' })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '状态内存缓存 TTL（5 ~ 120 秒，默认 20 秒）' }),
+        el('label', { text: '状态缓存时长（5 ~ 120 秒，默认 20 秒）' }),
         el('input', {
           type: 'number',
           min: '5',
@@ -930,7 +986,7 @@ export async function renderLauncherPage(container, ctx) {
   const saveBtn = el('button', {
     type: 'button',
     className: 'btn btn-primary',
-    text: '保存 L0 首页与 L2 状态代理配置',
+    text: '保存启动器首页与状态设置',
     onClick: async () => {
       if (!isValidHexColor(state.accentColor)) {
         showToast('主题强调色格式必须为 #RRGGBB（例如 #2563eb）', 'err');
@@ -1059,7 +1115,8 @@ export async function renderLauncherPage(container, ctx) {
             }
           }
         });
-        showToast('L0 服务器首页与 L2 状态代理配置已保存（下次发版自动生效，状态缓存已即时刷新）', 'ok');
+        showToast('启动器首页与在线状态设置已保存', 'ok');
+        if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('launcher');
         await renderLauncherPage(container, ctx);
       } catch (e) {
         showToast(e.message, 'err');
@@ -1075,5 +1132,5 @@ export async function renderLauncherPage(container, ctx) {
   renderBanners();
   renderProfiles();
   renderTargets();
-  renderPreview();
+  syncL0EnabledState();
 }

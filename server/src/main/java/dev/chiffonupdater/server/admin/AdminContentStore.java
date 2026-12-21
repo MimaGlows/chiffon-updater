@@ -44,6 +44,7 @@ public final class AdminContentStore {
     public static final long MAX_PW_TOML_UPLOAD_BYTES = 2L * 1024 * 1024;
     public static final int MAX_MODS = 500;
     public static final int MAX_CUSTOM_CLAUSE_BYTES = 8 * 1024;
+    public static final int MAX_POLICY_DOCUMENT_BYTES = 32 * 1024;
 
     private static final Pattern SAFE_ID_PATTERN = Pattern.compile("^[a-z0-9-]{4,48}$");
     private static final Set<String> VALID_MOD_TARGETS = Set.of("both", "client", "server");
@@ -318,6 +319,14 @@ public final class AdminContentStore {
     }
 
     public PolicyDocument generateAndSavePolicy(PolicyInput rawInput) throws IOException {
+        return generateAndSavePolicy(rawInput, Map.of(), Map.of());
+    }
+
+    public PolicyDocument generateAndSavePolicy(
+            PolicyInput rawInput,
+            Map<String, String> termsOverrides,
+            Map<String, String> privacyOverrides
+    ) throws IOException {
         Objects.requireNonNull(rawInput, "rawInput");
         String packName = requireBoundedText(rawInput.packName(), "pack_name", 128);
         String operatorName = requireBoundedText(rawInput.operatorName(), "operator_name", 128);
@@ -349,10 +358,12 @@ public final class AdminContentStore {
         Map<String, String> terms = new LinkedHashMap<>();
         terms.put("zh_cn", renderTermsZh(clean));
         terms.put("en_us", renderTermsEn(clean));
+        applyPolicyTextOverrides(terms, termsOverrides, "terms");
 
         Map<String, String> privacy = new LinkedHashMap<>();
         privacy.put("zh_cn", renderPrivacyZh(clean));
         privacy.put("en_us", renderPrivacyEn(clean));
+        applyPolicyTextOverrides(privacy, privacyOverrides, "privacy");
 
         PolicyDocument doc = new PolicyDocument(clean, terms, privacy, Instant.now(clock).toString());
         synchronized (lock) {
@@ -360,6 +371,32 @@ public final class AdminContentStore {
             AtomicFileOps.writeAtomically(policyFile, JsonWriter.writePrettyBytes(doc.toAdminJson()));
         }
         return doc;
+    }
+
+    private static void applyPolicyTextOverrides(
+            Map<String, String> target,
+            Map<String, String> overrides,
+            String fieldName
+    ) {
+        if (overrides == null || overrides.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, String> e : overrides.entrySet()) {
+            String locale = e.getKey();
+            String text = e.getValue();
+            if (locale == null || locale.isBlank() || text == null || text.isBlank()) {
+                continue;
+            }
+            String cleanLocale = locale.trim().toLowerCase(Locale.ROOT);
+            if (!cleanLocale.matches("^[a-z0-9_-]{2,16}$")) {
+                throw new IllegalArgumentException("Invalid locale key in " + fieldName + ": " + locale);
+            }
+            String normalized = text.replace("\r\n", "\n").trim();
+            if (normalized.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_DOCUMENT_BYTES) {
+                throw new IllegalArgumentException(fieldName + "." + cleanLocale + " exceeds 32 KB limit");
+            }
+            target.put(cleanLocale, normalized);
+        }
     }
 
     public void clearPolicy() throws IOException {

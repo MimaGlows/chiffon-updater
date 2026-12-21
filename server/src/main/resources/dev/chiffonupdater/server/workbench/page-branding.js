@@ -1,6 +1,7 @@
 import {
   apiRequest,
   clearEl,
+  createLoaderVersionControl,
   el,
   isValidHexColor,
   loaderDisplayName,
@@ -299,7 +300,7 @@ export async function renderBrandingPage(container, ctx) {
       );
 
       const footer = el('div', { className: 'preview-footer' },
-        el('span', { text: 'Chiffon Updater Ver 0.3.0' }),
+        el('span', { text: 'Chiffon Updater' }),
         el('span', { text: '© 2026 MimaGlows' })
       );
 
@@ -388,6 +389,7 @@ export async function renderBrandingPage(container, ctx) {
           if (slot === 'icon') state.iconRel = up.asset_rel_path;
           if (slot === 'slideshow') state.slides.push(up.asset_rel_path);
           showToast('图片上传成功：' + file.name, 'ok');
+          if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('branding');
           renderBgSection();
           renderPreview();
         } catch (e) {
@@ -405,12 +407,11 @@ export async function renderBrandingPage(container, ctx) {
     className: 'field-hint',
     text: '留空将按 MC 版本自动建议：Java ' + suggestJavaMajorForMcVersion(state.mcVersion)
   });
-  const loaderVerInput = el('input', {
-    type: 'text',
-    value: state.loaderType === 'vanilla' ? '' : state.loaderVersion,
-    disabled: state.loaderType === 'vanilla',
-    placeholder: state.loaderType === 'vanilla' ? '原版无需填写加载器版本' : '如 21.1.264 / 47.3.0 / 0.16.10',
-    onInput: (e) => { state.loaderVersion = e.target.value.trim(); }
+  const loaderVerCtrl = createLoaderVersionControl({
+    getMcVersion: () => state.mcVersion,
+    getLoaderType: () => state.loaderType,
+    getLoaderVersion: () => state.loaderVersion,
+    onChange: (val) => { state.loaderVersion = val; }
   });
   const javaMajorInput = el('input', {
     type: 'number',
@@ -426,8 +427,8 @@ export async function renderBrandingPage(container, ctx) {
 
   leftCol.appendChild(el('div', { className: 'card stack-md' },
     el('div', null,
-      el('h3', { className: 'card-title', text: '整合包基本信息、运行环境与品牌标识' }),
-      el('p', { className: 'card-desc', text: '支持任意 Minecraft 版本（1.7.10 / 1.20.1 / 1.21.1 / 26.x 等）与全加载器声明；品牌图片仅支持 PNG / JPG / WEBP，严禁 SVG。' })
+      el('h3', { className: 'card-title', text: '整合包信息与品牌标识' }),
+      el('p', { className: 'card-desc', text: '配置名称、目标 Minecraft 版本、加载器与品牌图片（支持 PNG / JPG / WEBP）。' })
     ),
     el('div', { className: 'split-2' },
       el('div', { className: 'field' },
@@ -439,7 +440,7 @@ export async function renderBrandingPage(container, ctx) {
         el('input', { type: 'text', value: state.version, onInput: (e) => { state.version = e.target.value; renderPreview(); } })
       ),
       el('div', { className: 'field' },
-        el('label', { text: 'Minecraft 版本（任意版本）' }),
+        el('label', { text: 'Minecraft 版本' }),
         el('input', {
           type: 'text',
           value: state.mcVersion,
@@ -449,24 +450,24 @@ export async function renderBrandingPage(container, ctx) {
             const suggested = suggestJavaMajorForMcVersion(state.mcVersion);
             javaHintEl.textContent = '留空将按 MC 版本自动建议：Java ' + suggested;
             javaMajorInput.placeholder = '自动：Java ' + suggested;
+            loaderVerCtrl.scheduleRefresh({ autoPickRecommended: true });
             renderPreview();
+          },
+          onBlur: () => {
+            loaderVerCtrl.refresh({ autoPickRecommended: true });
           }
         })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '加载器类型 (loader.type)' }),
+        el('label', { text: '加载器类型' }),
         el('select', {
           onChange: (e) => {
-            state.loaderType = e.target.value;
-            const isVanilla = state.loaderType === 'vanilla';
-            loaderVerInput.disabled = isVanilla;
-            if (isVanilla) {
+            const nextLoader = e.target.value;
+            if (nextLoader !== state.loaderType) {
+              state.loaderType = nextLoader;
               state.loaderVersion = '';
-              loaderVerInput.value = '';
-              loaderVerInput.placeholder = '原版无需填写加载器版本';
-            } else {
-              loaderVerInput.placeholder = '如 21.1.264 / 47.3.0 / 0.16.10';
             }
+            loaderVerCtrl.refresh({ autoPickRecommended: true });
             renderPreview();
           }
         },
@@ -477,11 +478,11 @@ export async function renderBrandingPage(container, ctx) {
         )
       ),
       el('div', { className: 'field' },
-        el('label', { text: '加载器版本 (loader.version)' }),
-        loaderVerInput
+        el('label', { text: '加载器版本' }),
+        loaderVerCtrl.root
       ),
       el('div', { className: 'field' },
-        el('label', { text: '推荐 Java 主版本 (java_major)' }),
+        el('label', { text: '推荐 Java 主版本' }),
         javaMajorInput,
         javaHintEl
       ),
@@ -490,7 +491,7 @@ export async function renderBrandingPage(container, ctx) {
         el('input', { type: 'text', value: state.maintainer, onInput: (e) => { state.maintainer = e.target.value; renderPreview(); } })
       ),
       el('div', { className: 'field' },
-        el('label', { text: '主题强调色 (#RRGGBB)' }),
+        el('label', { text: '主题强调色' }),
         el('div', { className: 'color-row' }, accentColorPicker, accentHexInput)
       )
     ),
@@ -501,13 +502,16 @@ export async function renderBrandingPage(container, ctx) {
   ));
 
   // ---------- Left Column Card 2: Background Mode & Conditional FFmpeg / MCEF ----------
+  const profile = (ctx && typeof ctx.getUiProfile === 'function') ? ctx.getUiProfile() : null;
+  const brandingExpanded = Boolean(profile && profile.modules && profile.modules.branding);
+
   const bgDynamicMount = el('div', { className: 'stack-md' });
-  const bgCard = el('div', { className: 'card stack-md' },
-    el('div', null,
-      el('h3', { className: 'card-title', text: '加载屏背景模式' }),
-      el('p', { className: 'card-desc', text: '根据你选择的背景类型自动展开对应的托管组件，无需手动配置复杂运行时。' })
-    ),
-    bgDynamicMount
+  const bgCard = el('details', { className: 'card details-card', open: brandingExpanded },
+    el('summary', { text: '加载屏背景模式' }),
+    el('div', { className: 'details-body stack-md' },
+      el('p', { className: 'card-desc', text: '根据你选择的背景类型自动展开对应设置，无需手动配置复杂运行时。' }),
+      bgDynamicMount
+    )
   );
   leftCol.appendChild(bgCard);
 
@@ -615,20 +619,23 @@ export async function renderBrandingPage(container, ctx) {
           renderBgSection();
         }
       },
-        el('option', { value: 'local_html', text: '随包本地 HTML（local_html）', selected: state.webMode === 'local_html' }),
-        el('option', { value: 'remote_url', text: '远端 HTTPS 页面（remote_url）', selected: state.webMode === 'remote_url' })
+        el('option', { value: 'local_html', text: '随包本地网页', selected: state.webMode === 'local_html' }),
+        el('option', { value: 'remote_url', text: '远端 HTTPS 网页', selected: state.webMode === 'remote_url' })
       );
 
       bgDynamicMount.appendChild(el('div', { className: 'subcard stack-sm' },
-        el('strong', { text: 'MCEF 自动托管与防崩保护（仅交互网页模式展开）' }),
-        el('div', {
-          className: 'callout info-callout',
-          text: 'Chiffon 客户端已内置 MCEF 极早期自愈与省电降级：未安装 MCEF、加载超时 >2 秒、开启省电模式或核心库被杀毒软件误删时，均会自动安全回退至幻灯片背景，绝不导致进服崩溃。'
-        }),
+        el('strong', { text: '交互网页背景设置' }),
+        el('details', { className: 'details-card' },
+          el('summary', { text: '了解更多：网页背景自动回退说明' }),
+          el('div', {
+            className: 'details-body muted-sm',
+            text: '若玩家未安装 MCEF、加载超时或开启省电模式，客户端会自动回退至幻灯片背景，不会影响进服。'
+          })
+        ),
         el('div', { className: 'split-2' },
           el('div', { className: 'field' }, el('label', { text: '网页加载方式' }), webModeSel),
           el('div', { className: 'field' },
-            el('label', { text: '帧率上限 (5~60 FPS)' }),
+            el('label', { text: '帧率上限（5~60 FPS）' }),
             el('input', {
               type: 'number',
               min: '5',
@@ -640,7 +647,7 @@ export async function renderBrandingPage(container, ctx) {
         ),
         state.webMode === 'local_html'
           ? el('div', { className: 'field' },
-              el('label', { text: '本地入口 HTML 路径（相对 config/chiffon-updater/）' }),
+              el('label', { text: '本地入口 HTML 路径' }),
               el('input', {
                 type: 'text',
                 value: state.webEntry,
@@ -666,7 +673,7 @@ export async function renderBrandingPage(container, ctx) {
           el('span', { text: '默认静音播放（推荐开启，避免惊扰玩家）' })
         ),
         el('div', { className: 'field' },
-          el('label', { text: 'MCEF 运行时托管清单 JSON（mcef_runtime，可选）' }),
+          el('label', { text: 'MCEF 运行时托管清单 JSON（可选）' }),
           el('textarea', {
             className: 'mono',
             value: state.mcefJsonText,
@@ -679,53 +686,53 @@ export async function renderBrandingPage(container, ctx) {
   renderBgSection();
 
   // ---------- Left Column Card 3: Terms & Privacy Agreement ----------
-  leftCol.appendChild(el('div', { className: 'card stack-md' },
-    el('div', null,
-      el('h3', { className: 'card-title', text: '服务条款与隐私政策（首次启动确认）' }),
-      el('p', { className: 'card-desc', text: '开启后，玩家首次下载整合包前需阅读并同意以下条款，版本升级时会自动重新弹出确认。' })
-    ),
-    el('label', { className: 'check-row' },
-      el('input', {
-        type: 'checkbox',
-        checked: state.agEnabled,
-        onChange: (e) => { state.agEnabled = e.target.checked; renderPreview(); }
-      }),
-      el('span', { text: '启用首次启动「使用条款与隐私政策」确认弹窗' })
-    ),
-    el('div', { className: 'split-2' },
-      el('div', { className: 'field' },
-        el('label', { text: '条款版本号' }),
-        el('input', { type: 'text', value: state.agVersion, onInput: (e) => { state.agVersion = e.target.value; renderPreview(); } })
+  leftCol.appendChild(el('details', { className: 'card details-card', open: brandingExpanded },
+    el('summary', { text: '服务条款与隐私政策（首次启动确认）' }),
+    el('div', { className: 'details-body stack-md' },
+      el('p', { className: 'card-desc', text: '开启后，玩家首次下载整合包前需阅读并同意以下条款，版本升级时会自动重新弹出确认。' }),
+      el('label', { className: 'check-row' },
+        el('input', {
+          type: 'checkbox',
+          checked: state.agEnabled,
+          onChange: (e) => { state.agEnabled = e.target.checked; renderPreview(); }
+        }),
+        el('span', { text: '启用首次启动「使用条款与隐私政策」确认弹窗' })
+      ),
+      el('div', { className: 'split-2' },
+        el('div', { className: 'field' },
+          el('label', { text: '条款版本号' }),
+          el('input', { type: 'text', value: state.agVersion, onInput: (e) => { state.agVersion = e.target.value; renderPreview(); } })
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: '弹窗标题（中文）' }),
+          el('input', { type: 'text', value: state.agTitleZh, onInput: (e) => { state.agTitleZh = e.target.value; renderPreview(); } })
+        )
       ),
       el('div', { className: 'field' },
-        el('label', { text: '弹窗标题（中文）' }),
-        el('input', { type: 'text', value: state.agTitleZh, onInput: (e) => { state.agTitleZh = e.target.value; renderPreview(); } })
-      )
-    ),
-    el('div', { className: 'field' },
-      el('label', { text: '服务条款正文（中文）' }),
-      el('textarea', {
-        value: state.agTermsZh,
-        placeholder: '例如：欢迎游玩本服整合包，请遵守服务器规则，严禁作弊…',
-        onInput: (e) => { state.agTermsZh = e.target.value; renderPreview(); }
-      })
-    ),
-    el('div', { className: 'field' },
-      el('label', { text: '隐私政策说明（中文）' }),
-      el('textarea', {
-        value: state.agPrivacyZh,
-        placeholder: '例如：本更新器仅拉取公开整合包清单，不收集任何游戏存档或个人账号信息。',
-        onInput: (e) => { state.agPrivacyZh = e.target.value; renderPreview(); }
-      })
-    ),
-    el('div', { className: 'split-2' },
-      el('div', { className: 'field' },
-        el('label', { text: 'Terms of Use (English, 可选)' }),
-        el('textarea', { value: state.agTermsEn, onInput: (e) => { state.agTermsEn = e.target.value; } })
+        el('label', { text: '服务条款正文（中文）' }),
+        el('textarea', {
+          value: state.agTermsZh,
+          placeholder: '例如：欢迎游玩本服整合包，请遵守服务器规则，严禁作弊…',
+          onInput: (e) => { state.agTermsZh = e.target.value; renderPreview(); }
+        })
       ),
       el('div', { className: 'field' },
-        el('label', { text: 'Privacy Policy (English, 可选)' }),
-        el('textarea', { value: state.agPrivacyEn, onInput: (e) => { state.agPrivacyEn = e.target.value; } })
+        el('label', { text: '隐私政策说明（中文）' }),
+        el('textarea', {
+          value: state.agPrivacyZh,
+          placeholder: '例如：本更新器仅拉取公开整合包清单，不收集任何游戏存档或个人账号信息。',
+          onInput: (e) => { state.agPrivacyZh = e.target.value; renderPreview(); }
+        })
+      ),
+      el('div', { className: 'split-2' },
+        el('div', { className: 'field' },
+          el('label', { text: 'Terms of Use (English, 可选)' }),
+          el('textarea', { value: state.agTermsEn, onInput: (e) => { state.agTermsEn = e.target.value; } })
+        ),
+        el('div', { className: 'field' },
+          el('label', { text: 'Privacy Policy (English, 可选)' }),
+          el('textarea', { value: state.agPrivacyEn, onInput: (e) => { state.agPrivacyEn = e.target.value; } })
+        )
       )
     )
   ));
@@ -817,8 +824,9 @@ export async function renderBrandingPage(container, ctx) {
           }
         });
         ctx.packMeta = saved.pack || ctx.packMeta;
+        if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('branding');
         ctx.emit('brandingChanged', saved);
-        showToast('外观、条款与背景配置已保存', 'ok');
+        showToast('基本信息与外观设置已保存', 'ok');
       } catch (e) {
         showToast(e.message, 'err');
       } finally {

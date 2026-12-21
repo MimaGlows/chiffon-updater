@@ -35,7 +35,7 @@ const FOLDER_META = {
     accept: '.jar',
     supportsModrinth: true,
     modrinthType: 'mod',
-    desc: '仅建议加入纯客户端（client）模组；所有可选模组均硬性隔离，绝不进入服务端索引。'
+    desc: '建议仅添加纯客户端模组；可选模组不会进入服务端索引。'
   },
   SAVES: {
     title: '存档',
@@ -44,7 +44,7 @@ const FOLDER_META = {
     accept: '.zip',
     supportsModrinth: false,
     modrinthType: null,
-    desc: '玩家客户端可下载的单人世界包（上传时自动校验 level.dat 与防 Zip Slip，绝不同步服务器运行存档）。'
+    desc: '玩家可按需下载的单人世界存档包，不会影响服务器运行存档。'
   }
 };
 
@@ -72,21 +72,33 @@ export async function renderOptionalPage(container, ctx) {
     const allMods = modsRes.mods || [];
     const requiredMods = allMods.filter((m) => !m.optional && !m.optional_group_id && m.side !== 'server');
     const limits = optRes.limits || {};
+    const isPublished = Boolean(ctx && ctx.setup && ctx.setup.current_published_version);
+
+    if (ctx && typeof ctx.updateChangeSummaryFromData === 'function') {
+      ctx.updateChangeSummaryFromData(allMods, optRes.items || []);
+    }
 
     clearEl(container);
 
-    // Top overview card
-    container.appendChild(el('div', { className: 'card stack-sm' },
-      el('div', { className: 'card-header' },
-        el('div', null,
-          el('h3', { className: 'card-title', text: '可选下载内容（固定分类文件夹）' }),
-          el('p', {
-            className: 'card-desc',
-            text: '按光影包 / 资源包 / 模组 / 存档四个固定文件夹直接管理条目，无需先建分组；玩家端可对每个条目独立勾选并实时查看本地安装状态。'
-          })
-        )
-      )
-    ));
+    // Concise plain-language positioning (no duplicate title) + first-run skip出口
+    const introChildren = [
+      el('p', {
+        className: 'card-desc',
+        text: '让玩家按需自选下载光影、资源包、客户端模组或单人存档，不会覆盖玩家的个人按键与画质设置。'
+      })
+    ];
+    if (!isPublished) {
+      introChildren.push(el('div', { className: 'subcard skip-bar' },
+        el('span', { className: 'muted-sm', text: '第一次试跑可以直接跳过这一步，后续随时可以补充可选包。' }),
+        el('button', {
+          type: 'button',
+          className: 'btn btn-sm btn-ghost',
+          text: '跳过，去发布 →',
+          onClick: () => ctx.navigateTo('publish')
+        })
+      ));
+    }
+    container.appendChild(el('div', { className: 'card stack-sm' }, introChildren));
 
     // Render 4 fixed collapsible folders
     for (const catData of categories) {
@@ -132,6 +144,7 @@ export async function renderOptionalPage(container, ctx) {
               json: { default_enabled: true }
             });
             showToast('已将「' + meta.title + '」全部条目设为默认勾选', 'ok');
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('optional_meta');
             await reload();
           } catch (e) {
             showToast(e.message, 'err');
@@ -151,6 +164,7 @@ export async function renderOptionalPage(container, ctx) {
               json: { default_enabled: false }
             });
             showToast('已将「' + meta.title + '」全部条目设为默认不选', 'ok');
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('optional_meta');
             await reload();
           } catch (e) {
             showToast(e.message, 'err');
@@ -168,7 +182,10 @@ export async function renderOptionalPage(container, ctx) {
           requiredMods,
           limits,
           ctx,
-          onChanged: reload
+          onChanged: async () => {
+            if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('optional');
+            await reload();
+          }
         })
       });
 
@@ -222,6 +239,7 @@ export async function renderOptionalPage(container, ctx) {
                   json: { default_enabled: nextVal }
                 });
                 showToast('已更新默认勾选：' + item.name, 'ok');
+                if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('optional_meta');
                 await reload();
               } catch (err) {
                 e.target.checked = !nextVal;
@@ -247,7 +265,10 @@ export async function renderOptionalPage(container, ctx) {
             type: 'button',
             className: 'btn btn-sm btn-soft',
             text: '编辑',
-            onClick: () => openEditItemModal(item, reload)
+            onClick: () => openEditItemModal(item, async () => {
+              if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('optional_meta');
+              await reload();
+            })
           });
 
           const moveBackBtn = catId === 'MOD'
@@ -262,6 +283,7 @@ export async function renderOptionalPage(container, ctx) {
                       { method: 'DELETE' }
                     );
                     showToast('已移回必装模组：' + item.name, 'ok');
+                    if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('mods');
                     await reload();
                   } catch (e) {
                     showToast(e.message, 'err');
@@ -281,6 +303,7 @@ export async function renderOptionalPage(container, ctx) {
                   { method: 'DELETE' }
                 );
                 showToast('已删除单项条目：' + item.name, 'ok');
+                if (ctx && typeof ctx.markSessionDirty === 'function') ctx.markSessionDirty('optional_meta');
                 await reload();
               } catch (e) {
                 showToast(e.message, 'err');
@@ -288,11 +311,13 @@ export async function renderOptionalPage(container, ctx) {
             }
           });
 
-          const metaText = [
-            item.filename || item.target_rel_path,
-            item.world_folder_name ? ('世界目录 saves/' + item.world_folder_name) : item.target_rel_path,
-            item.size_bytes >= 0 ? formatBytes(item.size_bytes) : '大小未知'
-          ].join(' · ');
+          const primaryLocation = item.world_folder_name
+            ? ('世界目录 saves/' + item.world_folder_name)
+            : (item.target_rel_path || item.filename || '');
+          const metaParts = [];
+          if (primaryLocation) metaParts.push(primaryLocation);
+          metaParts.push(item.size_bytes >= 0 ? formatBytes(item.size_bytes) : '大小未知');
+          const metaText = metaParts.join(' · ');
 
           list.appendChild(el('div', { className: 'list-row' },
             el('div', { className: 'row-main' },
@@ -594,9 +619,9 @@ function openAddItemModal({ category, meta, requiredMods, limits, ctx, onChanged
           text: '当前没有可移入的必装模组（已自动排除仅服务端模组）。'
         }));
       } else {
-        body.appendChild(el('div', {
+          body.appendChild(el('div', {
           className: 'callout info-callout',
-          text: '建议优先仅移入「仅客户端 (client)」模组；若移入「双端 (both)」模组，系统将弹出强警告确认以防玩家未勾选时无法进服。'
+          text: '建议仅移入纯客户端模组；若移入双端模组，玩家未勾选时可能无法进入服务器。'
         }));
         const sortedMods = requiredMods.slice().sort((a, b) => {
           const aClient = a.side === 'client' ? 0 : 1;
@@ -643,7 +668,7 @@ function openAddItemModal({ category, meta, requiredMods, limits, ctx, onChanged
                 el('span', { text: m.display_name || m.filename }),
                 m.side === 'client'
                   ? el('span', { className: 'badge badge-green', text: '仅客户端' })
-                  : el('span', { className: 'badge badge-amber', text: '双端 (both)' })
+                  : el('span', { className: 'badge badge-amber', text: '双端模组' })
               ),
               el('div', { className: 'row-meta mono', text: m.filename + ' · ' + formatBytes(m.size_bytes) })
             ),
