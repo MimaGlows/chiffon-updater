@@ -137,7 +137,7 @@ java -jar chiffon-updater-tools.jar export-mrpack \
   --key-id clover-2026 \
   --out ./Clover-SMP-2.4.0-bootstrap.mrpack
 
-# 仅限离线/预发自测：显式允许打入本地更新器 JAR
+# Modrinth 审核通过前（或离线环境）：显式加入自行下载的本地更新器 JAR 正常导出引导包
 java -jar chiffon-updater-tools.jar export-mrpack \
   --release ./staging-2.4.0/release.json \
   --pack-name "Clover SMP" \
