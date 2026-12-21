@@ -34,7 +34,7 @@ npm run capture
 命令行也支持覆盖 JAR 路径：
 
 ```bash
-node capture.mjs --jar ../../build/dist/chiffon-updater-0.3.5-rc.1/admin/chiffon-server.jar
+node capture.mjs --jar ../../build/dist/chiffon-updater-0.3.5-rc.2/admin/chiffon-server.jar
 ```
 
 ## 目录保护红线

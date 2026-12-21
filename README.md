@@ -32,7 +32,7 @@
 java -jar server/build/libs/chiffon-server.jar standalone --open-browser
 ```
 
-> **预发版提示（`v0.3.5-rc.1`）**：当前尚未上架 Modrinth（仍为占位 `project_id`），工作台与 CLI 默认的 `modrinth_official` `.mrpack` 导出会主动阻断而不会静默降级；本地预发测试请显式启用 `local_override`（工作台勾选「本地测试 / 离线降级」）或 CLI 参数 `--allow-local-updater-jar`。
+> **预发版提示（`v0.3.5-rc.2`）**：当前尚未上架 Modrinth（仍为占位 `project_id`），工作台与 CLI 默认的 `modrinth_official` `.mrpack` 导出会主动阻断而不会静默降级；本地预发测试请显式启用 `local_override`（工作台勾选「本地测试 / 离线降级」）或 CLI 参数 `--allow-local-updater-jar`。
 
 构建产物、CLI 子命令与 Maven 坐标见[构建与交付](docs/build-and-delivery.md)。
 

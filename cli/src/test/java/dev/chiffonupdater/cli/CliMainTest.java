@@ -27,6 +27,6 @@ class CliMainTest {
         assertEquals(0, code);
         String text = out.toString(StandardCharsets.UTF_8);
         assertTrue(text.startsWith("chiffon-updater-tools "), "Unexpected --version output: " + text);
-        assertTrue(text.contains("0.3.5-rc.1") || text.contains("dev"), "Unexpected version text: " + text);
+        assertTrue(text.contains("0.3.5-rc.2") || text.contains("dev"), "Unexpected version text: " + text);
     }
 }

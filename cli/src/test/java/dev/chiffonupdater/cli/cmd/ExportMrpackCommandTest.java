@@ -82,7 +82,7 @@ class ExportMrpackCommandTest {
         assertTrue(errText1.contains("--allow-local-updater-jar"), errText1);
 
         // 2. Explicit --allow-local-updater-jar succeeds, writes overrides/mods/<jar>, and emits prominent stderr warning
-        Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar");
+        Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.2.jar");
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(localJar))) {
             zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
             zos.write("modLoader=\"javafml\"\nloaderVersion=\"[4,)\"\n[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));
@@ -113,7 +113,7 @@ class ExportMrpackCommandTest {
         Map<String, byte[]> entries = readZipEntries(Files.readAllBytes(outMrpack));
         assertTrue(entries.containsKey("modrinth.index.json"));
         assertTrue(entries.containsKey("overrides/config/chiffon-updater.json"));
-        assertTrue(entries.containsKey("overrides/mods/chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar"));
+        assertTrue(entries.containsKey("overrides/mods/chiffon-updater-1.21.1-neoforge-0.3.5-rc.2.jar"));
         assertTrue(entries.containsKey("overrides/options.txt"));
         JsonValue.JsonObject idx = StrictJsonParser.parseObject(entries.get("modrinth.index.json"));
         assertEquals("2.0.0", ((JsonValue.JsonString) idx.get("versionId")).value());
@@ -245,7 +245,7 @@ class ExportMrpackCommandTest {
                 }
                 """.formatted(pubB64), StandardCharsets.UTF_8);
 
-        Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar");
+        Path localJar = tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.2.jar");
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(localJar))) {
             zos.putNextEntry(new ZipEntry("META-INF/neoforge.mods.toml"));
             zos.write("[[mods]]\nmodId=\"chiffon_updater\"\n".getBytes(StandardCharsets.UTF_8));

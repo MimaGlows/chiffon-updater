@@ -110,7 +110,7 @@ class StatusAndPublishHardeningTest {
         WorkspaceStore store = new WorkspaceStore(dataDir, clock);
 
         Path jar1 = dataDir.resolve("upload1.jar");
-        createValidFabricUpdaterJar(jar1, "0.3.5-rc.1");
+        createValidFabricUpdaterJar(jar1, "0.3.5-rc.2");
         String rel1 = store.storeUpdaterModJarFromFile(jar1, "chiffon-updater.jar");
         assertTrue(rel1.startsWith("updater-mod/") && !rel1.equals("updater-mod/chiffon-updater.jar"),
                 "Stored updater JAR must use immutable digest/unique filename, got: " + rel1);

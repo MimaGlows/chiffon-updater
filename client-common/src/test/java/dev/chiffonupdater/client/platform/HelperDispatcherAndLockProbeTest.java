@@ -63,7 +63,7 @@ class HelperDispatcherAndLockProbeTest {
 
             @Override
             public String modVersion() {
-                return "0.3.5-rc.1";
+                return "0.3.5-rc.2";
             }
 
             @Override
@@ -168,7 +168,7 @@ class HelperDispatcherAndLockProbeTest {
 
             @Override
             public String modVersion() {
-                return "0.3.5-rc.1";
+                return "0.3.5-rc.2";
             }
 
             @Override

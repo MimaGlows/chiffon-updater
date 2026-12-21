@@ -361,7 +361,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
         }
 
         // 3. Explicit LOCAL_OVERRIDE mode writes local JAR to overrides/mods/ and returns mandatory security warning
-        Path localJar = tempDir.resolve("chiffon-updater-26.1.2-fabric-0.3.5-rc.1.jar");
+        Path localJar = tempDir.resolve("chiffon-updater-26.1.2-fabric-0.3.5-rc.2.jar");
         createSimpleZip(localJar);
         MrpackExportResult localResult = MrpackBootstrapAssembler.assemble(new MrpackExportRequest(
                 "Chiffon Demo", "1.2.0", null, env, dummyConfig,
@@ -370,7 +370,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
         assertEquals(ExportMode.LOCAL_OVERRIDE, localResult.effectiveMode());
         assertFalse(localResult.securityWarnings().isEmpty());
         Map<String, byte[]> localEntries = readZipEntries(localResult.zipBytes());
-        assertTrue(localEntries.containsKey("overrides/mods/chiffon-updater-26.1.2-fabric-0.3.5-rc.1.jar"));
+        assertTrue(localEntries.containsKey("overrides/mods/chiffon-updater-26.1.2-fabric-0.3.5-rc.2.jar"));
         JsonValue.JsonObject localIdx = StrictJsonParser.parseObject(localEntries.get("modrinth.index.json"));
         assertTrue(((JsonValue.JsonArray) localIdx.get("files")).isEmpty());
     }
@@ -402,8 +402,8 @@ class ModrinthOfficialUpdaterAndMrpackTest {
         assertThrows(IllegalArgumentException.class,
                 () -> MrpackBootstrapAssembler.validateChiffonUpdaterJar(wrongNeoForge));
 
-        Path fabricJar = createFabricJar(tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar"));
-        Path neoForgeJar = createNeoForgeJar(tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar"));
+        Path fabricJar = createFabricJar(tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.2.jar"));
+        Path neoForgeJar = createNeoForgeJar(tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.2.jar"));
         assertEquals(ModLoaderType.FABRIC, MrpackBootstrapAssembler.validateChiffonUpdaterJar(fabricJar));
         assertEquals(ModLoaderType.NEOFORGE, MrpackBootstrapAssembler.validateChiffonUpdaterJar(neoForgeJar));
 
@@ -457,7 +457,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
             )), "Must reject dangerous or updater-variant override path: " + badPath);
         }
 
-        Path fabricJar = createFabricJar(tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar"));
+        Path fabricJar = createFabricJar(tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.2.jar"));
         EnvironmentSpec neoForgeEnv = EnvironmentSpec.standardized(
                 "1.21.1", LoaderSpec.neoforge("21.1.264"), OptionalInt.of(21), Optional.empty()
         );
@@ -466,7 +466,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
                 List.of(), ExportMode.LOCAL_OVERRIDE, null, fabricJar
         )), "LOCAL_OVERRIDE must reject a Fabric JAR for a NeoForge target environment");
 
-        Path neoForgeJar = createNeoForgeJar(tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar"));
+        Path neoForgeJar = createNeoForgeJar(tempDir.resolve("chiffon-updater-1.21.1-neoforge-0.3.5-rc.2.jar"));
         MrpackExportResult ok = MrpackBootstrapAssembler.assemble(new MrpackExportRequest(
                 "Chiffon Demo", "1.2.0", null, neoForgeEnv, dummyConfig,
                 List.of(), ExportMode.LOCAL_OVERRIDE, null, neoForgeJar
@@ -568,7 +568,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
     private static void createSimpleZip(Path jarPath) throws IOException {
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(jarPath))) {
             zos.putNextEntry(new ZipEntry("fabric.mod.json"));
-            zos.write("{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.1\"}".getBytes(StandardCharsets.UTF_8));
+            zos.write("{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.2\"}".getBytes(StandardCharsets.UTF_8));
             zos.closeEntry();
         }
     }
@@ -587,7 +587,7 @@ class ModrinthOfficialUpdaterAndMrpackTest {
     private static Path createFabricJar(Path jarPath) throws IOException {
         return createJar(jarPath, Map.of(
                 "fabric.mod.json",
-                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.1\"}".getBytes(StandardCharsets.UTF_8)
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.2\"}".getBytes(StandardCharsets.UTF_8)
         ));
     }
 

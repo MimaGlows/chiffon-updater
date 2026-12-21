@@ -2,7 +2,7 @@
 
 感谢您使用 **Chiffon 套件**。这个套件由两部分组成：**Chiffon Server** 为您提供可视化工作台与分发服务，用于整理预发布的模组、配置和其他可选文件并发布；**Chiffon Updater** 则是游戏内运行的同步工具，在玩家启动游戏时自动校验签名并增量同步变更。
 
-> **当前版本说明（`v0.3.5-rc.1`）**：目前仅 Minecraft `1.21.1` NeoForge 已通过完整实机验证；`1.21.1` Fabric 及 `26.1.2` / `26.3`（NeoForge / Fabric）仍在验证中。在 **Chiffon Updater 本体**通过 Modrinth 审核前（您的整合包本身无需上架 Modrinth），默认官方在线引用导出暂未解锁；您可勾选工作台的「本地测试模式」，直接上传从 GitHub Releases 自行下载的 `chiffon-updater-*.jar` 加入引导包正常导出使用。
+> **当前版本说明（`v0.3.5-rc.2`）**：目前仅 Minecraft `1.21.1` NeoForge 已通过完整实机验证；`1.21.1` Fabric 及 `26.1.2` / `26.3`（NeoForge / Fabric）仍在验证中。在 **Chiffon Updater 本体**通过 Modrinth 审核前（您的整合包本身无需上架 Modrinth），默认官方在线引用导出暂未解锁；您可勾选工作台的「本地测试模式」，直接上传从 GitHub Releases 自行下载的 `chiffon-updater-*.jar` 加入引导包正常导出使用。
 
 ---
 

@@ -266,9 +266,9 @@ class EnvironmentSpecWorkbenchCompatibilityTest {
                 () -> store.storeUpdaterModJarFromFile(fakePk, "fake.jar"),
                 "A 4-byte PK header with no valid ZIP structure must be rejected at upload time");
 
-        Path fabricJar = tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.1.jar");
+        Path fabricJar = tempDir.resolve("chiffon-updater-1.21.1-fabric-0.3.5-rc.2.jar");
         writeJar(fabricJar, Map.of("fabric.mod.json",
-                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.1\"}".getBytes(StandardCharsets.UTF_8)));
+                "{\"schemaVersion\":1,\"id\":\"chiffon_updater\",\"version\":\"0.3.5-rc.2\"}".getBytes(StandardCharsets.UTF_8)));
         String storedRel = store.storeUpdaterModJarFromFile(fabricJar, fabricJar.getFileName().toString());
         assertTrue(storedRel.startsWith("updater-mod/"), storedRel);
 

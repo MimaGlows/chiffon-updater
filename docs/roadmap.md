@@ -25,7 +25,7 @@
 
 ```mermaid
 flowchart LR
-    S1["阶段一：v0.3.0 – v0.3.1（已完成）<br/>共享纯 Java 21 基座 · 分片打包<br/>首次信任模型 · 协议规范冻结"] --> S2["阶段二：v0.3.5-rc.1（当前预发验收）<br/>6 目标 NeoForge/Fabric 矩阵<br/>工作台 5 步向导 · Modrinth 官方引用 .mrpack"]
+    S1["阶段一：v0.3.0 – v0.3.1（已完成）<br/>共享纯 Java 21 基座 · 分片打包<br/>首次信任模型 · 协议规范冻结"] --> S2["阶段二：v0.3.5-rc.2（当前预发验收）<br/>6 目标 NeoForge/Fabric 矩阵<br/>工作台 5 步向导 · Modrinth 官方引用 .mrpack"]
     S2 --> S3["阶段三：v0.3.5 正式版（待 Modrinth 过审）<br/>锁定 Chiffon Updater 官方 ID<br/>解锁默认官方引导包一键导出"]
     S3 --> S4["远期规划（构思阶段）<br/>Chiffon Launcher"]
 ```
@@ -35,7 +35,7 @@ flowchart LR
 - 冻结 Bootstrap 与 `L0 / L1 / L2` 协议契约、黄金测试向量，并支持 `:core` 独立发布。
 - 落地客户端「首次使用强制信任确认屏」与托管态静默旁路机制。
 
-### `v0.3.5`（当前预发候选版 `v0.3.5-rc.1`）
+### `v0.3.5`（当前预发候选版 `v0.3.5-rc.2`）
 - 抽离纯 Java 21 `:client-common` 与统一画板；交付 **`1.21.1` / `26.1.2` / `26.3` × NeoForge & Fabric** 共 6 份零外部前置客户端 Mod JAR（目前 `1.21.1` NeoForge 已完成完整实机验证，其余目标持续验证中）。
 - 重构工作台 5 项一级导航、5 步配置向导、地址可达性探测与标准整合包导入。
 - `.mrpack` 引导包装配器下沉至 `:core`，默认引用 Modrinth 官方源并强化防镜像投毒校验；CI 集成 Artifact Attestations 与 CodeQL。待 **Chiffon Updater 本体** 过审并锁定正式 `MODRINTH_PROJECT_ID` 后发布 `v0.3.5` 正式版。

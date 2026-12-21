@@ -145,7 +145,7 @@ java -jar chiffon-updater-tools.jar export-mrpack \
   --release-url https://cdn.example.com/pack/release.json \
   --public-key /secure/chiffon-keys/clover-2026.pub \
   --key-id clover-2026 \
-  --allow-local-updater-jar ./player/chiffon-updater-1.21.1-neoforge-0.3.5-rc.1.jar \
+  --allow-local-updater-jar ./player/chiffon-updater-1.21.1-neoforge-0.3.5-rc.2.jar \
   --out ./Clover-SMP-2.4.0-local-test.mrpack
 ```
 
