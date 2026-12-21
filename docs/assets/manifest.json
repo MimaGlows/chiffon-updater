@@ -1,0 +1,233 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-21",
+  "viewport": {
+    "width": 1440,
+    "height": 900,
+    "deviceScaleFactor": 2
+  },
+  "protected_directories": [
+    "docs/assets/launcher"
+  ],
+  "assets": [
+    {
+      "filename": "webui-login.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "工作台登录门禁页（粘贴服务端启动窗口中的管理口令）",
+      "used_in": [
+        "docs/getting-started/quickstart.md"
+      ],
+      "redaction_notes": "未填入真实管理口令，无浏览器地址栏与任务栏。"
+    },
+    {
+      "filename": "webui-wizard-01-role.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "5 步配置向导第 1 步：选择使用角色（4 张角色卡片，选中「普通服主」）",
+      "used_in": [
+        "docs/getting-started/quickstart.md"
+      ],
+      "redaction_notes": "仅展示虚构整合包环境，无本机路径。"
+    },
+    {
+      "filename": "webui-wizard-02-import.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "5 步配置向导第 2 步：上传 Clover-SMP-2.4.0.mrpack 完成分析与带宽账单预览",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/guides/importing-packs.md"
+      ],
+      "redaction_notes": "使用虚构整合包 Clover SMP 2.4.0，不含真实玩家或本机路径。"
+    },
+    {
+      "filename": "webui-wizard-03-address-standalone.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "5 步配置向导第 3 步（单机穿透模式）：3 种连接方式、更新下载地址与测试连接反馈",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/guides/networking-and-addresses.md"
+      ],
+      "redaction_notes": "使用本机试跑地址或保留示例域名，无真实公网 IP 或真实域名。"
+    },
+    {
+      "filename": "webui-wizard-03-address-pro.png",
+      "source": "auto-playwright",
+      "role": "pro",
+      "mode": "production",
+      "state_description": "5 步配置向导第 3 步（专业生产模式）：三域名配置与实时生成的 Caddyfile / docker-compose.yml 预览",
+      "used_in": [
+        "docs/getting-started/quickstart.md"
+      ],
+      "redaction_notes": "域名统一使用 pack.example.com / handshake.example.com / cdn.example.com 保留域名。"
+    },
+    {
+      "filename": "webui-wizard-04-security-standalone.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "5 步配置向导第 4 步（单机穿透模式）：设置发版保护密码",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/reference/security-and-trust.md"
+      ],
+      "redaction_notes": "密码框为掩码状态，不展示明文密码。"
+    },
+    {
+      "filename": "webui-wizard-04-security-pro.png",
+      "source": "auto-playwright",
+      "role": "pro",
+      "mode": "production",
+      "state_description": "5 步配置向导第 4 步（专业生产模式）：私钥离线说明与 3 步发版流程",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/reference/security-and-trust.md"
+      ],
+      "redaction_notes": "无真实私钥或密码信息。"
+    },
+    {
+      "filename": "webui-wizard-05-ready.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "5 步配置向导第 5 步：完成就绪摘要、玩家引导链接与公钥短指纹",
+      "used_in": [
+        "docs/getting-started/quickstart.md"
+      ],
+      "redaction_notes": "沙盒临时测试密钥与本机试跑地址，不含真实生产密钥。"
+    },
+    {
+      "filename": "webui-overview-onboarding.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "概览页（尚未发布首版）：4 步快速上手引导清单",
+      "used_in": [
+        "docs/getting-started/quickstart.md"
+      ],
+      "redaction_notes": "无个人路径或真实服务器信息。"
+    },
+    {
+      "filename": "webui-overview-dashboard.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "概览页（已发布首版）：日常仪表盘、线上版本、对外访问地址与公钥短指纹",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/guides/publishing-and-rollback.md"
+      ],
+      "redaction_notes": "沙盒虚构 Clover SMP 2.4.0 实例数据。"
+    },
+    {
+      "filename": "webui-content-mods.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "内容 → 模组页：模组列表与右侧「配置详情」抽屉（必装/可选归属与关联配置三态策略）",
+      "used_in": [
+        "docs/guides/importing-packs.md",
+        "docs/guides/managing-content.md"
+      ],
+      "redaction_notes": "仅包含虚构 Clover SMP 模组与配置。"
+    },
+    {
+      "filename": "webui-content-optional.png",
+      "source": "auto-playwright",
+      "role": "author",
+      "mode": "standalone",
+      "state_description": "内容 → 可选包页：光影包、资源包、模组、存档 4 个折叠文件夹",
+      "used_in": [
+        "docs/guides/managing-content.md"
+      ],
+      "redaction_notes": "仅包含虚构可选包条目。"
+    },
+    {
+      "filename": "webui-content-configs.png",
+      "source": "auto-playwright",
+      "role": "author",
+      "mode": "standalone",
+      "state_description": "内容 → 配置文件页：三态同步策略切换与整合包作者内测提醒",
+      "used_in": [
+        "docs/guides/managing-content.md"
+      ],
+      "redaction_notes": "仅包含虚构配置文件路径。"
+    },
+    {
+      "filename": "webui-modpack-branding.png",
+      "source": "auto-playwright",
+      "role": "pro",
+      "mode": "production",
+      "state_description": "整合包 → 基本信息与外观页：左侧品牌/背景/条款表单与右侧游戏内实时预览",
+      "used_in": [
+        "docs/guides/appearance-and-branding.md"
+      ],
+      "redaction_notes": "使用虚构品牌名称 Clover SMP 与纯色程序生成示例图，无第三方版权素材。"
+    },
+    {
+      "filename": "webui-modpack-packaging.png",
+      "source": "auto-playwright",
+      "role": "author",
+      "mode": "standalone",
+      "state_description": "整合包 → 同步与打包页：大目录自动打包、小文件自动打包加速与自动忽略规则",
+      "used_in": [
+        "docs/guides/managing-content.md",
+        "docs/best-practices/index.md"
+      ],
+      "redaction_notes": "展示默认系统规则与虚构目录示例，无个人路径。"
+    },
+    {
+      "filename": "webui-publish-standalone.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "发布页（单机穿透模式）：首版发布完成状态与玩家引导包 (.mrpack) 导出区",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/guides/publishing-and-rollback.md"
+      ],
+      "redaction_notes": "沙盒测试版本与脱敏引导链接。"
+    },
+    {
+      "filename": "webui-publish-pro.png",
+      "source": "auto-playwright",
+      "role": "pro",
+      "mode": "production",
+      "state_description": "发布页（专业生产模式）：生成待签名发布包完成后的 3 步离线签名指引与运维工具区",
+      "used_in": [
+        "docs/getting-started/quickstart.md",
+        "docs/guides/publishing-and-rollback.md"
+      ],
+      "redaction_notes": "暂存路径已脱敏为标准示例路径，不含本机用户名。"
+    },
+    {
+      "filename": "webui-settings.png",
+      "source": "auto-playwright",
+      "role": "casual",
+      "mode": "standalone",
+      "state_description": "设置页：当前角色切换、默认展开开关、运行模式与签名保护状态",
+      "used_in": [
+        "docs/guides/networking-and-addresses.md",
+        "docs/reference/troubleshooting.md"
+      ],
+      "redaction_notes": "无真实公网地址、真实私钥或个人路径。"
+    },
+    {
+      "filename": "launcher/launcher-01-stage.png",
+      "source": "launcher-capture",
+      "status": "todo",
+      "role": "player",
+      "state_description": "Chiffon Launcher（构思阶段）：服务器主舞台占位",
+      "used_in": [
+        "docs/README.md"
+      ],
+      "redaction_notes": "待 Chiffon Launcher 实际可用后补入；Playwright 严禁覆盖或清理此目录。"
+    }
+  ]
+}

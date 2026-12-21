@@ -35,6 +35,11 @@ chiffon-updater-user.json
 
 # Local environment & OS artifacts
 .gradle-home/
+.test/
+node_modules/
+**/node_modules/
+.venv/
+**/.venv/
 .DS_Store
 Thumbs.db
 desktop.ini

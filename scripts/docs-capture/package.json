@@ -1,0 +1,13 @@
+{
+  "name": "chiffon-docs-capture",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Headless Playwright WebUI screenshot pipeline for Chiffon Updater documentation",
+  "type": "module",
+  "scripts": {
+    "capture": "node capture.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.50.0"
+  }
+}
